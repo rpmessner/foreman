@@ -1,7 +1,0 @@
-≈ tailwindcss v4.1.12
-
-Done in 137ms
-
-  ../priv/static/assets/js/app.js  761.9kb
-
-⚡ Done in 25ms

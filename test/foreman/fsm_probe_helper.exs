@@ -1,5 +1,5 @@
 defmodule Foreman.FsmProbe do
-  use Foreman.Fsm
+  use Foreman.Fsm, observed_never_invalid: true
   initial(:off)
   state(:off, exit: [emit: :exit])
   state(:on, enter: [emit: :enter])
@@ -8,7 +8,7 @@ defmodule Foreman.FsmProbe do
   event(:start)
   event(:stop)
   event(:quit)
-  event(:pulse)
+  event(:pulse, source: :observed)
   effects([:emit])
   guard(:ready?)
   guard(:also_ready?)

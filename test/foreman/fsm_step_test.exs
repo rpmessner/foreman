@@ -1,5 +1,3 @@
-Code.require_file("fsm_probe_helper.exs", __DIR__)
-
 defmodule Foreman.FsmStepTest do
   use ExUnit.Case, async: true
   alias Foreman.FsmProbe, as: M
@@ -44,6 +42,14 @@ defmodule Foreman.FsmStepTest do
     assert M.__fsm__(:initial) == :off
     assert M.__fsm__(:states) == [:off, :on, :closed]
     assert M.__fsm__(:events) == [:start, :stop, :quit, :pulse]
+
+    assert M.__fsm__(:sources) == %{
+             start: :claimed,
+             stop: :claimed,
+             quit: :claimed,
+             pulse: :observed
+           }
+
     assert M.__fsm__(:groups) == %{live: [:off, :on]}
     assert length(M.__fsm__(:rows)) == 8
   end
