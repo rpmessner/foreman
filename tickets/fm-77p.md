@@ -2,7 +2,7 @@
 id: fm-77p
 title: "Deploy: new web release can launch sessions before the matching CLI is installed"
 type: bug
-status: deferred
+status: closed
 priority: 3
 parent: null
 blocked_by: []
@@ -11,8 +11,8 @@ supersedes: []
 discovered_from: null
 labels: []
 created: 2026-10-24
-closed: null
-close_reason: null
+closed: 2026-12-20
+close_reason: "stale"
 ---
 
 Since fm-t46, Launch runs ~/.local/bin/foreman child-environment after login startup, so the web release depends on a CLI that has that command. Foreman.DeployLifecycle installs the CLI last (after start and smoke), and deploy_test asserts smoke < cli and no CLI install on failure. A session launched between web start and CLI install gets an old CLI without child-environment and its window fails to start. Window is seconds per deploy; first deploy after fm-t46 is the exposed one.

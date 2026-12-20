@@ -2,7 +2,7 @@
 id: fm-zgd.7
 title: "foreman requests: list pending approval requests from the CLI"
 type: feature
-status: deferred
+status: closed
 priority: 2
 parent: fm-zgd
 blocked_by: []
@@ -11,8 +11,8 @@ supersedes: []
 discovered_from: null
 labels: []
 created: 2026-10-19
-closed: null
-close_reason: null
+closed: 2026-12-20
+close_reason: "stale"
 ---
 
 The `orient` skill reads Needs you by fetching the rendered /needs-you page, because neither the API nor the CLI lists requests. Add a read:

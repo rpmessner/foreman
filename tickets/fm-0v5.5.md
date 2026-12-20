@@ -2,7 +2,7 @@
 id: fm-0v5.5
 title: "Rebuild from records, the per-repo machine and the waits"
 type: task
-status: open
+status: closed
 priority: 0
 parent: fm-0v5
 blocked_by: ["fm-0v5.2","fm-0v5.4"]
@@ -11,9 +11,9 @@ supersedes: []
 discovered_from: null
 labels: []
 created: 2026-12-19
-closed: null
-close_reason: null
-stage: "review"
+closed: 2026-12-20
+close_reason: "Merged in PR 8. mix precommit on main after merge passes (81 tests, 0 failures). Scratch-repo tests show acceptance 5, 8, 9, 10 and 19: restart rebuilds both builds with no repeated effect or stage-log line; park/unpark, the mode key and a live coordinator take effect within one poll; the digest stop prints one line and selects nothing new. Durable holds, hc events and real effects remain with fm-0v5.7 to fm-0v5.10."
+stage: "end"
 ---
 
 ## For you

@@ -2,7 +2,7 @@
 id: fm-c2w.11
 title: "A day of real use through the board"
 type: task
-status: deferred
+status: closed
 priority: 2
 parent: fm-c2w
 blocked_by: ["fm-c2w.10","fm-c2w.6","fm-c2w.9"]
@@ -11,8 +11,8 @@ supersedes: []
 discovered_from: null
 labels: []
 created: 2026-10-18
-closed: null
-close_reason: null
+closed: 2026-12-20
+close_reason: "stale"
 ---
 
 ## What to build
