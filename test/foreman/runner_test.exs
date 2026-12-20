@@ -34,7 +34,7 @@ defmodule Foreman.RunnerTest do
     dispatch = Path.join(root, "dispatch")
     File.mkdir_p!(dispatch)
 
-    for script <- ["ready-repos.py", "go-state.py"],
+    for script <- ["ready-repos.py", "go-state.py", "loop_record.py"],
         do: File.cp!(@fixture, Path.join(dispatch, script))
 
     hooks = Path.join(root, "hooks")
@@ -76,6 +76,243 @@ defmodule Foreman.RunnerTest do
     ]
 
     %{opts: opts, repo: repo, root: root}
+  end
+
+  test "watch appends one record for a new coordinator change, even across restart", ctx do
+    closing = loop(ctx.repo, "demo-1", "close-out", "merged")
+    runner = start_supervised!({Runner, ctx.opts})
+    _ = Runner.snapshot(runner)
+    assert watch_lines(closing) == []
+
+    append_stage(closing, "close-out", "end", "build retired")
+    _ = poll(runner)
+
+    assert [
+             %{
+               "kind" => "watch",
+               "entry_at" => "2026-12-19T21:52:00Z",
+               "from" => "close-out",
+               "coordinator_to" => "end",
+               "runner_to" => "end",
+               "agree" => true,
+               "facts" => [_ | _],
+               "runner_version" => "0.1.0",
+               "factory_digest" => digest
+             }
+           ] = watch_lines(closing)
+
+    assert digest == Foreman.BuildMachine.digest()
+    _ = poll(runner)
+    :ok = stop_supervised!(Runner)
+    _ = Runner.snapshot(start_supervised!({Runner, ctx.opts}))
+    assert length(watch_lines(closing)) == 1
+    assert Enum.count(calls(ctx.repo), &String.starts_with?(&1, "loop_record.py runner ")) == 1
+  end
+
+  test "startup baselines archive and open logs, and restart catches a followed build through end",
+       ctx do
+    archive = loop(ctx.repo, "demo-old", "close-out", "merged")
+    append_stage(archive, "close-out", "end", "build retired")
+    active = new_watch_loop(ctx.repo, "demo-live", [])
+    log(active, "merge-approval", "integrate", "old unverified approval")
+    runner = start_supervised!({Runner, ctx.opts})
+    _ = Runner.snapshot(runner)
+    assert watch_lines(archive) == []
+    assert watch_lines(active) == []
+    assert bugs(ctx.repo) == []
+
+    log(active, "integrate", "close-out", "merge verified on the base branch")
+    _ = poll(runner)
+    assert Enum.map(watch_lines(active), & &1["coordinator_to"]) == ["close-out"]
+    :ok = stop_supervised!(Runner)
+
+    log(active, "close-out", "end", "build retired")
+    _ = Runner.snapshot(start_supervised!({Runner, ctx.opts}))
+    assert Enum.map(watch_lines(active), & &1["coordinator_to"]) == ["close-out", "end"]
+    assert watch_lines(archive) == []
+    assert bugs(ctx.repo) == []
+  end
+
+  test "a newly seen skills build follows the table at every stage from select through end",
+       ctx do
+    runner = start_supervised!({Runner, ctx.opts})
+    _ = Runner.snapshot(runner)
+    path = new_watch_loop(ctx.repo, "demo-1", [])
+
+    log(path, "start", "select", "Go ticket selected", "launch.py go --name scratch")
+    log(path, "select", "prepare", "Go ticket selected")
+    log(path, "prepare", "build", "pi build started", "terminal t9")
+    log(path, "build", "review", "report ready", "head #{@head}")
+
+    append_entry(path, %{
+      kind: "check",
+      check: "review",
+      stage: "review",
+      head: @head,
+      result: "findings"
+    })
+
+    log(path, "review", "correct", "review findings sent as a fix round")
+    log(path, "correct", "review", "report ready", "head #{@head}")
+
+    append_entry(path, %{
+      kind: "check",
+      check: "review",
+      stage: "review",
+      head: @head,
+      result: "pass"
+    })
+
+    log(path, "review", "publish", "review passed")
+    log(path, "publish", "merge-approval", "pull request open", "#{@pull} at #{@head}")
+    log(path, "merge-approval", "integrate", "owner approved this head", "#{@pull} at #{@head}")
+    log(path, "integrate", "close-out", "merge verified on the base branch", @pull)
+    log(path, "close-out", "end", "build retired")
+
+    _ = poll(runner)
+
+    assert Enum.map(watch_lines(path), &{&1["runner_to"], &1["agree"]}) ==
+             Enum.map(
+               ~w(select prepare build review correct review publish merge-approval integrate close-out end),
+               &{&1, true}
+             )
+  end
+
+  test "a recorded verdict and visibility can predict a different stage from the coordinator",
+       ctx do
+    path = new_watch_loop(ctx.repo, "demo-1", ["design"])
+    log(path, "build", "review", "report ready", "head #{@head}")
+    runner = start_supervised!({Runner, ctx.opts})
+    _ = Runner.snapshot(runner)
+
+    append_entry(path, %{
+      kind: "check",
+      check: "review",
+      stage: "review",
+      head: @head,
+      result: "pass"
+    })
+
+    log(path, "review", "publish", "review passed")
+    _ = poll(runner)
+
+    assert [%{"runner_to" => "try-it", "coordinator_to" => "publish", "agree" => false}] =
+             watch_lines(path)
+  end
+
+  test "specified work skips design but the table still requires try-it", ctx do
+    path = new_watch_loop(ctx.repo, "demo-1", [])
+    [ticket] = read_answers(ctx.repo)["docket ls --json"]
+
+    ticket =
+      Map.put(ticket, "body", "## Visual change\nSpecified\n> Pin copy to the supplied text.\n")
+
+    respond(ctx.repo, %{"docket ls --json" => [ticket]})
+    log(path, "select", "prepare", "Go ticket selected")
+    runner = start_supervised!({Runner, ctx.opts})
+    _ = Runner.snapshot(runner)
+
+    log(path, "prepare", "build", "pi build started")
+    log(path, "build", "review", "report ready", "head #{@head}")
+    log(path, "review", "try-it", "review passed")
+    _ = poll(runner)
+
+    assert Enum.map(watch_lines(path), &{&1["runner_to"], &1["agree"]}) ==
+             [{"build", true}, {"review", true}, {"try-it", true}]
+  end
+
+  test "watch does not accept recovery onto a different state", ctx do
+    path = new_watch_loop(ctx.repo, "demo-1", [])
+    log(path, "prepare", "build", "pi build started")
+    runner = start_supervised!({Runner, ctx.opts})
+    _ = Runner.snapshot(runner)
+
+    append_entry(path, %{
+      kind: "event",
+      event: "hold",
+      stage: "build",
+      state: "building",
+      cause: "usage-limit"
+    })
+
+    append_entry(path, %{
+      kind: "event",
+      event: "recovery",
+      stage: "build",
+      outcome: "resume",
+      resume_at: "reviewing"
+    })
+
+    log(path, "build", "review", "resumed at review")
+    _ = poll(runner)
+
+    assert [%{"runner_to" => nil, "coordinator_to" => "review", "agree" => false}] =
+             watch_lines(path)
+  end
+
+  test "a change with no table row files one bug from the watched ticket, including after restart",
+       ctx do
+    path = new_watch_loop(ctx.repo, "demo-1", [])
+    log(path, "prepare", "build", "pi build started")
+    runner = start_supervised!({Runner, ctx.opts})
+    _ = Runner.snapshot(runner)
+
+    log(path, "build", "integrate", "merge verified on the base branch")
+    _ = poll(runner)
+    assert [%{"runner_to" => nil, "agree" => false, "facts" => facts}] = watch_lines(path)
+    assert "input merge_verified" in facts
+
+    assert [%{"body" => body, "discovered_from" => "demo-1", "type" => "bug"}] = bugs(ctx.repo)
+    assert body =~ "build → integrate"
+    assert String.ends_with?(body, "## Visual change\nNo\n")
+
+    assert Regex.scan(~r/^## .+$/m, body) |> List.flatten() ==
+             [
+               "## For you",
+               "## Why now",
+               "## Touches",
+               "## Leaves alone",
+               "## How to check",
+               "## Risk or cost",
+               "## Visual change"
+             ]
+
+    _ = poll(runner)
+    :ok = stop_supervised!(Runner)
+    _ = Runner.snapshot(start_supervised!({Runner, ctx.opts}))
+    assert length(bugs(ctx.repo)) == 1
+    assert Enum.count(calls(ctx.repo), &String.starts_with?(&1, "docket new ")) == 1
+  end
+
+  test "only watching records coordinator changes and never consults the pickup queue", ctx do
+    path = new_watch_loop(ctx.repo, "demo-1", [])
+    log(path, "prepare", "build", "pi build started")
+    select(ctx.repo, "demo-2")
+    runner = start_supervised!({Runner, ctx.opts})
+    assert Runner.snapshot(runner)[ctx.repo].mode == :watching
+
+    log(path, "build", "review", "report ready")
+    _ = poll(runner)
+    assert [%{"runner_to" => "review", "agree" => true}] = watch_lines(path)
+    refute_received {:effect, _, _}
+
+    assert Enum.filter(calls(ctx.repo), &String.starts_with?(&1, "docket "))
+           |> Enum.uniq()
+           |> Enum.sort() ==
+             ["docket coordinator --json", "docket ls --json", "docket repo status --json"]
+
+    route(ctx.repo, %{"source" => "parked"})
+    log(path, "review", "correct", "review findings")
+    assert poll(runner)[ctx.repo].mode == :paused
+    assert length(watch_lines(path)) == 1
+    refute_received {:effect, _, _}
+
+    respond(ctx.repo, %{"docket ready --go --json" => []})
+    mode(ctx.repo, "drive")
+    route(ctx.repo, %{"source" => "covered", "global_address" => "t0"})
+    log(path, "correct", "review", "report ready")
+    assert poll(runner)[ctx.repo].mode == :driving
+    assert length(watch_lines(path)) == 1
   end
 
   test "restart reconstructs review and merge approval without repeating work", ctx do
@@ -407,9 +644,45 @@ defmodule Foreman.RunnerTest do
 
   defp respond(repo, changes), do: answers(repo, Map.merge(read_answers(repo), changes))
 
+  defp bugs(repo), do: Enum.filter(read_answers(repo)["docket ls --json"], &(&1["type"] == "bug"))
+
   defp read_answers(repo), do: repo |> Path.join("answers.json") |> File.read!() |> JSON.decode!()
 
   defp answers(repo, data), do: File.write!(Path.join(repo, "answers.json"), JSON.encode!(data))
+
+  defp new_watch_loop(repo, ticket, labels) do
+    respond(repo, %{
+      "docket ls --json" => [
+        %{"id" => ticket, "type" => "task", "labels" => labels, "status" => "open"}
+      ]
+    })
+
+    doc(repo, ticket, "loop.md", "# Loop: #{ticket}\n")
+    Path.join([repo, "builds", ticket, "loop.md"])
+  end
+
+  defp log(path, from, to, reason, evidence \\ "recorded") do
+    append_entry(path, %{
+      at: "2026-12-19T21:52:00Z",
+      kind: "stage",
+      from: from,
+      to: to,
+      reason: reason,
+      graph: "allowed",
+      evidence: evidence,
+      foreman: "t0"
+    })
+  end
+
+  defp append_entry(path, entry),
+    do: File.write!(path, "- Stage log: " <> JSON.encode!(entry) <> "\n", [:append])
+
+  defp watch_lines(path) do
+    for "- Runner: " <> json <- path |> File.read!() |> String.split("\n"),
+        entry = JSON.decode!(json),
+        entry["kind"] == "watch",
+        do: entry
+  end
 
   defp calls(repo),
     do: repo |> Path.join("calls") |> File.read!() |> String.split("\n", trim: true)

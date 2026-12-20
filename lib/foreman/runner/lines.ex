@@ -10,6 +10,9 @@ defmodule Foreman.Runner.Lines do
   def agent(opts, repo, ticket, worker, address),
     do: emit(opts, repo, ticket, "AGENT #{worker} #{address}")
 
+  def watch_issue(opts, repo, ticket, action, reason),
+    do: emit(opts, repo, ticket, "WATCH #{action} failed: #{reason}")
+
   def output(opts, line), do: Keyword.get(opts, :output, &IO.puts/1).(line)
 
   defp emit(opts, repo, ticket, detail) do

@@ -11,18 +11,41 @@ Set `HOUSE_GUARD_CHECK_FILE` to the path to pi's `check-file.py` before starting
 export FOREMAN_SKILLS_CHECKOUT=/path/to/skills
 mix precommit
 MIX_ENV=prod mix release foreman
-hc run --bg --cwd "$PWD/_build/prod/rel/foreman" env RELEASE_DISTRIBUTION=none \
-  "FOREMAN_SKILLS_CHECKOUT=$FOREMAN_SKILLS_CHECKOUT" \
-  "HOUSE_GUARD_CHECK_FILE=$HOUSE_GUARD_CHECK_FILE" bin/foreman start
 ```
 
-Run `hc read <address>` with the address returned by `hc run`. Expect `foreman 0.1.0 started`. Stop and remove that terminal with `hc kill <address>` and `hc rm <address>`.
+Start the release with the skills-only command below.
 
 The release uses `ready-repos.py` to find checkouts under `$HOME/dev` and verifies that Docket has added each checkout. For scratch runs, set `FOREMAN_DISCOVERY_ROOT` to the scratch directory and `FOREMAN_DISPATCH_DIR` to the directory with stub dispatch scripts. Pass those variables explicitly to `hc run` as well.
 
 The runner reads records on startup, every 60 seconds, and on each line sent to its stdin. The line only wakes the runner. The records determine what happened. See the [Herdr probes](docs/probes.md).
 
 Set `x-house.runner` in `.factory/imports/house.yaml` to `watch` or `drive`. An absent file or key means `watch`. A parked repo pauses, and a live repo coordinator takes precedence over `drive`. See the [repo machine](docs/machines/repo_machine.md). If the live `factory/factory.yaml` differs from the compiled digest, this runner stops selecting new builds until replaced with a release built from the new pin.
+
+## Watch builds and check Phase W
+
+In watch mode, Foreman records how its pinned table would handle each new coordinator stage change. It appends the comparison through `loop_record.py runner` and opens a Docket bug for a disagreement. It does not take build steps. On startup it leaves existing unwatched history alone. A build with a watch record is followed through `end`, including across runner restarts.
+
+Phase W is for skills only. With the skills repo in watch mode and the release built above, start it with:
+
+```sh
+export FOREMAN_SKILLS_CHECKOUT="$HOME/dev/utils/skills"
+hc run --bg --cwd "$PWD/_build/prod/rel/foreman" env RELEASE_DISTRIBUTION=none \
+  "FOREMAN_SKILLS_CHECKOUT=$FOREMAN_SKILLS_CHECKOUT" \
+  "FOREMAN_DISCOVERY_ROOT=$FOREMAN_SKILLS_CHECKOUT" \
+  "HOUSE_GUARD_CHECK_FILE=$HOUSE_GUARD_CHECK_FILE" bin/foreman start
+```
+
+Do not start Phase W with default discovery. It writes watch lines and files bugs in every tracked repo in watch mode, not just skills.
+
+Use `hc read <address>` to check for `foreman 0.1.0 started`. When finished, stop and remove the terminal with `hc kill <address>` and `hc rm <address>`.
+
+Use the built release to check a repo's main checkout without starting another runner:
+
+```sh
+_build/prod/rel/foreman/bin/foreman tally /path/to/repo
+```
+
+The bar requires 10 builds watched from `select` to `end` and 5 consecutive fully watched builds with no disagreement. Watching partway through a build does not count toward 10. A disagreement resets the streak, even in a partly watched build. The report also checks review timing and counts recorded holds, fallbacks and recoveries in the last 5 watched builds.
 
 ## Regenerate the build machine
 

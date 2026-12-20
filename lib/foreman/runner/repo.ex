@@ -27,7 +27,14 @@ defmodule Foreman.Runner.Repo.Reader do
   @impl true
   def init({parent, path, opts}) do
     {:ok,
-     %{parent: parent, path: path, opts: opts, mode: RepoMachine.__fsm__(:initial), builds: %{}}}
+     %{
+       parent: parent,
+       path: path,
+       opts: opts,
+       mode: RepoMachine.__fsm__(:initial),
+       builds: %{},
+       initial?: true
+     }}
   end
 
   @impl true
@@ -35,19 +42,33 @@ defmodule Foreman.Runner.Repo.Reader do
     supervisor = Runner.child(state.parent, DynamicSupervisor)
     facts = RepoFacts.read(state.opts, state.path)
     {mode, []} = RepoMachine.step(state.mode, :reconcile, facts)
-    queue = RepoFacts.queue(state.opts, state.path)
-    observations = RepoFacts.observations(state.opts, state.path)
+
+    {queue, observations} =
+      if mode == :driving do
+        {RepoFacts.queue(state.opts, state.path), RepoFacts.observations(state.opts, state.path)}
+      else
+        {{[], %{}}, RepoFacts.watch_observations(state.opts, state.path)}
+      end
 
     records =
       state.builds
       |> Map.new(fn {ticket, _} -> {ticket, {:unavailable, :missing_record}} end)
       |> Map.merge(candidates(queue))
-      |> Map.merge(Records.read(state.opts, state.path))
+      |> Map.merge(Records.read(state.opts, state.path, mode))
 
     {builds, mode} =
       Enum.reduce(Enum.sort(records), {%{}, mode}, fn {ticket, record}, {builds, mode} ->
         pid = build_pid(state, supervisor, ticket)
         record = attach_observations(record, observations, ticket)
+
+        tickets =
+          case observations do
+            {:ok, observed} -> observed.tickets
+            _ -> nil
+          end
+
+        watch_mode = if facts.watch_confirmed?, do: mode, else: :unconfirmed
+        Build.watch(pid, watch_mode, state.initial?, tickets)
         drive? = mode == :driving and match?({:ok, _}, observations)
         event = Build.observe(pid, record, drive?)
         mode = if drive? and event != nil, do: claim(state, mode, pid, ticket, event), else: mode
@@ -55,7 +76,7 @@ defmodule Foreman.Runner.Repo.Reader do
         {Map.put(builds, ticket, pid), mode}
       end)
 
-    {:noreply, %{state | builds: builds, mode: mode}}
+    {:noreply, %{state | builds: builds, mode: mode, initial?: false}}
   end
 
   @impl true

@@ -1,0 +1,22 @@
+## For you
+Foreman predicted {{runner_to}} when {{ticket}} moved {{from}} → {{coordinator_to}}.
+
+## Why now
+The stage change at {{entry_at}} disagreed with the runner in Phase W. It breaks the agreement streak.
+
+## Touches
+Replay this change using the pinned table and these recorded inputs:
+
+{{facts}}
+
+## Leaves alone
+The coordinator's build, its stage and its approvals. This was observation only.
+
+## How to check
+Open `builds/{{ticket}}/loop.md` and match the `watch` line to stage log change {{index}}. Replay its inputs and compare the destination.
+
+## Risk or cost
+A missing fact or a missing rule can prevent the runner from taking over safely. The record is from Foreman {{runner_version}} with factory digest `{{factory_digest}}`.
+
+## Visual change
+No
