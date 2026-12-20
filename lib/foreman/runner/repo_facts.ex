@@ -1,0 +1,128 @@
+defmodule Foreman.Runner.RepoFacts do
+  @moduledoc false
+  alias Foreman.Runner.Commands
+
+  def read(opts, path) do
+    with {:ok, %{} = routes} <- Commands.docket(opts, path, ["coordinator", "--json"]),
+         {:ok, route} <- route(routes[path]) do
+      mode =
+        case mode(opts, path) do
+          {:ok, mode} -> mode
+          _ -> :watch
+        end
+
+      Map.put(route, :mode, mode)
+    else
+      _ -> %{mode: :watch, parked: false, coordinator: true}
+    end
+  end
+
+  def queue(opts, path) do
+    with {:ok, ready} when is_list(ready) <-
+           Commands.docket(opts, path, ["ready", "--go", "--json"]),
+         {:ok, %{} = capacity} <- Commands.docket(opts, path, ["capacity", "--json"]) do
+      {ready, capacity}
+    else
+      _ -> {[], %{}}
+    end
+  end
+
+  def observations(opts, repo) do
+    with {:ok, %{} = go_state} <- Commands.dispatch(opts, repo, "go-state.py"),
+         {:ok, %{} = holds} <- holds(opts, repo),
+         {:ok, tickets} when is_list(tickets) <- Commands.docket(opts, repo, ["ls", "--json"]),
+         {:ok, questions} when is_list(questions) <-
+           Commands.docket(opts, repo, ["question", "ls", "--json"]) do
+      {:ok,
+       %{
+         go_state: go_state,
+         holds: holds,
+         tickets: Map.new(for %{"id" => id} = row <- tickets, do: {id, row}),
+         questions: Enum.group_by(Enum.filter(questions, &is_map/1), & &1["ticket"])
+       }}
+    else
+      _ -> {:error, :repo_observations}
+    end
+  end
+
+  def held?(opts, repo, ticket) do
+    case holds(opts, repo) do
+      {:ok, %{} = holds} -> owner_hold(holds[ticket]) != nil
+      _ -> true
+    end
+  end
+
+  def owner_hold(nil), do: nil
+  # Docket records a PR wait through the same store as owner holds. It is
+  # not a repo/ticket veto: the pinned approval guard owns that wait.
+  def owner_hold(%{"hold" => %{"waits_on" => "https://github.com/" <> _}}), do: nil
+  def owner_hold(%{"hold" => %{} = hold}), do: hold
+  def owner_hold(_), do: %{"reason" => "unrecognised docket hold"}
+
+  defp holds(opts, repo), do: Commands.docket(opts, repo, ["hold", "--list", "--json"])
+
+  def select_data(ticket, {ready, capacity}) do
+    row = Enum.find(ready, &match?(%{"id" => ^ticket, "status" => "open"}, &1)) || %{}
+
+    go = is_map(row["go"]) or is_binary(row["go_from"])
+
+    slot_free =
+      case {row["pickup"], capacity} do
+        {"granted", %{"granted" => grants}} when is_list(grants) ->
+          Enum.any?(grants, &match?(%{"ticket" => ^ticket, "job" => "new"}, &1))
+
+        {"unclaimed",
+         %{"total" => nil, "limit" => nil, "status" => "global limit unset"} = report} ->
+          case report do
+            %{"repo_limit" => nil} ->
+              true
+
+            %{"repo_limit" => limit, "repo_running" => running}
+            when is_integer(limit) and is_integer(running) and running >= 0 ->
+              running < limit
+
+            _ ->
+              false
+          end
+
+        _ ->
+          false
+      end
+
+    %{
+      go: go,
+      unclaimed: row["pickup"] in ["granted", "unclaimed"] and row["pulls_checked"] == true,
+      slot_free: slot_free
+    }
+  end
+
+  defp route(%{"source" => "parked"}), do: {:ok, %{parked: true, coordinator: false}}
+
+  defp route(%{"source" => "covered"} = route),
+    do: {:ok, %{parked: false, coordinator: Map.has_key?(route, "warning")}}
+
+  defp route(%{"source" => "unreachable", "reason" => "No coordinator is running"}),
+    do: route(%{"source" => "covered"})
+
+  defp route(%{"source" => _}), do: {:ok, %{parked: false, coordinator: true}}
+  defp route(_), do: {:error, :missing_route}
+
+  defp mode(opts, repo) do
+    path = Path.join([repo, ".factory", "imports", "house.yaml"])
+
+    case File.lstat(path) do
+      {:error, :enoent} ->
+        {:ok, :watch}
+
+      {:ok, %{type: :regular}} ->
+        case Commands.yaml(opts, repo, path, "parse_yaml_mapping") do
+          {:ok, %{"x-house" => %{"runner" => "drive"}}} -> {:ok, :drive}
+          {:ok, %{} = _data} -> {:ok, :watch}
+          error -> {:error, error}
+        end
+
+      error ->
+        {:error, error}
+    end
+  end
+end

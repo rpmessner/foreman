@@ -1,0 +1,263 @@
+defmodule Foreman.Runner.Records do
+  @moduledoc false
+  alias Foreman.Runner.Commands
+
+  @stage_states %{
+    "select" => :briefing,
+    "prepare" => :briefing,
+    "design" => :designing,
+    "build" => :building,
+    "review" => :reviewing,
+    "correct" => :correcting,
+    "try-it" => :trying,
+    "publish" => :writing_pr,
+    "merge-approval" => :awaiting_approve,
+    "integrate" => :merging,
+    "close-out" => :closing,
+    "end" => :done
+  }
+  @ticket ~r/\A[a-z0-9][a-z0-9_.-]*\z/
+  @head ~r/\b[0-9a-f]{40}\b/
+  @pull ~r{https://github\.com/[\w.-]+/[\w.-]+/pull/[0-9]+\b}
+  @report ~r/\Areport(?:-r([2-9]|[1-9][0-9]+))?\.md\z/
+
+  def ticket?(ticket), do: is_binary(ticket) and Regex.match?(@ticket, ticket)
+
+  def read(opts, repo) do
+    root = Path.join(repo, "builds")
+
+    with {:ok, %{type: :directory}} <- File.lstat(root),
+         {:ok, tickets} <- File.ls(root) do
+      for ticket <- tickets,
+          ticket?(ticket),
+          dir = Path.join(root, ticket),
+          match?({:ok, %{type: :directory}}, File.lstat(dir)),
+          path = Path.join(dir, "loop.md"),
+          File.lstat(path) != {:error, :enoent},
+          into: %{} do
+        {ticket, read_build(opts, repo, ticket, dir, path)}
+      end
+    else
+      _ -> %{}
+    end
+  end
+
+  def current?(repo, ticket, %{stage: nil}) do
+    path = loop_path(repo, ticket)
+    File.lstat(path) == {:error, :enoent} and safe_parent?(Path.dirname(path))
+  end
+
+  def current?(repo, ticket, %{loop_bytes: expected} = record) do
+    path = loop_path(repo, ticket)
+
+    safe_parent?(Path.dirname(path)) and regular?(path) and File.read(path) == {:ok, expected} and
+      (not is_binary(record[:report]) or regular?(record.report))
+  end
+
+  defp loop_path(repo, ticket), do: Path.join([repo, "builds", ticket, "loop.md"])
+
+  defp safe_parent?(dir),
+    do: directory_or_missing?(dir) and directory_or_missing?(Path.dirname(dir))
+
+  defp directory_or_missing?(path),
+    do:
+      match?({:ok, %{type: :directory}}, File.lstat(path)) or
+        File.lstat(path) == {:error, :enoent}
+
+  defp regular?(path), do: match?({:ok, %{type: :regular}}, File.lstat(path))
+
+  defp read_build(opts, repo, ticket, dir, path) do
+    with {:ok, %{type: :regular}} <- File.lstat(path),
+         {:ok, text} <- File.read(path),
+         {:ok, log} <- parse_log(text),
+         {:ok, state} <- stage_state(log),
+         {:ok, extra} <- stage_facts(state, log, opts, repo, ticket, dir) do
+      {:ok,
+       Map.merge(extra, %{
+         state: state,
+         stage: log.stage,
+         stages: Enum.reverse(log.stages),
+         hold: log.hold,
+         runner: log.runner,
+         loop_bytes: text
+       })}
+    else
+      {:unavailable, reason} -> {:unavailable, reason}
+      {:error, reason} -> {:error, reason}
+      _ -> {:error, "invalid loop.md"}
+    end
+  end
+
+  defp parse_log(text) do
+    initial = %{stage: nil, stages: [], hold: nil, runner: [], report: nil}
+
+    text
+    |> String.split("\n")
+    |> Enum.reduce_while({:ok, initial}, fn line, {:ok, log} ->
+      case parse_line(line, log) do
+        {:ok, _} = ok -> {:cont, ok}
+        error -> {:halt, error}
+      end
+    end)
+  end
+
+  defp parse_line("- Report: " <> report, log), do: {:ok, %{log | report: report}}
+
+  defp parse_line("- Runner: " <> line, log) do
+    case JSON.decode(line) do
+      {:ok, %{"kind" => kind} = entry} when kind in ["watch", "agent", "result"] ->
+        {:ok, %{log | runner: [entry | log.runner]}}
+
+      _ ->
+        {:error, "invalid Runner line in loop.md"}
+    end
+  end
+
+  defp parse_line("- Stage log: " <> line, log) do
+    case JSON.decode(line) do
+      {:ok, %{"kind" => "stage", "graph" => "allowed", "from" => from, "to" => to} = stage}
+      when is_binary(from) and is_binary(to) ->
+        if log.stage == nil or log.stage["to"] == from,
+          do: {:ok, %{log | stage: stage, stages: [stage | log.stages]}},
+          else: {:error, "discontinuous stage log in loop.md"}
+
+      {:ok, %{"kind" => "event", "event" => "hold"} = hold} ->
+        {:ok, %{log | hold: hold}}
+
+      {:ok, %{"kind" => "event", "event" => "recovery", "outcome" => "resume"}} ->
+        {:ok, %{log | hold: nil}}
+
+      {:ok, %{"kind" => "event"}} ->
+        {:ok, log}
+
+      _ ->
+        {:error, "invalid or off-graph stage line in loop.md"}
+    end
+  end
+
+  defp parse_line(_, log), do: {:ok, log}
+
+  defp stage_state(%{stage: nil}), do: {:error, "no stage in loop.md"}
+
+  defp stage_state(%{stage: %{"to" => to}}) do
+    case Map.fetch(@stage_states, to) do
+      :error -> {:error, "unknown stage in loop.md: #{to}"}
+      ok -> ok
+    end
+  end
+
+  defp stage_facts(:reviewing, log, opts, repo, ticket, dir) do
+    with {:ok, %{"terminals" => reviewers}} when is_list(reviewers) <-
+           Commands.terminals(opts, repo, ticket, ["runner.worker=reviewer"]) do
+      active = Enum.filter(reviewers, &active?/1)
+      agent = Enum.find(log.runner, &match?(%{"kind" => "agent", "worker" => "reviewer"}, &1))
+      head = stage_head(log.stage) || (agent && agent["head"])
+      round = (agent && agent["round"]) || report_round(log.report) || 1
+
+      with {:ok, verdict} <- verdict(opts, repo, dir, round),
+           :ok <- check_live_verdict(active, head, verdict, ticket) do
+        {:ok,
+         %{reviewers: reviewers, report: report(dir, log.report), head: head, verdict: verdict}}
+      end
+    else
+      _ -> {:unavailable, :herdr}
+    end
+  end
+
+  defp stage_facts(:awaiting_approve, log, opts, repo, _ticket, _dir) do
+    case Regex.run(@pull, log.stage["evidence"] || "") do
+      [url] ->
+        case Commands.pull(opts, repo, url) do
+          {:ok, %{"pull" => ^url, "version" => 1} = approval} ->
+            {:ok, %{approval: approval, head: stage_head(log.stage)}}
+
+          _ ->
+            {:unavailable, :pull}
+        end
+
+      nil ->
+        {:error, "merge-approval has no pull request in its stage evidence"}
+    end
+  end
+
+  defp stage_facts(state, log, opts, repo, ticket, dir) when state in [:building, :correcting] do
+    case report(dir, log.report) do
+      nil ->
+        {:ok, %{report?: false}}
+
+      path ->
+        with {:ok, %{"terminals" => terminals}} when is_list(terminals) <-
+               Commands.terminals(opts, repo, ticket) do
+          # Do not start a reviewer while the named builder may still be writing.
+          # An unrecognised live ticket terminal is not evidence of a stopped builder.
+          writer_live = Enum.any?(terminals, &active?/1)
+          {:ok, %{report?: not writer_live, report: path}}
+        else
+          _ -> {:unavailable, :herdr}
+        end
+    end
+  end
+
+  defp stage_facts(_, _log, _opts, _repo, _ticket, _dir), do: {:ok, %{}}
+
+  defp verdict(opts, repo, dir, round) when is_integer(round) and round > 0 do
+    path = Path.join(dir, if(round == 1, do: "review.md", else: "review-r#{round}.md"))
+
+    case File.lstat(path) do
+      {:error, :enoent} ->
+        {:ok, nil}
+
+      {:ok, %{type: :regular}} ->
+        with {:ok, %{} = verdict} <- Commands.yaml(opts, repo, path, "parse_frontmatter") do
+          {:ok, verdict}
+        else
+          _ -> {:ok, :opaque}
+        end
+
+      _ ->
+        {:error, "invalid review document path"}
+    end
+  end
+
+  defp verdict(_opts, _repo, _dir, _round), do: {:error, "invalid reviewer round"}
+
+  defp check_live_verdict([], _head, _verdict, _ticket), do: :ok
+  defp check_live_verdict(_, _head, nil, _ticket), do: :ok
+
+  defp check_live_verdict(_, head, %{"ticket" => ticket, "head" => head}, ticket)
+       when is_binary(head), do: {:error, "a live reviewer and a verdict name the same head"}
+
+  defp check_live_verdict(_, head, %{"ticket" => ticket, "head" => other}, ticket)
+       when is_binary(head) and is_binary(other), do: :ok
+
+  defp check_live_verdict(_, _head, _verdict, _ticket),
+    do: {:error, "cannot reconcile the live reviewer with its verdict"}
+
+  defp active?(%{"state" => "finished"}), do: false
+  defp active?(%{"state" => "live", "status" => "done"}), do: false
+  defp active?(_terminal), do: true
+
+  defp stage_head(stage) do
+    case Regex.run(@head, stage["head"] || stage["evidence"] || "") do
+      [head] -> head
+      nil -> nil
+    end
+  end
+
+  defp report_round(nil), do: nil
+
+  defp report_round(path) do
+    case Regex.run(@report, Path.basename(path)) do
+      [_] -> 1
+      [_, round] -> String.to_integer(round)
+      nil -> nil
+    end
+  end
+
+  defp report(dir, field) do
+    if report_round(field) do
+      path = Path.join(dir, Path.basename(field))
+      if match?({:ok, %{type: :regular}}, File.lstat(path)), do: path
+    end
+  end
+end
