@@ -16,7 +16,7 @@ Init ==
   /\ viaStage = "none" /\ reentered = FALSE /\ abandonedStep = FALSE
 
 \* clear is checked in the per-repo machine. Unclaimed, slot and digest can only block select.
-Guard(name, payload) == CASE
+RowGuard(name, payload) == CASE
   name = "clear" -> TRUE
   [] name = "go_unclaimed_slot_free_and_digest_matches" -> go
   [] name = "not_visible_or_picked_or_specified" -> ~visible \/ picked
@@ -26,8 +26,6 @@ Guard(name, payload) == CASE
   [] name = "approve_names_current_head" -> approved = head
   [] name = "regate_passes" -> payload = TRUE
   [] name = "regate_fails" -> payload = FALSE
-  [] name = "return_to_or_edge" ->
-      payload = ret \/ <<StageOf(st, ret), StageOf(payload, ret)>> \in Edges
 
 \* Unknown observed facts still move according to the generated fallback row. They do not
 \* carry the successful result of the event that missed (e.g. a stray report is not a new head).

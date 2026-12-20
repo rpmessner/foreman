@@ -62,11 +62,41 @@ defmodule Foreman.BuildModel do
 
     IO.iodata_to_binary([
       "---- MODULE Runner ----\nEXTENDS Integers, Sequences\n", graph_text, "\n", @fragment, "\n",
+      recovery(rows, graph),
       Enum.map(actions, fn {name, body} -> [name, " == ", body, "\n"] end),
       "\nNext == OwnerGo \\/ OwnerApproves \\/ Ended",
       Enum.map(actions, fn {name, _} -> ["\n  \\/ ", name] end),
       "\n\nSpec == Init /\\ [][Next]_vars\n====\n"
     ])
+  end
+
+  defp recovery(rows, graph) do
+    candidates =
+      for row <- rows,
+          row.kind == :transition,
+          is_atom(row.to),
+          notes = Keyword.fetch!(row.opts, :notes),
+          !notes[:generated_from] and !notes[:via],
+          state <- row.from_states,
+          from_stage = graph.stages[to_string(state)], from_stage != nil,
+          to_stage = graph.stages[to_string(row.to)], to_stage != nil,
+          from_stage != to_stage or notes[:reenter],
+          event <- row.events do
+        payload = if event == :merge_failed, do: {"{FALSE, TRUE}", "fact"}, else: {"{\"none\"}", "fact"}
+        {domain, fact} = payload
+        guards = Enum.map_join(List.wrap(row.guard), " /\\ ", &"RowGuard(#{quote_value(&1)}, #{fact})")
+        guards = if guards == "", do: "TRUE", else: guards
+        "  \\/ source = #{quote_value(from_stage)} /\\ dest = #{quote_value(row.to)} /\\ (\\E #{fact} \\in #{domain}: #{guards})\n"
+      end
+
+    [
+      "RecoveryRows(source, dest) ==\n  \\/ FALSE\n", Enum.uniq(candidates),
+      "Guard(name, payload) == IF name = \"return_to_or_edge\" THEN\n",
+      "  \\/ payload = ret\n",
+      "  \\/ <<StageOf(st, ret), StageOf(payload, ret)>> \\in Edges\n",
+      "     /\\ RecoveryRows(StageOf(st, ret), payload)\n",
+      "  ELSE RowGuard(name, payload)\n\n"
+    ]
   end
 
   defp render_row(row, choices) do
