@@ -2,7 +2,7 @@
 id: fm-3c3.10
 title: "Kanban moves: move one card end to end (Queued to In flight)"
 type: feature
-status: deferred
+status: closed
 priority: 2
 parent: fm-3c3
 blocked_by: ["fm-3c3.8"]
@@ -11,8 +11,8 @@ supersedes: []
 discovered_from: null
 labels: []
 created: 2026-10-20
-closed: null
-close_reason: null
+closed: 2026-12-20
+close_reason: "stale"
 ---
 
 Spec: docs/specs/kanban-moves.md (decisions 1, 2, 4, 5, 6, 8 menu half).

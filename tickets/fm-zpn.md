@@ -2,7 +2,7 @@
 id: fm-zpn
 title: "Answers nobody picks up reach the coordinator"
 type: feature
-status: deferred
+status: closed
 priority: 1
 parent: null
 blocked_by: []
@@ -11,8 +11,8 @@ supersedes: []
 discovered_from: null
 labels: []
 created: 2026-10-21
-closed: null
-close_reason: null
+closed: 2026-12-20
+close_reason: "stale"
 ---
 
 ## What to build

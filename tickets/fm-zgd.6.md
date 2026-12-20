@@ -2,7 +2,7 @@
 id: fm-zgd.6
 title: "Workflow wiring: briefs and close-out use board requests"
 type: task
-status: deferred
+status: closed
 priority: 2
 parent: fm-zgd
 blocked_by: ["fm-zgd.1","fm-zgd.3","fm-zgd.4"]
@@ -11,8 +11,8 @@ supersedes: []
 discovered_from: null
 labels: []
 created: 2026-10-18
-closed: null
-close_reason: null
+closed: 2026-12-20
+close_reason: "stale"
 ---
 
 ## What to build
