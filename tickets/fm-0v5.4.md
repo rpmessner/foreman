@@ -2,7 +2,7 @@
 id: fm-0v5.4
 title: "Command runner: house hooks, hard timeouts, result unknown"
 type: task
-status: open
+status: closed
 priority: 0
 parent: fm-0v5
 blocked_by: ["fm-0v5.1"]
@@ -11,9 +11,9 @@ supersedes: []
 discovered_from: null
 labels: []
 created: 2026-12-19
-closed: null
-close_reason: null
-stage: "build"
+closed: 2026-12-19
+close_reason: "Merged PR 4: Foreman.Command.run/2 runs the house hooks first and fails closed, kills the command group at a hard OS deadline, returns result unknown for a may-act command that timed out, and retries transient answers; mix precommit passes (53 tests) plus three extra suite runs; the real merge hook refused an unapproved gh pr merge with a stub docket and gh was never called."
+stage: "end"
 ---
 
 ## For you

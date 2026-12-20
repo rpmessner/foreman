@@ -2,7 +2,7 @@
 id: fm-zpn
 title: "Answers nobody picks up reach the coordinator"
 type: feature
-status: in_progress
+status: deferred
 priority: 1
 parent: null
 blocked_by: []
@@ -28,3 +28,4 @@ When a request becomes answered and no live wait holds it (the asking session is
 
 ## Notes
 - 2026-10-24 user: Deployed in live on release 20261024T191409 (deployed 2026-10-24 with mix foreman.deploy; smoke passed). Live not-picked-up check still open: needs a real answer arriving after its wait ended (next build question).
+- 2026-12-19 docket: Backlog: No Go mark or approved epic (park-unmarked)

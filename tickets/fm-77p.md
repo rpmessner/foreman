@@ -2,7 +2,7 @@
 id: fm-77p
 title: "Deploy: new web release can launch sessions before the matching CLI is installed"
 type: bug
-status: open
+status: deferred
 priority: 3
 parent: null
 blocked_by: []
@@ -20,3 +20,6 @@ Since fm-t46, Launch runs ~/.local/bin/foreman child-environment after login sta
 Decide: install the CLI before stop/switch (new CLIs stay backward compatible with the previous web; changes the 'failed release leaves CLI untouched' contract), or have the web refuse Launch until the installed CLI reports a compatible version.
 
 Acceptance: chosen ordering on the DeployLifecycle table with a test; a launch during deploy never runs a CLI without child-environment; mix precommit green.
+
+## Notes
+- 2026-12-19 docket: Backlog: No Go mark or approved epic (park-unmarked)

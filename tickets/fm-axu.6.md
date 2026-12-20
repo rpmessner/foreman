@@ -2,11 +2,12 @@
 id: fm-axu.6
 title: "Migrate ui-o-matic, cooldown-o-matic and we_go_next_dev"
 type: task
-status: open
+status: deferred
 priority: 2
 parent: fm-axu
 blocked_by: ["fm-axu.3","fm-axu.4"]
 related: []
+supersedes: []
 discovered_from: null
 labels: []
 created: 2026-10-18
@@ -25,3 +26,4 @@ Cut over the three WoW repos, which hold the most tickets and the user's active 
 
 ## Notes
 2026-10-18: cut over with foreman adopt (bb-axu.3), one repo at a time, user approval before each commit.
+- 2026-12-19 docket: Backlog: No Go mark or approved epic (park-unmarked)
