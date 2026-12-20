@@ -9,42 +9,71 @@ Eff(s, r) == IF s \in Interrupts THEN r ELSE s
 StageOf(s, r) == LET effective == Eff(s, r) IN
   IF effective \in DOMAIN StageMap THEN StageMap[effective] ELSE "none"
 
+\* clear is checked in the per-repo machine. Unclaimed, slot and digest can only block select.
+GuardValues(payload) == [
+  clear |-> TRUE,
+  go_unclaimed_slot_free_and_digest_matches |-> go,
+  not_visible_or_picked_or_specified |-> (~visible \/ picked),
+  visible_and_not_picked |-> (visible /\ ~picked),
+  visible |-> visible,
+  not_visible |-> ~visible,
+  approve_names_current_head |-> approved = head,
+  regate_passes |-> payload = "passes",
+  regate_fails |-> payload = "fails",
+  \* Owner decision fm-q-b0f991ac71a0aa4f: resume only at the interrupted state.
+  return_to_or_edge |-> payload = ret
+]
+Payloads(event) == CASE
+  event = "recovery_resume" -> DOMAIN StageMap \cup {"none"}
+  [] event = "merge_failed" -> {"passes", "fails"}
+  [] OTHER -> {"none"}
+
+Guard(name, payload) == GuardValues(payload)[name]
+
+\* A no-op only means no change to the abstract data, not no FSM transition.
+EventKinds == [
+  go_ready |-> "none", brief_written |-> "none", started |-> "none", images |-> "none",
+  reported |-> "report", verdict_pass |-> "review", verdict_findings |-> "none",
+  picked |-> "pick", revise |-> "none", question |-> "none", answered |-> "none",
+  owner_answered |-> "none", verdict_sent_back |-> "none", presented |-> "try",
+  try_failed |-> "none", pr_written |-> "none", published |-> "none", gate_failed |-> "none",
+  conflict |-> "none", approved |-> "none", head_changed |-> "newHead", sent_back |-> "none",
+  merge_failed |-> "none", merge_verified |-> "merge", evidence_written |-> "none",
+  retired |-> "none", abandoned |-> "abandon", no_row |-> "none", timeout |-> "none",
+  result_unknown |-> "none", agent_failed |-> "none", launch_failed |-> "none",
+  install_failed |-> "none", usage_limit |-> "none", owner_hold |-> "none",
+  recovery_resume |-> "none", recovery_owner |-> "none", owner_released |-> "none"
+]
+
+KnownNames ==
+  /\ \A name \in TableEvents : Assert(name \in DOMAIN EventKinds, <<"unknown model event", name>>)
+  /\ \A name \in TableGuards : Assert(name \in DOMAIN GuardValues("none"), <<"unknown model guard", name>>)
+
 Init ==
   /\ st = InitialState /\ ret = "none" /\ visible \in BOOLEAN /\ go = FALSE
   /\ head = 0 /\ reviewed = -1 /\ tried = -1 /\ picked = FALSE
   /\ approved = -1 /\ merged = FALSE /\ prevStage = "start"
   /\ viaStage = "none" /\ reentered = FALSE /\ abandonedStep = FALSE
+  /\ KnownNames
 
-\* clear is checked in the per-repo machine. Unclaimed, slot and digest can only block select.
-RowGuard(name, payload) == CASE
-  name = "clear" -> TRUE
-  [] name = "go_unclaimed_slot_free_and_digest_matches" -> go
-  [] name = "not_visible_or_picked_or_specified" -> ~visible \/ picked
-  [] name = "visible_and_not_picked" -> visible /\ ~picked
-  [] name = "visible" -> visible
-  [] name = "not_visible" -> ~visible
-  [] name = "approve_names_current_head" -> approved = head
-  [] name = "regate_passes" -> payload = TRUE
-  [] name = "regate_fails" -> payload = FALSE
-
-\* Unknown observed facts still move according to the generated fallback row. They do not
-\* carry the successful result of the event that missed (e.g. a stray report is not a new head).
-HeadMoves(event, fallback) == ~fallback /\
-  (event = "head_changed" \/ (event = "reported" /\ st \in {"building", "correcting"}))
+\* A missed observed fact takes the generated hold row, not the success action of that fact.
+Effect(event, fallback) == IF fallback THEN "none" ELSE EventKinds[event]
+HeadMoves(effect) == effect = "newHead" \/ (effect = "report" /\ st \in {"building", "correcting"})
 
 Choose(from, event, to, via, reenter, fallback, enabled) ==
-  /\ st = from /\ enabled
-  /\ (~HeadMoves(event, fallback) \/ head < MaxHead)
-  /\ st' = to
-  /\ ret' = IF to \in Interrupts THEN Eff(st, ret) ELSE "none"
-  /\ prevStage' = StageOf(st, ret) /\ viaStage' = via
-  /\ reentered' = reenter /\ abandonedStep' = (event = "abandoned")
-  /\ head' = IF HeadMoves(event, fallback) THEN head + 1 ELSE head
-  /\ reviewed' = IF ~fallback /\ event = "verdict_pass" /\ st = "reviewing" THEN head ELSE reviewed
-  /\ tried' = IF ~fallback /\ event = "presented" THEN head ELSE tried
-  /\ picked' = IF ~fallback /\ event = "picked" THEN TRUE ELSE picked
-  /\ merged' = IF event = "merge_verified" THEN TRUE ELSE merged
-  /\ UNCHANGED <<visible, go, approved>>
+  LET effect == Effect(event, fallback) IN
+    /\ st = from /\ enabled
+    /\ (~HeadMoves(effect) \/ head < MaxHead)
+    /\ st' = to
+    /\ ret' = IF to \in Interrupts THEN Eff(st, ret) ELSE "none"
+    /\ prevStage' = StageOf(st, ret) /\ viaStage' = via
+    /\ reentered' = reenter /\ abandonedStep' = (effect = "abandon")
+    /\ head' = IF HeadMoves(effect) THEN head + 1 ELSE head
+    /\ reviewed' = IF effect = "review" /\ st = "reviewing" THEN head ELSE reviewed
+    /\ tried' = IF effect = "try" THEN head ELSE tried
+    /\ picked' = IF effect = "pick" THEN TRUE ELSE picked
+    /\ merged' = (merged \/ effect = "merge")
+    /\ UNCHANGED <<visible, go, approved>>
 
 OwnerGo == ~go /\ go' = TRUE
   /\ UNCHANGED <<st, ret, visible, head, reviewed, tried, picked, approved, merged,
@@ -54,14 +83,15 @@ OwnerApproves == st = "awaiting_approve" /\ approved # head /\ approved' = head
                 prevStage, viaStage, reentered, abandonedStep>>
 Ended == st \in Ends /\ UNCHANGED vars
 
-BuildOn == {"building", "reviewing", "correcting", "trying", "writing_pr", "publishing",
-            "awaiting_approve", "merging", "closing", "done"}
-PublishOn == {"writing_pr", "publishing", "awaiting_approve", "merging", "closing", "done"}
+PublishStages == {"publish", "merge-approval", "integrate", "close-out"}
+BuildStages == {"build", "review", "correct", "try-it"} \cup PublishStages
+InStages(stages) == StageOf(st, ret) \in stages \/ st = "done"
 
 NoBuildWithoutGo == st # InitialState => go
 StepsFollowBlueprint ==
   LET now == StageOf(st, ret) IN
-    IF viaStage # "none" THEN
+    IF st \in Interrupts THEN now = prevStage
+    ELSE IF viaStage # "none" THEN
       <<prevStage, viaStage>> \in Edges /\ <<viaStage, now>> \in Edges
     ELSE
       \/ now = prevStage /\ ~reentered
@@ -70,7 +100,7 @@ StepsFollowBlueprint ==
            now = AbandonEdge[2] /\ prevStage # "start" /\
              (AbandonEdge[1] = "*" \/ prevStage = AbandonEdge[1])
          ELSE FALSE
-MergeOnlyApprovedHead == (st = "merging" \/ merged) => approved = head
-PublishOnlyReviewedHead == Eff(st, ret) \in PublishOn => reviewed = head
-VisibleDesignFirst == (visible /\ Eff(st, ret) \in BuildOn) => picked
-VisibleTriedBeforePublish == (visible /\ Eff(st, ret) \in PublishOn) => tried = head
+MergeOnlyApprovedHead == (StageOf(st, ret) = "integrate" \/ merged) => approved = head
+PublishOnlyReviewedHead == InStages(PublishStages) => reviewed = head
+VisibleDesignFirst == (visible /\ InStages(BuildStages)) => picked
+VisibleTriedBeforePublish == (visible /\ InStages(PublishStages)) => tried = head

@@ -13,6 +13,7 @@ defmodule Foreman.MixProject do
           "format --check-formatted",
           "compile --warnings-as-errors --all-warnings",
           "foreman.factory.generate --check",
+          "foreman.model.check",
           "test --warnings-as-errors"
         ]
       ]

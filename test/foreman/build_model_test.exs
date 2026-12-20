@@ -5,6 +5,7 @@ defmodule Foreman.BuildModelTest do
 
   test "renders the machine's rows as deterministic TLA+" do
     [select | _] = BuildMachine.__fsm__(:rows)
+
     blueprint = %{
       initial: "waiting",
       stages: %{"waiting" => "start", "briefing" => "prepare"},
@@ -16,7 +17,10 @@ defmodule Foreman.BuildModelTest do
 
     model = BuildModel.render([select], blueprint)
     assert model == BuildModel.render([select], blueprint)
-    assert model =~ ~s|Row0_go_ready == LET target == "none" IN Choose("waiting", "go_ready", "briefing", "select",|
+
+    assert model =~
+             ~S|Row0_go_ready == \E target \in Payloads("go_ready"): Choose("waiting", "go_ready", "briefing", "select",|
+
     assert model =~ ~s|Guard("go_unclaimed_slot_free_and_digest_matches", target)|
   end
 end

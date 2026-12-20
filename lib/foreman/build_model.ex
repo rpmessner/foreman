@@ -29,14 +29,38 @@ defmodule Foreman.BuildModel do
       wildcard=[abandon["from"], abandon["to"]] if abandon else [])))
   """
 
-  def render_pinned! do
+  def render_pinned!(rows \\ BuildMachine.__fsm__(:rows)) do
     FactorySnapshot.with_pinned!(fn snapshot ->
-      {json, 0} = System.cmd("python3", ["-I", "-c", @blueprint_adapter,
-        Path.join(snapshot.dir, "check_factory.py"), Path.join(snapshot.dir, "factory/factory.yaml")])
-      graph = JSON.decode!(json)
-      render(BuildMachine.__fsm__(:rows), %{
-        initial: graph["initial"], stages: graph["stages"], interrupts: graph["interrupts"],
-        ends: graph["ends"], edges: graph["edges"], wildcard: graph["wildcard"]
+      digest = Base.encode16(:crypto.hash(:sha256, snapshot.factory), case: :lower)
+
+      unless snapshot.pin == BuildMachine.pin() and
+               digest == snapshot.digest and digest == BuildMachine.digest() do
+        raise ArgumentError,
+              "factory.pin and the compiled table do not match the pinned blueprint; " <>
+                "verify factory.pin and run mix foreman.factory.generate"
+      end
+
+      args = [
+        "-I",
+        "-c",
+        @blueprint_adapter,
+        Path.join(snapshot.dir, "check_factory.py"),
+        Path.join(snapshot.dir, "factory/factory.yaml")
+      ]
+
+      graph =
+        case System.cmd("python3", args, stderr_to_stdout: true) do
+          {json, 0} -> JSON.decode!(json)
+          {output, _} -> raise ArgumentError, "cannot read pinned blueprint:\n#{output}"
+        end
+
+      render(rows, %{
+        initial: graph["initial"],
+        stages: graph["stages"],
+        interrupts: graph["interrupts"],
+        ends: graph["ends"],
+        edges: graph["edges"],
+        wildcard: graph["wildcard"]
       })
     end)
   end
@@ -45,10 +69,7 @@ defmodule Foreman.BuildModel do
     actions =
       rows
       |> Enum.sort_by(&{&1.rank, &1.id})
-      |> Enum.reduce({[], %{}}, fn row, {actions, choices} ->
-        {new_actions, choices} = render_row(row, choices)
-        {actions ++ new_actions, choices}
-      end)
+      |> Enum.flat_map_reduce(%{}, &render_row/2)
       |> elem(0)
 
     graph_text = [
@@ -56,13 +77,21 @@ defmodule Foreman.BuildModel do
       "StageMap == [#{Enum.map_join(Enum.sort(graph.stages), ", ", fn {state, stage} -> "#{state} |-> #{quote_value(stage)}" end)}]\n",
       "Interrupts == #{set(graph.interrupts)}\n",
       "Ends == #{set(graph.ends)}\n",
-      "Edges == {#{Enum.map_join(graph.edges, ", ", fn [a, b] -> tuple(a, b); {a, b} -> tuple(a, b) end)}}\n",
-      "AbandonEdge == <<#{Enum.map_join(graph.wildcard, ", ", &quote_value/1)}>>\n"
+      "Edges == {#{Enum.map_join(graph.edges, ", ", fn
+        [a, b] -> tuple(a, b)
+        {a, b} -> tuple(a, b)
+      end)}}\n",
+      "AbandonEdge == <<#{Enum.map_join(graph.wildcard, ", ", &quote_value/1)}>>\n",
+      "TableEvents == #{row_names(rows, :events)}\n",
+      "TableGuards == #{row_names(rows, :guard)}\n"
     ]
 
     IO.iodata_to_binary([
-      "---- MODULE Runner ----\nEXTENDS Integers, Sequences\n", graph_text, "\n", @fragment, "\n",
-      recovery(rows, graph),
+      "---- MODULE Runner ----\nEXTENDS Integers, Sequences, TLC\n",
+      graph_text,
+      "\n",
+      @fragment,
+      "\n",
       Enum.map(actions, fn {name, body} -> [name, " == ", body, "\n"] end),
       "\nNext == OwnerGo \\/ OwnerApproves \\/ Ended",
       Enum.map(actions, fn {name, _} -> ["\n  \\/ ", name] end),
@@ -70,62 +99,49 @@ defmodule Foreman.BuildModel do
     ])
   end
 
-  defp recovery(rows, graph) do
-    candidates =
-      for row <- rows,
-          row.kind == :transition,
-          is_atom(row.to),
-          notes = Keyword.fetch!(row.opts, :notes),
-          !notes[:generated_from] and !notes[:via],
-          state <- row.from_states,
-          from_stage = graph.stages[to_string(state)], from_stage != nil,
-          to_stage = graph.stages[to_string(row.to)], to_stage != nil,
-          from_stage != to_stage or notes[:reenter],
-          event <- row.events do
-        payload = if event == :merge_failed, do: {"{FALSE, TRUE}", "fact"}, else: {"{\"none\"}", "fact"}
-        {domain, fact} = payload
-        guards = Enum.map_join(List.wrap(row.guard), " /\\ ", &"RowGuard(#{quote_value(&1)}, #{fact})")
-        guards = if guards == "", do: "TRUE", else: guards
-        "  \\/ source = #{quote_value(from_stage)} /\\ dest = #{quote_value(row.to)} /\\ (\\E #{fact} \\in #{domain}: #{guards})\n"
-      end
+  defp row_names(rows, field),
+    do: rows |> Enum.flat_map(&List.wrap(&1[field])) |> Enum.uniq() |> set()
 
-    [
-      "RecoveryRows(source, dest) ==\n  \\/ FALSE\n", Enum.uniq(candidates),
-      "Guard(name, payload) == IF name = \"return_to_or_edge\" THEN\n",
-      "  \\/ payload = ret\n",
-      "  \\/ <<StageOf(st, ret), StageOf(payload, ret)>> \\in Edges\n",
-      "     /\\ RecoveryRows(StageOf(st, ret), payload)\n",
-      "  ELSE RowGuard(name, payload)\n\n"
-    ]
-  end
-
+  # The FSM selects the first passing guard for a pair, before resolving its destination.
+  # An invalid row blocks any later choice but contributes no state transition.
   defp render_row(row, choices) do
-    for(event <- row.events, state <- row.from_states, do: {state, event})
-    |> Enum.map_reduce(choices, fn pair, acc ->
+    pairs = for event <- row.events, state <- row.from_states, do: {state, event}
+
+    Enum.flat_map_reduce(pairs, choices, fn {state, event} = pair, acc ->
       prior = Map.get(acc, pair, [])
-      {{pair, prior}, Map.update(acc, pair, [row.guard], &[row.guard | &1])}
-    end)
-    |> then(fn {entries, choices} ->
-      actions =
-        for {{state, event}, prior} <- entries, row.kind == :transition, nil not in prior do
-          name = "Row#{row.id}_#{event}"
-          name = if length(row.from_states) == 1, do: name, else: "#{name}_#{state}"
-          notes = Keyword.fetch!(row.opts, :notes)
-          {dest, allowed} = destination(row.to)
-          checks = [guards(row.guard) | Enum.map(prior, &("~(" <> guards(&1) <> ")"))] ++ allowed
-          body = "Choose(#{quote_value(state)}, #{quote_value(event)}, #{dest}, #{quote_value(notes[:via] || "none")}, " <>
-            "#{if notes[:reenter], do: "TRUE", else: "FALSE"}, " <>
-            "#{if notes[:generated_from], do: "TRUE", else: "FALSE"}, #{Enum.join(checks, " /\\ ")})"
-          body = case event do
-            :recovery_resume -> "\\E target \\in DOMAIN StageMap \\cup {\"none\"}: " <> body
-            :merge_failed -> "\\E target \\in BOOLEAN: " <> body
-            _ -> "LET target == \"none\" IN " <> body
-          end
-          {name, body}
-        end
-      {actions, choices}
+      next = Map.put(acc, pair, [row.guard | prior])
+
+      if row.kind == :invalid or nil in prior do
+        {[], next}
+      else
+        suffix =
+          event
+          |> Atom.to_string()
+          |> String.replace("?", "Question")
+          |> String.replace("!", "Bang")
+
+        name = "Row#{row.id}_#{suffix}"
+        name = if length(row.from_states) == 1, do: name, else: "#{name}_#{state}"
+        checks = [guards(row.guard) | Enum.map(prior, &("~(" <> guards(&1) <> ")"))]
+        {[{name, bind_payload(event) <> action(row, state, event, checks)}], next}
+      end
     end)
   end
+
+  defp action(%{kind: :ignore}, state, _event, checks) do
+    Enum.join(["st = #{quote_value(state)}" | checks] ++ ["UNCHANGED vars"], " /\\ ")
+  end
+
+  defp action(%{kind: :transition} = row, state, event, checks) do
+    notes = Keyword.get(row.opts, :notes, [])
+    {dest, allowed} = destination(row.to)
+
+    "Choose(#{quote_value(state)}, #{quote_value(event)}, #{dest}, #{quote_value(notes[:via] || "none")}, " <>
+      "#{if notes[:reenter], do: "TRUE", else: "FALSE"}, " <>
+      "#{if notes[:generated_from], do: "TRUE", else: "FALSE"}, #{Enum.join(checks ++ allowed, " /\\ ")})"
+  end
+
+  defp bind_payload(event), do: "\\E target \\in Payloads(#{quote_value(event)}): "
 
   defp destination({:data, :return_to, allowed}), do: {"ret", ["ret \\in #{set(allowed)}"]}
   defp destination({:data, :target, allowed}), do: {"target", ["target \\in #{set(allowed)}"]}
@@ -133,7 +149,10 @@ defmodule Foreman.BuildModel do
   defp destination(state), do: {quote_value(state), []}
 
   defp guards(nil), do: "TRUE"
-  defp guards(names), do: Enum.map_join(List.wrap(names), " /\\ ", &"Guard(#{quote_value(&1)}, target)")
+
+  defp guards(names),
+    do: Enum.map_join(List.wrap(names), " /\\ ", &"Guard(#{quote_value(&1)}, target)")
+
   defp tuple(a, b), do: "<<#{quote_value(a)}, #{quote_value(b)}>>"
   defp set(items), do: "{" <> Enum.map_join(items, ", ", &quote_value/1) <> "}"
   defp quote_value(value), do: JSON.encode!(to_string(value))
