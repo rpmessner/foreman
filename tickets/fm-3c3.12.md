@@ -2,7 +2,7 @@
 id: fm-3c3.12
 title: "Kanban moves: drag and drop on the epic page"
 type: feature
-status: deferred
+status: closed
 priority: 2
 parent: fm-3c3
 blocked_by: ["fm-3c3.10"]
@@ -11,8 +11,8 @@ supersedes: []
 discovered_from: null
 labels: []
 created: 2026-10-20
-closed: null
-close_reason: null
+closed: 2026-12-20
+close_reason: "stale"
 ---
 
 Spec: docs/specs/kanban-moves.md (decision 8). Desktop drag and drop creating the same moves as the menu, with drop targets showing allowed/refused before release. Prefer a small LiveView hook over a new dependency.

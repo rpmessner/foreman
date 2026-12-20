@@ -96,14 +96,14 @@ defmodule Foreman.FactoryGenerator do
     stubs =
       for guard <- guards do
         name = valid_name!(guard)
-        "def #{name}(_data, _payload), do: raise(\"runner guard #{name}/2 is not implemented\")\n"
+        "def #{name}(data, payload), do: Foreman.BuildGuards.check(:#{name}, data, payload)\n"
       end
 
     IO.iodata_to_binary([
       "# Generated from skills #{pin}. Do not edit; run mix foreman.factory.generate.\n",
       "# Blueprint SHA-256: #{digest}\n",
       "defmodule Foreman.BuildMachine do\n",
-      "@moduledoc \"Generated per-build transition table; guard behavior is not wired yet.\"\n",
+      "@moduledoc \"Generated per-build transition table.\"\n",
       "use Foreman.Fsm\n",
       "def pin, do: #{inspect(pin)}\n",
       "def digest, do: #{inspect(digest)}\n\n",

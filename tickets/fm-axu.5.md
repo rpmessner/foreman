@@ -2,7 +2,7 @@
 id: fm-axu.5
 title: "Migrate skills, form-engine and dotfiles"
 type: task
-status: deferred
+status: closed
 priority: 2
 parent: fm-axu
 blocked_by: ["fm-axu.3","fm-axu.4"]
@@ -11,8 +11,8 @@ supersedes: []
 discovered_from: null
 labels: []
 created: 2026-10-18
-closed: null
-close_reason: null
+closed: 2026-12-20
+close_reason: "stale"
 ---
 
 ## What to build

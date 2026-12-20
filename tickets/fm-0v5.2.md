@@ -2,7 +2,7 @@
 id: fm-0v5.2
 title: "Generate the runner machine from the blueprint"
 type: task
-status: open
+status: closed
 priority: 0
 parent: fm-0v5
 blocked_by: ["fm-0v5.1","sk-xr6.14"]
@@ -11,9 +11,9 @@ supersedes: []
 discovered_from: null
 labels: []
 created: 2026-12-19
-closed: null
-close_reason: null
-stage: "review"
+closed: 2026-12-20
+close_reason: "Merged in PR 7 (merge 7836fb9). mix precommit on main after merge: factory check 0 errors, generated table and docs match the pin, 68 tests, 0 failures. Digest equals the pinned blueprint; pinned checker names removed edge, cross-stage row and unstaged state; removing a row fails Fsm coverage."
+stage: "end"
 ---
 
 ## For you
