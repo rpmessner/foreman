@@ -27,8 +27,9 @@ defmodule Foreman.RunnerTest do
   end
 
   setup %{factory: factory, checker: checker_code} do
-    root = Path.join(System.tmp_dir!(), "foreman-runner-#{System.unique_integer([:positive])}")
-    File.mkdir_p!(root)
+    name = "foreman-runner-#{System.pid()}-#{System.unique_integer([:positive])}"
+    root = Path.join(System.tmp_dir!(), name)
+    File.mkdir!(root)
     on_exit(fn -> File.rm_rf!(root) end)
     dispatch = Path.join(root, "dispatch")
     File.mkdir_p!(dispatch)
