@@ -2,7 +2,7 @@
 id: fm-zgd.7
 title: "foreman requests: list pending approval requests from the CLI"
 type: feature
-status: open
+status: deferred
 priority: 2
 parent: fm-zgd
 blocked_by: []
@@ -21,3 +21,6 @@ The `orient` skill reads Needs you by fetching the rendered /needs-you page, bec
 - Then switch the `orient` skill (skills repo) from the HTML read to `foreman requests --json`.
 
 Acceptance: with two pending requests on a scratch board, `foreman requests --json` lists both oldest first and matches /needs-you; with the app down it exits non-zero with a clear message (a read, not spooled); `mix precommit` green.
+
+## Notes
+- 2026-12-19 docket: Backlog: No Go mark or approved epic (park-unmarked)

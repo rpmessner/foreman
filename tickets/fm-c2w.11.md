@@ -2,11 +2,12 @@
 id: fm-c2w.11
 title: "A day of real use through the board"
 type: task
-status: open
+status: deferred
 priority: 2
 parent: fm-c2w
 blocked_by: ["fm-c2w.10","fm-c2w.6","fm-c2w.9"]
 related: []
+supersedes: []
 discovered_from: null
 labels: []
 created: 2026-10-18
@@ -25,3 +26,6 @@ The proof the MVP does its job: a normal day of work keeps the board right witho
 - [ ] Nothing stored outside Postgres apart from the config file and the token
 - [ ] Screenshots of every view, light and dark, match the approved mockup (check 12)
 - [ ] Findings filed as fallout under bb-c2w
+
+## Notes
+- 2026-12-19 docket: Backlog: No Go mark or approved epic (park-unmarked)

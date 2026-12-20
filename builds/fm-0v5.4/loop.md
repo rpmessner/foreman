@@ -1,0 +1,30 @@
+# Loop: fm-0v5.4
+
+- Build name: fm-command-runner
+- Tickets: fm-0v5.4
+- Worktree: ~/dev/utils/fm-command-runner
+- Branch: feat/fm-0v5.4-command-runner
+- Base SHA: 274f2d30d541f2033702cbb76a859273e14ab3d7
+- Coordinator: t31k
+- Harness: pi
+- Model: openai-codex/gpt-6.2-sol
+- Brief: ~/dev/utils/foreman/builds/fm-0v5.4/brief.md
+- Report: ~/dev/utils/foreman/builds/fm-0v5.4/report.md
+- Fix rounds: 0
+- Model policy: default
+- Stage log: {"at": "2026-12-20T01:35:12Z", "kind": "stage", "from": "start", "to": "select", "graph": "allowed", "reason": "Go ticket selected; worktree, branch and loop record prepared", "evidence": "launch.py go --name fm-command-runner --branch feat/fm-0v5.4-command-runner", "foreman": "t31k"}
+- Stage log: {"at": "2026-12-20T01:35:12Z", "kind": "stage", "from": "select", "to": "prepare", "graph": "allowed", "reason": "Go ticket selected; worktree, branch and loop record prepared", "evidence": "launch.py go --name fm-command-runner --branch feat/fm-0v5.4-command-runner", "foreman": "t31k"}
+- Design: None: nothing a user sees changes
+- Launch: attempted
+- Terminal: t3g9
+- Startup: state=live status=None turn=0
+- Startup: state=live status=working turn=0
+- Stage log: {"at": "2026-12-20T01:50:11Z", "kind": "stage", "from": "prepare", "to": "build", "graph": "allowed", "reason": "pi build started on openai-codex/gpt-6.2-sol", "evidence": "terminal t3g9", "foreman": "t31k"}
+- Stage log: {"at": "2026-12-20T01:52:08Z", "kind": "event", "event": "needs-coordinator", "stage": "build", "foreman": "t31k", "reason": "Build reported docket pull checkout missing; coordinator checked the verb exists and accepted the stubbed-docket fixture", "evidence": "docket pull checkout <url> --json exits 0 in the main checkout; answer sent to t3g9"}
+- Reviewed: ~/dev/utils/foreman/builds/fm-0v5.4/report.md at 2026-12-20T02:02:11Z
+- Stage log: {"at": "2026-12-20T02:02:12Z", "kind": "stage", "from": "build", "to": "review", "graph": "allowed", "reason": "review passed and the gates pass; publishing", "evidence": "head 1d9239057c21e20ce3709fa0a5699578c0617c2e", "foreman": "t31k", "head": "1d9239057c21e20ce3709fa0a5699578c0617c2e"}
+- Stage log: {"at": "2026-12-20T02:02:12Z", "kind": "stage", "from": "review", "to": "publish", "graph": "allowed", "reason": "review passed and the gates pass; publishing", "evidence": "head 1d9239057c21e20ce3709fa0a5699578c0617c2e", "foreman": "t31k", "head": "1d9239057c21e20ce3709fa0a5699578c0617c2e"}
+- Stage log: {"at": "2026-12-20T02:02:17Z", "kind": "stage", "from": "publish", "to": "merge-approval", "graph": "allowed", "reason": "pull request open for the owner's Approve", "evidence": "https://github.com/rpmessner/foreman/pull/4 at 1d9239057c21e20ce3709fa0a5699578c0617c2e", "foreman": "t31k"}
+- Stage log: {"at": "2026-12-20T02:03:47Z", "kind": "stage", "from": "merge-approval", "to": "integrate", "graph": "allowed", "reason": "owner approved this head", "evidence": "https://github.com/rpmessner/foreman/pull/4 at 1d9239057c21e20ce3709fa0a5699578c0617c2e", "foreman": "t31k"}
+- Stage log: {"at": "2026-12-20T02:04:02Z", "kind": "stage", "from": "integrate", "to": "close-out", "graph": "allowed", "reason": "merge verified on the base branch", "evidence": "https://github.com/rpmessner/foreman/pull/4", "foreman": "t31k"}
+- Stage log: {"at": "2026-12-20T02:04:04Z", "kind": "stage", "from": "close-out", "to": "end", "graph": "allowed", "reason": "build retired", "evidence": "retire --close Merged PR 4: Foreman.Command.run/2 runs the house hooks first and fails closed, kills the command group at a hard OS deadline, returns result unknown for a may-act command that timed out, and retries transient answers; mix precommit passes (53 tests) plus three extra suite runs; the real merge hook refused an unapproved gh pr merge with a stub docket and gh was never called.", "foreman": "t31k"}

@@ -2,11 +2,12 @@
 id: fm-axu.4
 title: "Skills and house rules switch to board ticket commands"
 type: task
-status: in_progress
+status: deferred
 priority: 2
 parent: fm-axu
 blocked_by: ["fm-axu.3"]
 related: []
+supersedes: []
 discovered_from: null
 labels: []
 created: 2026-10-18
@@ -30,3 +31,4 @@ Consumes: the CLI ticket commands (ticket 1).
 
 ## Notes
 - 2026-10-18 user: Merged skills 0fa47da: tracker detection in to-tickets/dispatch/wayfinder/flow/foreman, ready-repos.py. Open: a live dispatch close-out and /to-tickets run on ticket files with no bd on PATH (check 7), and the house AGENTS.md tickets section (awaiting user approval).
+- 2026-12-19 docket: Backlog: No Go mark or approved epic (park-unmarked)

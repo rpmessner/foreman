@@ -2,11 +2,12 @@
 id: fm-axu.5
 title: "Migrate skills, form-engine and dotfiles"
 type: task
-status: open
+status: deferred
 priority: 2
 parent: fm-axu
 blocked_by: ["fm-axu.3","fm-axu.4"]
 related: []
+supersedes: []
 discovered_from: null
 labels: []
 created: 2026-10-18
@@ -24,3 +25,4 @@ Cut over the three smaller repos with the converter and comparison from the bead
 
 ## Notes
 2026-10-18: cut over with foreman adopt (bb-axu.3), one repo at a time, user approval before each commit.
+- 2026-12-19 docket: Backlog: No Go mark or approved epic (park-unmarked)

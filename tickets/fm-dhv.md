@@ -2,7 +2,7 @@
 id: fm-dhv
 title: "Wait lease receipts: bound their write volume"
 type: task
-status: open
+status: deferred
 priority: 3
 parent: null
 blocked_by: []
@@ -20,3 +20,6 @@ fm-zpn's waits append a lease receipt to request_events on every CLI poll (about
 ## Acceptance
 - [ ] Row counts per collected request measured on the live board
 - [ ] Chosen bound implemented; liveness and pickup tests still green
+
+## Notes
+- 2026-12-19 docket: Backlog: No Go mark or approved epic (park-unmarked)

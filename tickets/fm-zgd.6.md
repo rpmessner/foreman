@@ -2,11 +2,12 @@
 id: fm-zgd.6
 title: "Workflow wiring: briefs and close-out use board requests"
 type: task
-status: in_progress
+status: deferred
 priority: 2
 parent: fm-zgd
 blocked_by: ["fm-zgd.1","fm-zgd.3","fm-zgd.4"]
 related: []
+supersedes: []
 discovered_from: null
 labels: []
 created: 2026-10-18
@@ -28,3 +29,6 @@ Consumes: board ask / board wait for decision (ticket 1), push (ticket 3), open_
 - [ ] A real pi session asks a decision, the user answers on the board, the pane shows it continuing (check 5)
 - [ ] A real dispatch close-out pushes and opens its PR through requests, no terminal push or PR question; the agent hook still blocks an agent pushing directly (check 9)
 - [ ] skills repo check.py green
+
+## Notes
+- 2026-12-19 docket: Backlog: No Go mark or approved epic (park-unmarked)

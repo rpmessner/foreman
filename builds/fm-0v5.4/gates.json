@@ -1,0 +1,35 @@
+{
+  "base": "274f2d30d541f2033702cbb76a859273e14ab3d7",
+  "base_source": "local_tracking_ref",
+  "tip": "1d9239057c21e20ce3709fa0a5699578c0617c2e",
+  "gates": [
+    {
+      "command": "mix precommit",
+      "exit": 0,
+      "time": "2026-12-20T02:00:15.778437+00:00"
+    },
+    {
+      "command": "mix test --max-cases 4",
+      "exit": 0,
+      "time": "2026-12-20T02:00:21.049269+00:00"
+    },
+    {
+      "command": "mix test --max-cases 4",
+      "exit": 0,
+      "time": "2026-12-20T02:00:28.786032+00:00"
+    },
+    {
+      "command": "mix test --max-cases 1",
+      "exit": 0,
+      "time": "2026-12-20T02:00:35.306998+00:00"
+    }
+  ],
+  "documents": [
+    "builds/fm-0v5.4/brief.md",
+    "builds/fm-0v5.4/pr.md",
+    "builds/fm-0v5.4/report.md",
+    "tickets/fm-0v5.1.md",
+    "tickets/fm-0v5.4.md"
+  ],
+  "tested": "eb1ef05d1cb06e25f944d68be0316427e6507065"
+}
