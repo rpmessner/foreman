@@ -45,7 +45,7 @@ Use the built release to check a repo's main checkout without starting another r
 _build/prod/rel/foreman/bin/foreman tally /path/to/repo
 ```
 
-The bar requires 10 builds watched from `select` to `end` and 5 consecutive fully watched builds with no disagreement. Watching partway through a build does not count toward 10. A disagreement resets the streak, even in a partly watched build. The report also checks review timing and counts recorded holds, fallbacks and recoveries in the last 5 watched builds.
+The bar requires 10 builds watched from `select` to `end` and 5 consecutive fully watched builds with no disagreement. Watching partway through a build does not count toward 10. A disagreement resets the streak, even in a partly watched build. The report also checks review timing and counts recorded holds, fallbacks and recoveries in the last 5 watched builds. The inferred-input line counts agreements that used the coordinator’s destination to choose an input, out of all changes in the last 5 fully followed builds, without changing the bar.
 
 ## Regenerate the build machine
 

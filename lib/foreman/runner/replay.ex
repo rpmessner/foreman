@@ -196,16 +196,18 @@ defmodule Foreman.Runner.Replay do
        do: {default_state(from), :merge_verified, %{}, ["merge verification logged"]}
 
   defp stage_input(%{"from" => "review"} = row, ctx, location) do
-    {verdict, fact} = review_verdict(row, ctx, location)
-    {:reviewing, @review_events[verdict], %{}, [fact]}
+    {verdict, facts} = review_verdict(row, ctx, location)
+    {:reviewing, @review_events[verdict], %{}, facts}
   end
 
   defp stage_input(%{"from" => "design", "to" => "build"} = row, _, _) do
     # Only the design-gated coordinator move attests the pick and relaunch.
     picked = row["gate"] == "design-question"
 
-    {if(picked, do: :relaunching, else: :launching), :started, %{picked: picked},
-     ["design gate recorded #{picked}"]}
+    facts =
+      if picked, do: ["design gate recorded true"], else: inferred("design gate recorded false")
+
+    {if(picked, do: :relaunching, else: :launching), :started, %{picked: picked}, facts}
   end
 
   defp stage_input(%{"from" => "design", "to" => "design", "reason" => reason}, _, _)
@@ -214,13 +216,14 @@ defmodule Foreman.Runner.Replay do
       do: {:design_pick, :revise, %{}, ["another design round requested"]},
       else:
         {:design_review, :verdict_findings, %{},
-         ["design findings implied by another round; historical verdict unavailable"]}
+         inferred("design findings implied by another round; historical verdict unavailable")}
   end
 
-  defp stage_input(%{"from" => "try-it", "to" => to}, _, _),
-    do:
-      {:trying, %{"build" => :try_failed, "publish" => :presented}[to], %{},
-       ["try-it result implied by stage log"]}
+  defp stage_input(%{"from" => "try-it", "to" => to}, _, _) do
+    event = %{"build" => :try_failed, "publish" => :presented}[to]
+    fact = "try-it result implied by stage log"
+    {:trying, event, %{}, if(event, do: inferred(fact), else: [fact])}
+  end
 
   defp stage_input(%{"from" => "publish", "to" => "review"}, ctx, _) do
     case ctx.checks[{"publish", "gate"}] do
@@ -229,15 +232,25 @@ defmodule Foreman.Runner.Replay do
 
       _ ->
         {:publishing, :conflict, %{},
-         ["publish returned to review; gate/conflict not independently recoverable"]}
+         inferred("publish returned to review; gate/conflict not independently recoverable")}
     end
   end
 
   defp stage_input(%{"from" => "merge-approval", "to" => "review"} = row, ctx, _) do
     changed = head(row) && head(ctx.previous) && head(row) != head(ctx.previous)
 
-    {:awaiting_approve, if(changed, do: :head_changed, else: :sent_back), %{},
-     ["return to review recorded"]}
+    cond do
+      changed ->
+        {:awaiting_approve, :head_changed, %{},
+         ["return to review recorded", "published head changed"]}
+
+      row["reason"] == "review sent the work back to build" ->
+        {:awaiting_approve, :sent_back, %{},
+         ["return to review recorded", "send-back reason logged"]}
+
+      true ->
+        {:awaiting_approve, :sent_back, %{}, inferred("return to review recorded")}
+    end
   end
 
   defp stage_input(%{"from" => "merge-approval"} = row, ctx, _) do
@@ -257,7 +270,7 @@ defmodule Foreman.Runner.Replay do
 
   defp stage_input(%{"from" => "integrate", "to" => "review"}, ctx, _) do
     regate = get_in(ctx.checks, [{"integrate", "gate"}, "result"])
-    {:merging, :merge_failed, %{regate: regate}, ["regate #{regate || "unrecoverable"}"]}
+    {:merging, :merge_failed, %{regate: regate}, inferred("regate #{regate || "unrecoverable"}")}
   end
 
   defp stage_input(%{"from" => "prepare"}, _, _),
@@ -268,17 +281,29 @@ defmodule Foreman.Runner.Replay do
   defp stage_input(%{"from" => from, "to" => "review"} = row, _, location)
        when from in ["build", "correct"] do
     {state, event} = @boundary[from]
-    {state, event, %{}, [report_fact(row, location)]}
+    {state, event, %{}, report_facts(row, location)}
   end
 
-  defp stage_input(%{"from" => from, "to" => to}, _, _)
+  defp stage_input(%{"from" => from, "to" => to} = row, _, _)
        when {from, to} in [
               {"publish", "merge-approval"},
               {"integrate", "close-out"},
               {"close-out", "end"}
             ] do
     {state, event} = @boundary[from]
-    {state, event, %{}, ["outcome recorded by coordinator"]}
+    fact = "outcome recorded by coordinator"
+
+    recorded_reason = %{
+      "publish" => "pull request open for the owner's Approve",
+      "close-out" => "build retired"
+    }
+
+    facts =
+      if recorded_reason[from] && row["reason"] == recorded_reason[from],
+        do: [fact],
+        else: inferred(fact)
+
+    {state, event, %{}, facts}
   end
 
   defp stage_input(%{"from" => from}, _, _),
@@ -303,13 +328,13 @@ defmodule Foreman.Runner.Replay do
 
     cond do
       check && expected && head(check) != expected ->
-        {nil, "recorded review check names a different head"}
+        {nil, ["recorded review check names a different head"]}
 
       check ->
-        {check["result"], "verdict #{check["result"]} (stage check)"}
+        {check["result"], ["verdict #{check["result"]} (stage check)"]}
 
       verdict = linked_verdict(row, expected, location) ->
-        {verdict, "verdict #{verdict} (linked review document)"}
+        {verdict, ["verdict #{verdict} (linked review document)"]}
 
       verdict =
           %{
@@ -319,10 +344,12 @@ defmodule Foreman.Runner.Replay do
             "try-it" => "pass"
           }[row["to"]] ->
         {verdict,
-         "verdict #{verdict} implied by next stage; historical review document unavailable"}
+         inferred(
+           "verdict #{verdict} implied by next stage; historical review document unavailable"
+         )}
 
       true ->
-        {nil, "verdict unrecoverable"}
+        {nil, ["verdict unrecoverable"]}
     end
   end
 
@@ -341,20 +368,22 @@ defmodule Foreman.Runner.Replay do
 
   defp linked_verdict(_, _, _), do: nil
 
-  defp report_fact(row, {_opts, repo, ticket}) do
+  defp report_facts(row, {_opts, repo, ticket}) do
     case Regex.run(~r/\b(report(?:-r[0-9]+)?\.md)\b/, row["evidence"] || "") do
       [_, name] ->
         if match?(
              {:ok, %{type: :regular}},
              File.lstat(Path.join([repo, "builds", ticket, name]))
            ),
-           do: "report #{name} linked and present; original contents cannot be verified",
-           else: "report recorded, but linked document unavailable"
+           do: ["report #{name} linked and present; original contents cannot be verified"],
+           else: inferred("report recorded, but linked document unavailable")
 
       _ ->
-        "reported input implied by review entry; historical report not linked"
+        inferred("reported input implied by review entry; historical report not linked")
     end
   end
+
+  defp inferred(fact), do: [History.destination_inference_fact(), fact]
 
   defp head(nil), do: nil
   defp head(row), do: first_match(@head, row["head"] || row["evidence"] || "")

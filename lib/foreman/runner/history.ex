@@ -3,6 +3,8 @@ defmodule Foreman.Runner.History do
 
   alias Foreman.Runner.Records
 
+  def destination_inference_fact, do: "input inferred from coordinator destination"
+
   def tickets(repo) do
     root = Path.join(repo, "builds")
 

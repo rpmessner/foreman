@@ -78,6 +78,21 @@ defmodule Foreman.TallyTest do
     assert report =~ "reviews: 5 entries, 0 missing or repeated entry times, 1 same-second exits"
   end
 
+  test "last five fully followed builds count only agreed changes with the inference marker",
+       ctx do
+    fixture(ctx.repo, "demo-old", 1, :agree, inferred: ["review"])
+    fixture(ctx.repo, "demo-checked", 2, :agree)
+    fixture(ctx.repo, "demo-disagreed", 3, :disagree, inferred: ["review"])
+    fixture(ctx.repo, "demo-implied", 4, :agree, inferred: ["review"])
+    fixture(ctx.repo, "demo-plain", 5, :agree)
+    fixture(ctx.repo, "demo-mixed", 6, :agree, inferred: ["review", "publish"])
+    fixture(ctx.repo, "demo-partway", 7, :partway, inferred: ["review"])
+
+    assert {:ok, report} = Tally.run(ctx.opts, ctx.repo)
+    assert report =~ "last 5 followed builds — agreed on inferred inputs: 3 of 45 changes"
+    assert report =~ "last 5 agreed: no (3 of 5 consecutive followed builds)"
+  end
+
   defp fixture(repo, ticket, day, outcome, options \\ []) do
     path = Path.join([repo, "builds", ticket, "loop.md"])
     File.mkdir_p!(Path.dirname(path))
@@ -105,7 +120,11 @@ defmodule Foreman.TallyTest do
           "agree" => agree,
           "runner_version" => "0.1.0",
           "factory_digest" => "fixture",
-          "facts" => []
+          "facts" =>
+            if(from in Keyword.get(options, :inferred, []),
+              do: ["input inferred from coordinator destination"],
+              else: []
+            )
         }
 
         case outcome do

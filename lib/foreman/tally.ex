@@ -49,8 +49,9 @@ defmodule Foreman.Tally do
         "Phase W bar: #{if followed >= @total and streak == @window, do: "met", else: "not met"}"
       ]
 
+      inferred = watched |> Enum.filter(& &1.followed?) |> Enum.take(-@window) |> inferred_line()
       audit = watched |> Enum.take(-@window) |> review_and_event_lines()
-      {:ok, Enum.join([String.trim_trailing(output) | report ++ audit], "\n")}
+      {:ok, Enum.join([String.trim_trailing(output) | report ++ [inferred | audit]], "\n")}
     end
   end
 
@@ -89,6 +90,7 @@ defmodule Foreman.Tally do
               order: {List.last(observed)["entry_at"], ticket, attempt},
               followed?: followed?,
               agree?: Enum.all?(observed, &(&1["agree"] == true)),
+              observed: observed,
               log: log
             }
           ]
@@ -112,6 +114,13 @@ defmodule Foreman.Tally do
       end)
 
     Enum.reverse([Enum.reverse(current) | attempts])
+  end
+
+  defp inferred_line(builds) do
+    changes = Enum.flat_map(builds, & &1.observed)
+    marker = History.destination_inference_fact()
+    agreed = Enum.count(changes, &(&1["agree"] == true and marker in &1["facts"]))
+    "last 5 followed builds — agreed on inferred inputs: #{agreed} of #{length(changes)} changes"
   end
 
   defp review_and_event_lines(builds) do

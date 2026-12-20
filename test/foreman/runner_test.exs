@@ -184,7 +184,15 @@ defmodule Foreman.RunnerTest do
     })
 
     log(path, "review", "publish", "review passed")
-    log(path, "publish", "merge-approval", "pull request open", "#{@pull} at #{@head}")
+
+    log(
+      path,
+      "publish",
+      "merge-approval",
+      "pull request open for the owner's Approve",
+      "#{@pull} at #{@head}"
+    )
+
     log(path, "merge-approval", "integrate", "owner approved this head", "#{@pull} at #{@head}")
     log(path, "integrate", "close-out", "merge verified on the base branch", @pull)
     log(path, "close-out", "end", "build retired")
@@ -196,6 +204,43 @@ defmodule Foreman.RunnerTest do
                ~w(select prepare build review correct review publish merge-approval integrate close-out end),
                &{&1, true}
              )
+
+    assert for(
+             watch <- watch_lines(path),
+             "input inferred from coordinator destination" in watch["facts"],
+             do: {watch["from"], watch["coordinator_to"]}
+           ) == [{"build", "review"}, {"correct", "review"}]
+  end
+
+  test "watch marks a destination-implied verdict but not a recorded review check", ctx do
+    path = new_watch_loop(ctx.repo, "demo-1", [])
+    log(path, "build", "review", "coordinator started review", "head #{@head}")
+    runner = start_supervised!({Runner, ctx.opts})
+    _ = Runner.snapshot(runner)
+
+    log(path, "review", "correct", "recorded")
+    log(path, "correct", "review", "coordinator started review", "head #{@head}")
+
+    append_entry(path, %{
+      kind: "check",
+      check: "review",
+      stage: "review",
+      head: @head,
+      result: "pass"
+    })
+
+    log(path, "review", "publish", "recorded")
+    _ = poll(runner)
+
+    assert [%{"agree" => true, "facts" => inferred}, %{"agree" => true, "facts" => checked}] =
+             Enum.filter(watch_lines(path), &(&1["from"] == "review"))
+
+    assert "input inferred from coordinator destination" in inferred
+
+    assert "verdict findings implied by next stage; historical review document unavailable" in inferred
+
+    refute "input inferred from coordinator destination" in checked
+    assert "verdict pass (stage check)" in checked
   end
 
   test "a recorded verdict and visibility can predict a different stage from the coordinator",
