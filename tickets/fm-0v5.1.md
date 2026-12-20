@@ -2,7 +2,7 @@
 id: fm-0v5.1
 title: "Runner skeleton on the old main, with the hc probes"
 type: task
-status: open
+status: closed
 priority: 0
 parent: fm-0v5
 blocked_by: []
@@ -11,9 +11,9 @@ supersedes: []
 discovered_from: null
 labels: []
 created: 2026-12-19
-closed: null
-close_reason: null
-stage: "build"
+closed: 2026-12-19
+close_reason: "Merged PR 3 at 274f2d3: fresh Mix project (:foreman, release foreman) with Foreman.Fsm ported; mix precommit passes (40 tests) on the merged tree; the built release printed \"foreman 0.1.0 started\" in a Herdr terminal; hc send and hc events probes recorded in docs/probes.md (hc 0.1.23)."
+stage: "end"
 ---
 
 ## For you
