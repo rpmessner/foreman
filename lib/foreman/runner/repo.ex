@@ -56,19 +56,21 @@ defmodule Foreman.Runner.Repo.Reader do
       |> Map.merge(candidates(queue))
       |> Map.merge(Records.read(state.opts, state.path, mode))
 
+    watch_mode = if facts.watch_confirmed?, do: mode, else: :unconfirmed
+
+    tickets =
+      case observations do
+        {:ok, %{tickets: tickets}} -> tickets
+        _ -> nil
+      end
+
     {builds, mode} =
       Enum.reduce(Enum.sort(records), {%{}, mode}, fn {ticket, record}, {builds, mode} ->
         pid = build_pid(state, supervisor, ticket)
         record = attach_observations(record, observations, ticket)
-
-        tickets =
-          case observations do
-            {:ok, observed} -> observed.tickets
-            _ -> nil
-          end
-
-        watch_mode = if facts.watch_confirmed?, do: mode, else: :unconfirmed
-        Build.watch(pid, watch_mode, state.initial?, tickets)
+        previous_pid = state.builds[ticket]
+        baseline? = state.initial? or (is_pid(previous_pid) and previous_pid != pid)
+        Build.watch(pid, watch_mode, baseline?, tickets)
         drive? = mode == :driving and match?({:ok, _}, observations)
         event = Build.observe(pid, record, drive?)
         mode = if drive? and event != nil, do: claim(state, mode, pid, ticket, event), else: mode

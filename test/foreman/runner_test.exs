@@ -133,6 +133,26 @@ defmodule Foreman.RunnerTest do
     assert bugs(ctx.repo) == []
   end
 
+  test "replacing a build process does not turn the archive into new records", ctx do
+    archive = loop(ctx.repo, "demo-1", "close-out", "merged")
+    append_stage(archive, "close-out", "end", "build retired")
+    runner = start_supervised!({Runner, ctx.opts})
+    _ = Runner.snapshot(runner)
+    assert watch_lines(archive) == []
+
+    [{_, repo, _, _}] =
+      runner |> Runner.child(DynamicSupervisor) |> DynamicSupervisor.which_children()
+
+    children = Runner.child(repo, DynamicSupervisor)
+    [{_, build, _, _}] = DynamicSupervisor.which_children(children)
+    monitor = Process.monitor(build)
+    :ok = DynamicSupervisor.terminate_child(children, build)
+    assert_receive {:DOWN, ^monitor, :process, ^build, :shutdown}
+
+    _ = poll(runner)
+    assert watch_lines(archive) == []
+  end
+
   test "a newly seen skills build follows the table at every stage from select through end",
        ctx do
     runner = start_supervised!({Runner, ctx.opts})

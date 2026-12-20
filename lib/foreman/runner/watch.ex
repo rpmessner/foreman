@@ -43,15 +43,11 @@ defmodule Foreman.Runner.Watch do
         |> Enum.with_index()
         |> Enum.drop(start)
         |> Enum.reduce_while(start, fn {{stage, context}, index}, _ ->
-          result =
-            if Map.has_key?(watches, index) do
-              :ok
-            else
-              prediction = Replay.predict(stage, context, tickets[ticket], {opts, repo, ticket})
+          prediction = Replay.predict(stage, context, tickets[ticket], {opts, repo, ticket})
 
-              with {:ok, watch} <- append(opts, repo, ticket, stage, index, prediction) do
-                Disagreement.file(opts, repo, ticket, index, watch, tickets)
-              end
+          result =
+            with {:ok, watch} <- append(opts, repo, ticket, stage, index, prediction) do
+              Disagreement.file(opts, repo, ticket, index, watch, tickets)
             end
 
           case result do
