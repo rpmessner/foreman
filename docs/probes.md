@@ -34,7 +34,7 @@ rapid-two
 stdin "rapid-two\n"
 ```
 
-Conclusion: Two back-to-back single-line sends arrived separately and in order, but one multiline send produced two stdin lines. There is no one-line-per-message guarantee. The spec's fallback is polling.
+Conclusion: Single-line sends arrived one line each and in order. The multiline send arrived as two lines. Keep each message to one line to get clean lines. Otherwise, use polling.
 
 ## `hc events` child and ticket filters
 

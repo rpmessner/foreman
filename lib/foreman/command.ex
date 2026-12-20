@@ -54,11 +54,13 @@ defmodule Foreman.Command do
   output (inconclusive if the command may have acted).
 
   Trusted runner configuration can override `:hooks_dir` (default
-  `~/.claude/hooks`, or `HOUSE_GUARD_HOOKS_DIR`) and `:destination_checker`
-  (default `~/dev/utils/skills/pi/house-guard/check-file.py`), either in the
-  `:foreman` application environment or per invocation. The optional `:env`
-  contains trusted environment overrides; `nil` removes a variable. Shell
-  startup files are disabled so the executed text matches the checked text.
+  `~/.claude/hooks`, or `HOUSE_GUARD_HOOKS_DIR`) in the `:foreman` application
+  environment or per invocation. The destination checker path comes from the
+  per-call `:destination_checker` option, the same key in the `:foreman`
+  application environment, or `HOUSE_GUARD_CHECK_FILE`, in that order. A missing
+  path or checker file refuses the attempt. The optional `:env` contains trusted
+  environment overrides; `nil` removes a variable. Shell startup files are
+  disabled so the executed text matches the checked text.
   """
   @spec run(String.t(), keyword()) :: result()
   def run(command, opts) when is_binary(command) do
@@ -73,12 +75,7 @@ defmodule Foreman.Command do
     config = %{
       cwd: opts |> Keyword.fetch!(:cwd) |> Path.expand(),
       hooks_dir: configured_path(opts, :hooks_dir, hooks_dir()),
-      checker:
-        configured_path(
-          opts,
-          :destination_checker,
-          "~/dev/utils/skills/pi/house-guard/check-file.py"
-        ),
+      checker: checker_path(opts),
       env: port_environment(Keyword.get(opts, :env, [])),
       python: System.find_executable("python3")
     }
@@ -101,6 +98,16 @@ defmodule Foreman.Command do
 
   defp configured_path(opts, key, default),
     do: opts |> Keyword.get(key, Application.get_env(:foreman, key, default)) |> Path.expand()
+
+  defp checker_path(opts) do
+    env_path = System.get_env("HOUSE_GUARD_CHECK_FILE")
+    app_path = Application.get_env(:foreman, :destination_checker, env_path)
+
+    case Keyword.get(opts, :destination_checker, app_path) do
+      nil -> nil
+      path -> Path.expand(path)
+    end
+  end
 
   defp port_environment(env) do
     env
@@ -159,7 +166,8 @@ defmodule Foreman.Command do
   defp unknown(check), do: {:result_unknown, "result unknown: check #{check}"}
 
   defp check_hooks(command, config) do
-    with :ok <- check_destination(command, config) do
+    with :ok <- checker_available(config.checker),
+         :ok <- check_destination(command, config) do
       payload =
         JSON.encode!(%{tool_name: "Bash", tool_input: %{command: command}, cwd: config.cwd})
 
@@ -170,6 +178,18 @@ defmodule Foreman.Command do
           other -> {:halt, unavailable(name, other)}
         end
       end)
+    end
+  end
+
+  defp checker_available(nil),
+    do: {:hook_unavailable, "check-file.py", "set HOUSE_GUARD_CHECK_FILE to the checker path"}
+
+  defp checker_available(path) do
+    if File.regular?(path) do
+      :ok
+    else
+      reason = "no checker at #{path}; check HOUSE_GUARD_CHECK_FILE or :destination_checker"
+      {:hook_unavailable, Path.basename(path), reason}
     end
   end
 

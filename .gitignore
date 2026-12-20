@@ -1,9 +1,6 @@
 # The directory Mix will write compiled artifacts to.
 /_build/
 
-# Agent CLI escript (built locally, installed only by the user).
-/foreman
-
 # If you run "mix test --cover", coverage assets end up here.
 /cover/
 
@@ -27,25 +24,3 @@ erl_crash.dump
 
 # Ignore package tarball (built via "mix hex.build").
 foreman-*.tar
-
-# Ignore assets that are produced by build tools.
-/priv/static/assets/
-
-# Ignore digested assets cache.
-/priv/static/cache_manifest.json
-/priv/static/**/*-????????????????????????????????.*
-/priv/static/**/*.gz
-
-# Local deployment environment files; examples remain tracked.
-/deploy/systemd/*.env
-
-# In case you use Node.js/npm, you want to ignore these.
-npm-debug.log
-/assets/node_modules/
-
-
-# Beads / Dolt files (added by bd init)
-.dolt/
-*.db
-.beads-credential-key
-.beads/proxieddb/
