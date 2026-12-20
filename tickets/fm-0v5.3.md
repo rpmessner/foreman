@@ -13,7 +13,6 @@ labels: []
 created: 2026-12-19
 closed: null
 close_reason: null
-stage: "correct"
 ---
 
 ## For you
