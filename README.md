@@ -35,3 +35,14 @@ factory and checker from Git, ignoring local edits in that checkout. It writes
 To update the pin, replace the line in `factory.pin` with the full skills commit
 and the lowercase SHA-256 of the raw `factory/factory.yaml` blob at that commit.
 Run `mix foreman.factory.generate` and commit the pin and both generated files.
+
+## Check the build machine model
+
+`mix foreman.model.check` checks six rules and deadlocks with TLC. It generates the
+model in a temporary directory from the compiled table and pinned blueprint. The
+check is part of `mix precommit`; the tests also run TLC against mutated rows.
+
+Set `FOREMAN_SKILLS_CHECKOUT` as above. The check uses skills' installed mise tools
+(TLC 1.7.4 and Temurin 25), or set `TLA2TOOLS` to the path to `tla2tools.jar` and
+`JAVA` to a Java 11+ executable (defaults to `java` on `PATH` with `TLA2TOOLS`).
+Install the tools before running the gate: it never downloads them or skips the check.
