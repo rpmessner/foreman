@@ -1,22 +1,28 @@
 # Foreman
 
-Foreman is the Elixir factory runner. The release currently starts and prints its version. It does not drive builds yet. The former Phoenix app lives on the `legacy` branch.
+Foreman is the Elixir factory runner. It rebuilds each tracked repo's builds from dispatch, Docket, and Herdr records. The release does not yet launch agents or run build effects. The former Phoenix app lives on the `legacy` branch.
 
 ## Build and run the release
 
 Use Elixir 1.19 and Erlang/OTP 28. There are no Mix dependencies. The command runner and `mix precommit` also need Python 3 and the installed house guards (including pi’s `check-file.py` and their `shfmt` and docket tools).
-Set `HOUSE_GUARD_CHECK_FILE` to the path to pi's `check-file.py` before using the command runner.
+Set `HOUSE_GUARD_CHECK_FILE` to the path to pi's `check-file.py` before starting the runner.
 
 ```sh
 export FOREMAN_SKILLS_CHECKOUT=/path/to/skills
 mix precommit
 MIX_ENV=prod mix release foreman
-hc run --bg --cwd "$PWD/_build/prod/rel/foreman" env RELEASE_DISTRIBUTION=none bin/foreman start
+hc run --bg --cwd "$PWD/_build/prod/rel/foreman" env RELEASE_DISTRIBUTION=none \
+  "FOREMAN_SKILLS_CHECKOUT=$FOREMAN_SKILLS_CHECKOUT" \
+  "HOUSE_GUARD_CHECK_FILE=$HOUSE_GUARD_CHECK_FILE" bin/foreman start
 ```
 
 Run `hc read <address>` with the address returned by `hc run`. Expect `foreman 0.1.0 started`. Stop and remove that terminal with `hc kill <address>` and `hc rm <address>`.
 
-See [Herdr probe results](docs/probes.md) for what `hc send` and `hc events` deliver.
+The release uses `ready-repos.py` to find checkouts under `$HOME/dev` and verifies that Docket has added each checkout. For scratch runs, set `FOREMAN_DISCOVERY_ROOT` to the scratch directory and `FOREMAN_DISPATCH_DIR` to the directory with stub dispatch scripts. Pass those variables explicitly to `hc run` as well.
+
+The runner reads records on startup, every 60 seconds, and on each line sent to its stdin. The line only wakes the runner. The records determine what happened. See the [Herdr probes](docs/probes.md).
+
+Set `x-house.runner` in `.factory/imports/house.yaml` to `watch` or `drive`. An absent file or key means `watch`. A parked repo pauses, and a live repo coordinator takes precedence over `drive`. See the [repo machine](docs/machines/repo_machine.md). If the live `factory/factory.yaml` differs from the compiled digest, this runner stops selecting new builds until replaced with a release built from the new pin.
 
 ## Regenerate the build machine
 

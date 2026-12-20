@@ -1,7 +1,7 @@
 # Generated from skills 82c2f470fbc7cfda7088d7bba3d2c1c4e6a0656b. Do not edit; run mix foreman.factory.generate.
 # Blueprint SHA-256: 46ff9cc38ef56aeccc40a49d29c1a4561d92bf0c84da92c99dc649477b812bbd
 defmodule Foreman.BuildMachine do
-  @moduledoc "Generated per-build transition table; guard behavior is not wired yet."
+  @moduledoc "Generated per-build transition table."
   use Foreman.Fsm
   def pin, do: "82c2f470fbc7cfda7088d7bba3d2c1c4e6a0656b"
   def digest, do: "46ff9cc38ef56aeccc40a49d29c1a4561d92bf0c84da92c99dc649477b812bbd"
@@ -938,26 +938,26 @@ defmodule Foreman.BuildMachine do
     notes: [generated_from: "spec row 35"]
   )
 
-  def go_unclaimed_slot_free_and_digest_matches(_data, _payload),
-    do: raise("runner guard go_unclaimed_slot_free_and_digest_matches/2 is not implemented")
+  def go_unclaimed_slot_free_and_digest_matches(data, payload),
+    do: Foreman.BuildGuards.check(:go_unclaimed_slot_free_and_digest_matches, data, payload)
 
-  def clear(_data, _payload), do: raise("runner guard clear/2 is not implemented")
+  def clear(data, payload), do: Foreman.BuildGuards.check(:clear, data, payload)
 
-  def not_visible_or_picked_or_specified(_data, _payload),
-    do: raise("runner guard not_visible_or_picked_or_specified/2 is not implemented")
+  def not_visible_or_picked_or_specified(data, payload),
+    do: Foreman.BuildGuards.check(:not_visible_or_picked_or_specified, data, payload)
 
-  def visible_and_not_picked(_data, _payload),
-    do: raise("runner guard visible_and_not_picked/2 is not implemented")
+  def visible_and_not_picked(data, payload),
+    do: Foreman.BuildGuards.check(:visible_and_not_picked, data, payload)
 
-  def visible(_data, _payload), do: raise("runner guard visible/2 is not implemented")
-  def not_visible(_data, _payload), do: raise("runner guard not_visible/2 is not implemented")
+  def visible(data, payload), do: Foreman.BuildGuards.check(:visible, data, payload)
+  def not_visible(data, payload), do: Foreman.BuildGuards.check(:not_visible, data, payload)
 
-  def approve_names_current_head(_data, _payload),
-    do: raise("runner guard approve_names_current_head/2 is not implemented")
+  def approve_names_current_head(data, payload),
+    do: Foreman.BuildGuards.check(:approve_names_current_head, data, payload)
 
-  def regate_passes(_data, _payload), do: raise("runner guard regate_passes/2 is not implemented")
-  def regate_fails(_data, _payload), do: raise("runner guard regate_fails/2 is not implemented")
+  def regate_passes(data, payload), do: Foreman.BuildGuards.check(:regate_passes, data, payload)
+  def regate_fails(data, payload), do: Foreman.BuildGuards.check(:regate_fails, data, payload)
 
-  def return_to_or_edge(_data, _payload),
-    do: raise("runner guard return_to_or_edge/2 is not implemented")
+  def return_to_or_edge(data, payload),
+    do: Foreman.BuildGuards.check(:return_to_or_edge, data, payload)
 end
