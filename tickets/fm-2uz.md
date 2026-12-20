@@ -2,7 +2,7 @@
 id: fm-2uz
 title: "Runner repo housekeeping after the first two runner builds"
 type: chore
-status: open
+status: closed
 priority: 3
 parent: null
 blocked_by: []
@@ -11,9 +11,9 @@ supersedes: []
 discovered_from: fm-0v5.4
 labels: []
 created: 2026-12-19
-closed: null
-close_reason: null
-stage: "build"
+closed: 2026-12-19
+close_reason: "Merged PR 6 at c6ebdb9: docket.toml tracked; docs/probes.md hc send conclusion corrected with recorded output unchanged; the command runner resolves the destination checker from option, app config or HOUSE_GUARD_CHECK_FILE and fails closed when unset or missing; stale .gitignore entries removed; mix precommit passes (55 tests)."
+stage: "end"
 ---
 
 ## For you

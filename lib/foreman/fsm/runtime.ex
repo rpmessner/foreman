@@ -13,7 +13,7 @@ defmodule Foreman.Fsm.Runtime do
       machine.choices
       |> Map.get({state, name}, [])
       |> Enum.find(fn row ->
-        is_nil(row.guard) or apply(module, row.guard, [data, payload]) == true
+        Enum.all?(List.wrap(row.guard), &(apply(module, &1, [data, payload]) == true))
       end)
 
     case row do
@@ -21,19 +21,27 @@ defmodule Foreman.Fsm.Runtime do
         {state, []}
 
       %{kind: :transition} = row ->
-        next = if row.to == :stay, do: state, else: row.to
+        with {:ok, next} <- destination(row.to, state, data) do
+          fx =
+            if next == state,
+              do: row.effects,
+              else:
+                machine.state_effects[state].exit ++
+                  row.effects ++ machine.state_effects[next].enter
 
-        fx =
-          if next == state,
-            do: row.effects,
-            else:
-              machine.state_effects[state].exit ++
-                row.effects ++ machine.state_effects[next].enter
-
-        {next, fx}
+          {next, fx}
+        end
 
       _ ->
         {:error, {:invalid, state, event}}
     end
   end
+
+  defp destination({:data, key, allowed}, _state, data) do
+    value = if is_map(data), do: Map.get(data, key)
+    if value in allowed, do: {:ok, value}, else: {:error, {:invalid_destination, key, value}}
+  end
+
+  defp destination(:stay, state, _data), do: {:ok, state}
+  defp destination(to, _state, _data), do: {:ok, to}
 end

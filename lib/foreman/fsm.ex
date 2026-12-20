@@ -13,6 +13,12 @@ defmodule Foreman.Fsm do
   Effects are keyword lists of `{name, argument}` data tuples, not callbacks.
   A group cannot share a state's name. Event source defaults to `:claimed`.
 
+  A row's `guard:` can be a name or a non-empty list of names, evaluated in
+  order until one fails. A transition's `to: {:data, key, allowed_states}` reads
+  an atom key from the data map. A missing or disallowed value returns
+  `{:error, {:invalid_destination, key, value}}` without effects. Transition
+  `notes:` is a keyword list rendered in the machine docs but not executed.
+
   `__fsm__/1` supports `:initial`, `:states`, `:events`, `:groups`, `:rows`,
   `:sources`, `:state_effects`, and `:choices`. States/events retain declaration
   order. Rows include declaration file/line; choices are resolved alternatives

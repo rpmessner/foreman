@@ -1,0 +1,104 @@
+defmodule Foreman.FactoryGeneratorTest do
+  use ExUnit.Case, async: true
+
+  alias Foreman.{BuildMachine, FactoryGenerator, FactorySnapshot}
+
+  setup do
+    [pin, _digest] = "factory.pin" |> File.read!() |> String.split()
+    %{pin: pin}
+  end
+
+  test "pinned factory text generates byte-identical Elixir in blueprint order", %{pin: pin} do
+    factory = pinned_blob!(pin, "factory/factory.yaml")
+    parser = pinned_blob!(pin, "scripts/check_factory.py")
+    {source, digest} = FactoryGenerator.generate(factory, pin, parser)
+
+    assert source =~ "defmodule Foreman.BuildMachine do"
+    assert source =~ "initial(:waiting)\n  state(:waiting)\n  state(:briefing)"
+    assert source =~ "transition(:go_ready,"
+    assert digest =~ ~r/\A[0-9a-f]{64}\z/
+    assert {source, digest} == FactoryGenerator.generate(factory, pin, parser)
+  end
+
+  test "stale generated source reports the file and regeneration command" do
+    FactorySnapshot.in_temp_dir(fn dir ->
+      path = Path.join(dir, "build_machine.ex")
+      File.write!(path, "stale committed bytes\n")
+
+      assert FactoryGenerator.compare(path, "fresh bytes\n") ==
+               {:error,
+                "#{path} differs from pinned generation; run mix foreman.factory.generate"}
+
+      assert File.read!(path) == "stale committed bytes\n"
+      assert FactoryGenerator.compare(path, "stale committed bytes\n") == :ok
+    end)
+  end
+
+  test "removing a generated transition fails FSM coverage", %{pin: pin} do
+    factory = pinned_blob!(pin, "factory/factory.yaml")
+    parser = pinned_blob!(pin, "scripts/check_factory.py")
+    {source, _digest} = FactoryGenerator.generate(factory, pin, parser)
+
+    {:defmodule, meta, [_name, [do: {:__block__, block_meta, declarations}]]} =
+      Code.string_to_quoted!(source)
+
+    kept =
+      Enum.reject(declarations, fn
+        {:transition, _, [:brief_written, opts]} -> opts[:from] == :briefing
+        _ -> false
+      end)
+
+    assert length(kept) == length(declarations) - 1
+    mutant = {:defmodule, meta, [CoverageProbe, [do: {:__block__, block_meta, kept}]]}
+
+    assert_raise CompileError, ~r/no row for \(:briefing, :brief_written\)/, fn ->
+      Code.compile_quoted(mutant, "missing_machine_row.ex")
+    end
+  end
+
+  test "the generated machine exposes the pinned blob's SHA-256", %{pin: pin} do
+    factory = pinned_blob!(pin, "factory/factory.yaml")
+    expected = Base.encode16(:crypto.hash(:sha256, factory), case: :lower)
+
+    assert BuildMachine.pin() == pin
+    assert BuildMachine.digest() == expected
+  end
+
+  test "the machine keeps each blueprint actor and classifies its event" do
+    sources = BuildMachine.__fsm__(:sources)
+    rows = BuildMachine.__fsm__(:rows)
+
+    for {event, actor, source} <- [
+          {:go_ready, :world, :observed},
+          {:brief_written, :agent, :observed},
+          {:revise, :owner, :observed},
+          {:started, :runner, :claimed}
+        ] do
+      assert sources[event] == source
+      assert Enum.any?(rows, &(event in &1.events and &1.opts[:notes][:actor] == actor))
+    end
+  end
+
+  test "unknown pairs hold only for observed events in active states" do
+    assert BuildMachine.step(:building, :images, %{}) ==
+             {:held, [log_hold: nil, docket_hold: nil, start_recovery: nil]}
+
+    for {state, event} <- [building: :started, waiting: :images, done: :images] do
+      assert BuildMachine.step(state, event, %{}) == {:error, {:invalid, state, event}}
+    end
+
+    assert [%{guard: :approve_names_current_head}, %{to: :held, opts: opts}] =
+             BuildMachine.__fsm__(:choices)[{:awaiting_approve, :approved}]
+
+    assert opts[:notes][:generated_from] == "spec row 35"
+  end
+
+  defp pinned_blob!(pin, path) do
+    checkout = System.fetch_env!("FOREMAN_SKILLS_CHECKOUT")
+
+    assert {bytes, 0} =
+             System.cmd("git", ["--no-replace-objects", "-C", checkout, "show", "#{pin}:#{path}"])
+
+    bytes
+  end
+end

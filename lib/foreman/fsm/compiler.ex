@@ -78,9 +78,10 @@ defmodule Foreman.Fsm.Compiler do
 
         effect_names!(fx, effects, d)
         guard = Keyword.get(d.opts, :guard)
-        if not is_nil(guard), do: declared!(guard, guards, :guard, d)
+        if guard == [], do: fail(d, "guard list cannot be empty")
+        for name <- List.wrap(guard), do: declared!(name, guards, :guard, d)
         to = if d.kind == :transition, do: Keyword.get(d.opts, :to), else: :stay
-        if to != :stay, do: declared!(to, states, :state, d)
+        validate_destination!(to, states, d)
 
         if Keyword.get(opts, :observed_never_invalid, false) and d.kind == :invalid do
           for event <- on_events do
@@ -117,7 +118,7 @@ defmodule Foreman.Fsm.Compiler do
           do: fail(origin, "no row for #{pair}; add a transition, ignore or invalid")
 
         Enum.reduce(candidates, MapSet.new(), fn row, seen ->
-          key = {row.rank, row.guard}
+          key = {row.rank, MapSet.new(List.wrap(row.guard))}
 
           if MapSet.member?(seen, key),
             do: fail(row, "duplicate rows for #{pair} with equal rank and guard")
@@ -166,6 +167,18 @@ defmodule Foreman.Fsm.Compiler do
         )
     }
   end
+
+  defp validate_destination!({:data, key, allowed}, states, d) do
+    name!(key, :data_key, d)
+
+    unless is_list(allowed) and allowed != [] and Enum.uniq(allowed) == allowed,
+      do: fail(d, "data destination requires a non-empty list of distinct states")
+
+    for state <- allowed, do: declared!(state, states, :state, d)
+  end
+
+  defp validate_destination!(:stay, _states, _d), do: :ok
+  defp validate_destination!(to, states, d), do: declared!(to, states, :state, d)
 
   defp selector(:any, names, _groups, _kind, _d), do: {names, 2}
 
@@ -228,7 +241,10 @@ defmodule Foreman.Fsm.Compiler do
           do: fail(d, "event source must be :claimed or :observed")
 
       :transition ->
-        options!(d.opts, [:from, :to, :guard, :do], d.kind, d)
+        options!(d.opts, [:from, :to, :guard, :do, :notes], d.kind, d)
+
+        unless Keyword.keyword?(Keyword.get(d.opts, :notes, [])),
+          do: fail(d, "row notes must be a keyword list")
 
       kind when kind in [:ignore, :invalid] ->
         options!(d.opts, [:from, :guard, :do], d.kind, d)
@@ -269,7 +285,16 @@ defmodule Foreman.Fsm.Compiler do
       Enum.reduce(choices, seen, fn {{state, _}, rows}, acc ->
         if MapSet.member?(seen, state) do
           Enum.reduce(rows, acc, fn row, acc ->
-            if row.kind == :transition and row.to != :stay, do: MapSet.put(acc, row.to), else: acc
+            case row do
+              %{kind: :transition, to: {:data, _, allowed}} ->
+                MapSet.union(acc, MapSet.new(allowed))
+
+              %{kind: :transition, to: to} when to != :stay ->
+                MapSet.put(acc, to)
+
+              _ ->
+                acc
+            end
           end)
         else
           acc

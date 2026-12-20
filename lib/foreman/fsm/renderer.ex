@@ -10,10 +10,14 @@ defmodule Foreman.Fsm.Renderer do
     arrows =
       for row <- m.rows,
           row.kind == :transition,
-          not (row.to == :stay and elem(row.rank, 0) != 0) do
-        from = source(row)
-        to = if row.to == :stay, do: from, else: row.to
-        label = Enum.map_join(row.events, ", ", &to_string/1) <> guard_text(row.guard)
+          not (row.to == :stay and elem(row.rank, 0) != 0),
+          from = source(row),
+          {to, annotation} <- destinations(row.to, from) do
+        label =
+          Enum.map_join(row.events, ", ", &to_string/1) <>
+            guard_text(row.guard) <>
+            annotation <> note_text(row.opts)
+
         fx = effects_text(row.effects)
         "    #{from} --> #{to}: #{escape(label <> if(fx == "", do: "", else: " / " <> fx))}\n"
       end
@@ -55,27 +59,11 @@ defmodule Foreman.Fsm.Renderer do
 
   def matrix(m) do
     lines =
-      for state <- m.states, event <- m.events, row <- Map.fetch!(m.choices, {state, event}) do
-        {result, fx} =
-          case row.kind do
-            :ignore ->
-              {"ignored", []}
-
-            :invalid ->
-              {"invalid", []}
-
-            :transition ->
-              next = if row.to == :stay, do: state, else: row.to
-
-              fx =
-                if next == state,
-                  do: row.effects,
-                  else: m.state_effects[state].exit ++ row.effects ++ m.state_effects[next].enter
-
-              {if(row.to == :stay, do: "stay", else: "-> #{next}"), fx}
-          end
-
-        "| #{state} | #{event}#{guard_text(row.guard)} | #{result} | #{markdown(effects_text(fx))} |\n"
+      for state <- m.states,
+          event <- m.events,
+          row <- Map.fetch!(m.choices, {state, event}),
+          {result, fx} <- matrix_results(m, state, row) do
+        "| #{state} | #{event}#{guard_text(row.guard)} | #{result}#{markdown(note_text(row.opts))} | #{markdown(effects_text(fx))} |\n"
       end
 
     IO.iodata_to_binary([
@@ -84,11 +72,37 @@ defmodule Foreman.Fsm.Renderer do
     ])
   end
 
+  defp destinations({:data, key, allowed}, _from), do: Enum.map(allowed, &{&1, " (data: #{key})"})
+  defp destinations(:stay, from), do: [{from, ""}]
+  defp destinations(to, _from), do: [{to, ""}]
+
+  defp matrix_results(_m, _state, %{kind: :ignore}), do: [{"ignored", []}]
+  defp matrix_results(_m, _state, %{kind: :invalid}), do: [{"invalid", []}]
+
+  defp matrix_results(m, state, row) do
+    for {next, annotation} <- destinations(row.to, state) do
+      fx =
+        if next == state,
+          do: row.effects,
+          else: m.state_effects[state].exit ++ row.effects ++ m.state_effects[next].enter
+
+      result = if row.to == :stay, do: "stay", else: "-> #{next}#{annotation}"
+      {result, fx}
+    end
+  end
+
   defp source(%{from: :any}), do: "fsm_any"
   defp source(%{from: from, id: id}) when is_list(from), do: "fsm_set_#{id}"
   defp source(%{from: from}), do: from
   defp guard_text(nil), do: ""
-  defp guard_text(guard), do: " [#{guard}]"
+  defp guard_text(guard), do: " [#{Enum.join(List.wrap(guard), " and ")}]"
+
+  defp note_text(opts) do
+    case Keyword.get(opts, :notes, []) do
+      [] -> ""
+      notes -> " (" <> Enum.map_join(notes, ", ", fn {k, v} -> "#{k}: #{value(v)}" end) <> ")"
+    end
+  end
 
   defp effects_text(effects),
     do: Enum.map_join(effects, ", ", fn {name, arg} -> "#{name}(#{value(arg)})" end)
