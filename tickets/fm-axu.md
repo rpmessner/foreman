@@ -2,16 +2,17 @@
 id: fm-axu
 title: "Ticket files: replace beads with per-ticket files and the board CLI"
 type: epic
-status: open
+status: closed
 priority: 2
 parent: null
 blocked_by: []
 related: []
+supersedes: []
 discovered_from: null
 labels: []
 created: 2026-10-18
-closed: null
-close_reason: null
+closed: 2026-12-20
+close_reason: "superseded by docket; old foreman code is on the legacy branch (owner accepted fm-q-506b2e435baf9396). README: no change needed; it already points to legacy."
 ---
 
 # Ticket files: replace beads with per-ticket files and the board CLI

@@ -2,16 +2,17 @@
 id: fm-3c3
 title: "Session launcher: Claude coordinators in a board-owned tmux server"
 type: epic
-status: open
+status: closed
 priority: 2
 parent: null
 blocked_by: []
 related: []
+supersedes: []
 discovered_from: null
 labels: []
 created: 2026-10-18
-closed: null
-close_reason: null
+closed: 2026-12-20
+close_reason: "All 13 children are closed: 8 merged in October 2026, and the owner closed the remaining 5 as stale in triage on 2026-12-20. The session launcher belongs to the old Phoenix app, which now lives only on the legacy branch. README: no change needed for a reader; it already says the former app is on legacy."
 ---
 
 # Session launcher
@@ -93,3 +94,6 @@ Loose tickets and unspecced epics have no home today: starting work on one means
 - How liveness is polled from tmux and how often.
 - Drawer layout within the house design language.
 - Slicing into tickets.
+
+## Notes
+- 2026-12-20 user: Owner accepted fm-q-506b2e435baf9396: superseded by docket; old foreman code is on the legacy branch.
