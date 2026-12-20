@@ -5,6 +5,7 @@ Foreman is the Elixir factory runner. The release currently starts and prints it
 ## Build and run the release
 
 Use Elixir 1.19 and Erlang/OTP 28. There are no Mix dependencies. The command runner and `mix precommit` also need Python 3 and the installed house guards (including pi’s `check-file.py` and their `shfmt` and docket tools).
+Set `HOUSE_GUARD_CHECK_FILE` to the path to pi's `check-file.py` before using the command runner.
 
 ```sh
 mix precommit

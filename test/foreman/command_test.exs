@@ -1,10 +1,11 @@
 defmodule Foreman.CommandTest do
-  use ExUnit.Case, async: true
+  use ExUnit.Case, async: false
 
   alias Foreman.Command
 
   @shell_hook "block-dangerous-shell.sh"
   @commit_hook "block-sensitive-commit.sh"
+  @checker_env "HOUSE_GUARD_CHECK_FILE"
 
   setup do
     id = :crypto.strong_rand_bytes(12) |> Base.url_encode64(padding: false)
@@ -27,6 +28,44 @@ defmodule Foreman.CommandTest do
     ]
 
     %{cwd: cwd, hooks: hooks, checker: checker, opts: opts}
+  end
+
+  describe "destination checker configuration" do
+    setup %{opts: opts} do
+      previous_env = System.get_env(@checker_env)
+      previous_app = Application.fetch_env(:foreman, :destination_checker)
+
+      on_exit(fn ->
+        if previous_env,
+          do: System.put_env(@checker_env, previous_env),
+          else: System.delete_env(@checker_env)
+
+        case previous_app do
+          {:ok, path} -> Application.put_env(:foreman, :destination_checker, path)
+          :error -> Application.delete_env(:foreman, :destination_checker)
+        end
+      end)
+
+      System.delete_env(@checker_env)
+      Application.delete_env(:foreman, :destination_checker)
+      %{opts: Keyword.delete(opts, :destination_checker)}
+    end
+
+    test "an unconfigured checker fails closed before starting the command", ctx do
+      script!(ctx.cwd, "mark", "touch marker")
+
+      assert {:hook_unavailable, "check-file.py", reason} = Command.run("./mark", ctx.opts)
+      assert reason =~ @checker_env
+      refute File.exists?(Path.join(ctx.cwd, "marker"))
+    end
+
+    test "the checker configured by HOUSE_GUARD_CHECK_FILE runs", ctx do
+      File.write!(ctx.checker, "open('checker-ran', 'w').close()\nprint('allow')\n")
+      System.put_env(@checker_env, ctx.checker)
+
+      assert {:ok, %{stdout: "ran"}} = Command.run("printf ran", ctx.opts)
+      assert File.regular?(Path.join(ctx.cwd, "checker-ran"))
+    end
   end
 
   test "a hook refusal keeps the command from writing its marker", ctx do
@@ -155,9 +194,10 @@ defmodule Foreman.CommandTest do
     refute File.exists?(Path.join(ctx.cwd, "marker"))
   end
 
+  @tag :live_checker
   test "the live merge guard refuses a pinned PR with no Approve in a scratch project", ctx do
     hooks = Path.join(System.user_home!(), ".claude/hooks")
-    checker = Path.join(System.user_home!(), "dev/utils/skills/pi/house-guard/check-file.py")
+    checker = Foreman.LiveCheckerTestConfig.path()
     bin = Path.join(ctx.cwd, "bin")
     home = Path.join(ctx.cwd, "home")
     config = Path.join(home, ".config")
