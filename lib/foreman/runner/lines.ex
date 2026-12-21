@@ -10,6 +10,8 @@ defmodule Foreman.Runner.Lines do
   def agent(opts, repo, ticket, worker, address),
     do: emit(opts, repo, ticket, "AGENT #{worker} #{address}")
 
+  def pr(opts, repo, ticket, url), do: emit(opts, repo, ticket, "PR #{url}")
+
   def watch_issue(opts, repo, ticket, action, reason),
     do: emit(opts, repo, ticket, "WATCH #{action} failed: #{reason}")
 

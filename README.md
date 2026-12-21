@@ -1,6 +1,6 @@
 # Foreman
 
-Foreman is the Elixir factory runner. It rebuilds each tracked repo's builds from dispatch, Docket, and Herdr records. The release does not yet launch agents or run build effects. The former Phoenix app lives on the `legacy` branch.
+Foreman is the Elixir factory runner. It rebuilds each tracked repo's builds from dispatch, Docket, and Herdr records. In drive mode it runs the nonvisual build path through dispatch. Questions, recovery, design, and try-it are not implemented. Do not enable drive in a live repo until rollout approval. The former Phoenix app lives on the `legacy` branch.
 
 ## Build and run the release
 

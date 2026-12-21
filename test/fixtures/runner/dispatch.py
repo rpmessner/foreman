@@ -43,6 +43,13 @@ if isinstance(answer, dict) and "$write" in answer:
     path, content = answer["$write"]
     Path(path).write_text(content, encoding="utf-8")
     answer = answer["body"]
+if isinstance(answer, dict) and "$append" in answer:
+    path, content = answer["$append"]
+    with open(path, "a", encoding="utf-8") as record:
+        record.write(content)
+if isinstance(answer, dict) and "$raw" in answer:
+    print(answer["$raw"], end="")
+    sys.exit(answer.get("$exit", 0))
 if isinstance(answer, dict) and "$exit" in answer:
     print(json.dumps(answer["body"]))
     sys.exit(answer["$exit"])
