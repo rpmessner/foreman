@@ -1288,7 +1288,8 @@ defmodule Foreman.RunnerTest do
 
     runner = start_supervised!({Runner, question_opts(ctx)})
     assert %{state: :asked, return_to: :building} = view(runner, ctx)
-    Runner.wake(runner, "[demo-1 question] Which parser?")
+    _ = drain_lines()
+    assert_ignored(runner, "[demo-1 question] Which parser?", "demo-1", "build is in asked")
     assert %{state: :asked, return_to: :building} = view(runner, ctx)
     assert Enum.count(calls(ctx.repo), &String.starts_with?(&1, "launch.py worker answerer")) == 1
     assert Enum.any?(calls(ctx.repo), &(&1 == "hc get t91 --json"))
@@ -1301,7 +1302,16 @@ defmodule Foreman.RunnerTest do
       assert %{state: :building} = view(runner, ctx)
       change_during_question_read(ctx.repo, unquote(change))
 
-      Runner.wake(runner, "[demo-1 question] Which parser?")
+      reason =
+        unquote(
+          %{
+            mode: "repo is watching",
+            park: "repo is parked",
+            coordinator: "repo has a live coordinator"
+          }[change]
+        )
+
+      assert_ignored(runner, "[demo-1 question] Which parser?", "demo-1", reason)
       snapshot = Runner.snapshot(runner)[ctx.repo]
       assert %{state: :building} = snapshot.builds["demo-1"]
       assert snapshot.mode == unquote(if(change == :park, do: :paused, else: :watching))
@@ -1341,6 +1351,113 @@ defmodule Foreman.RunnerTest do
     assert_receive {:line, line}
     assert line =~ "skills validate_result.py answerer contract is unavailable"
     refute Enum.any?(calls(ctx.repo), &String.starts_with?(&1, "hc send"))
+  end
+
+  test "an unrouteable question names the missing or ambiguous ticket", ctx do
+    question_fixture(ctx, "build")
+    runner = start_supervised!({Runner, question_opts(ctx)})
+
+    assert_ignored(
+      runner,
+      "[missing-1 question] Which parser?",
+      "missing-1",
+      "no tracked repo records this ticket"
+    )
+
+    other = Path.join(ctx.root, "other")
+    File.mkdir_p!(other)
+    File.touch!(Path.join(other, "docket.toml"))
+    answers(other, baseline(other))
+    loop(other, "demo-1", "build", "terminal t90")
+
+    answers(ctx.root, %{
+      "ready-repos.py #{ctx.root}" => Enum.map([ctx.repo, other], &%{repo: &1, tracker: "files"})
+    })
+
+    assert_ignored(
+      runner,
+      "[demo-1 question] Which parser?",
+      "demo-1",
+      "more than one tracked repo records this ticket"
+    )
+
+    refute_answerer(ctx.repo)
+    refute_answerer(other)
+  end
+
+  test "malformed question messages explain why they were ignored without holding", ctx do
+    question_fixture(ctx, "build")
+    runner = start_supervised!({Runner, question_opts(ctx)})
+
+    for {line, ticket, reason} <- [
+          {"[demo-1 question] " <> String.duplicate("a", 16_384), "demo-1",
+           "message is too long"},
+          {"[bad ticket question] Which parser?", "?", "invalid ticket"},
+          {"[demo-1 question]   ", "demo-1", "empty question"},
+          {"[demo-1 question] #{ctx.root}/question.md", "demo-1",
+           "question file does not match the recorded worktree"}
+        ] do
+      assert_ignored(runner, line, ticket, reason)
+      assert %{state: :building} = view(runner, ctx)
+    end
+
+    for line <- ["[demo-1 report] /tmp/question.md", "[docket] notice", "another message"] do
+      Runner.wake(runner, line)
+      _ = Runner.snapshot(runner)
+      assert drain_lines() == []
+    end
+
+    refute_answerer(ctx.repo)
+  end
+
+  test "a non-driving repo explains why it ignored the build's question", ctx do
+    question_fixture(ctx, "build")
+    runner = start_supervised!({Runner, question_opts(ctx)})
+
+    mode(ctx.repo, "watch")
+    assert_ignored(runner, "[demo-1 question] Which parser?", "demo-1", "repo is watching")
+    mode(ctx.repo, "drive")
+    route(ctx.repo, %{source: "parked"})
+    assert_ignored(runner, "[demo-1 question] Which parser?", "demo-1", "repo is parked")
+    route(ctx.repo, %{source: "label", address: "t99"})
+
+    assert_ignored(
+      runner,
+      "[demo-1 question] Which parser?",
+      "demo-1",
+      "repo has a live coordinator"
+    )
+
+    assert %{state: :building} = view(runner, ctx)
+    refute_answerer(ctx.repo)
+  end
+
+  test "an already open Docket question blocks a second question with a reason", ctx do
+    question_fixture(ctx, "build")
+
+    respond(ctx.repo, %{
+      "docket question ls --json" => [%{id: "demo-q-existing", ticket: "demo-1", status: "open"}]
+    })
+
+    runner = start_supervised!({Runner, question_opts(ctx)})
+
+    assert_ignored(
+      runner,
+      "[demo-1 question] Which parser?",
+      "demo-1",
+      "ticket already has an open Docket question"
+    )
+
+    assert %{state: :building} = view(runner, ctx)
+    refute_answerer(ctx.repo)
+  end
+
+  test "ineligible build states explain why the question cannot start an answerer", ctx do
+    question_fixture(ctx, "try-it")
+    runner = start_supervised!({Runner, question_opts(ctx)})
+    assert_ignored(runner, "[demo-1 question] Which parser?", "demo-1", "build is in trying")
+    assert %{state: :trying} = view(runner, ctx)
+    refute_answerer(ctx.repo)
   end
 
   test "script-backed scratch build goes from select to end once", ctx do
@@ -1660,6 +1777,18 @@ defmodule Foreman.RunnerTest do
     }
 
   defp failed_reply(status, stderr), do: %{"$raw" => "", "$stderr" => stderr, "$exit" => status}
+
+  defp assert_ignored(runner, message, ticket, reason) do
+    Runner.wake(runner, message)
+    _ = Runner.snapshot(runner)
+    assert [{:line, line}] = drain_lines()
+    assert String.ends_with?(line, " #{ticket} QUESTION ignored: #{reason}")
+  end
+
+  defp refute_answerer(repo) do
+    refute Enum.any?(calls(repo), &String.starts_with?(&1, "launch.py worker answerer"))
+    refute File.exists?(Path.join(repo, "builds/demo-1/evidence/runner-answerer-1.md"))
+  end
 
   defp change_during_question_read(repo, :mode) do
     yaml = Path.join([repo, ".factory", "imports", "house.yaml"])

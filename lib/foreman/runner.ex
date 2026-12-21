@@ -39,7 +39,7 @@ defmodule Foreman.Runner.Poller do
   @moduledoc false
   use GenServer
   alias Foreman.Runner
-  alias Foreman.Runner.{Commands, Digest, Question, Repo}
+  alias Foreman.Runner.{Commands, Digest, Lines, Question, Repo}
 
   def start_link(args), do: GenServer.start_link(__MODULE__, args)
 
@@ -94,7 +94,7 @@ defmodule Foreman.Runner.Poller do
 
     case Commands.repos(state.opts) do
       {:ok, paths} ->
-        question = Question.route(paths, line)
+        question = route_question(state.opts, paths, line)
         supervisor = Runner.child(state.parent, DynamicSupervisor)
 
         Enum.each(Map.drop(state.repos, paths), fn {_path, pid} ->
@@ -106,7 +106,7 @@ defmodule Foreman.Runner.Poller do
             pid = repo_pid(supervisor, path, state)
 
             case question do
-              {^path, ticket, text} -> Repo.read(pid, {ticket, text})
+              {:question, ^path, ticket, text} -> Repo.read(pid, {ticket, text})
               _ -> Repo.read(pid)
             end
 
@@ -116,7 +116,15 @@ defmodule Foreman.Runner.Poller do
         %{state | repos: repos}
 
       {:error, _reason} ->
+        route_question(state.opts, :unavailable, line)
         state
+    end
+  end
+
+  defp route_question(opts, paths, line) do
+    case Question.route(paths, line) do
+      {:ignored, ticket, reason} -> Lines.question_ignored(opts, nil, ticket, reason)
+      result -> result
     end
   end
 

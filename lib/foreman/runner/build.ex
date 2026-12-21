@@ -3,7 +3,7 @@ defmodule Foreman.Runner.Build do
   use GenServer, restart: :temporary
 
   alias Foreman.BuildMachine
-  alias Foreman.Runner.{Drive, Effects, Integration, Lines, Records, Watch}
+  alias Foreman.Runner.{Drive, Effects, Integration, Lines, Question, Records, Watch}
 
   @stages %{
     waiting: "start",
@@ -55,8 +55,7 @@ defmodule Foreman.Runner.Build do
 
   @impl true
   def handle_call(
-        {:observe, {:ok, %{state: :done, stage: %{"from" => "close-out"}} = record}, true,
-         _question},
+        {:observe, {:ok, %{state: :done, stage: %{"from" => "close-out"}} = record}, true, nil},
         _from,
         %{view: %{state: :closing}} = state
       ) do
@@ -73,7 +72,7 @@ defmodule Foreman.Runner.Build do
         do: %{state | view: %{state: :closing}},
         else: state
 
-    event = if driving? and match?({:ok, _}, record), do: next_event(state, question)
+    event = observed_event(state, record, driving?, question)
     {:reply, event, state}
   end
 
@@ -235,23 +234,36 @@ defmodule Foreman.Runner.Build do
     %{state | view: view, record: record}
   end
 
-  defp next_event(state, question \\ nil)
+  defp observed_event(state, {:ok, _}, true, nil), do: next_event(state)
 
-  defp next_event(%{view: %{state: :asked}} = state, _question), do: event_for(state)
+  defp observed_event(%{view: %{state: from}} = state, {:ok, record}, true, question)
+       when is_binary(question) do
+    cond do
+      from not in [:designing, :building, :correcting] ->
+        {:ignored_question, "build is in #{from}"}
 
-  defp next_event(%{record: %{questions: questions}} = state, question) do
-    if Enum.any?(questions, &(&1["status"] in ["open", "needs_evidence"])),
-      do: nil,
-      else: event_for(state, question)
+      open_question?(state) ->
+        {:ignored_question, "ticket already has an open Docket question"}
+
+      true ->
+        case Question.read_text(question, get_in(record, [:fields, "Worktree"]), state.ticket) do
+          {:ok, text} -> {:question, %{question: text}}
+          {:error, reason} -> {:ignored_question, reason}
+        end
+    end
   end
 
-  defp next_event(state, question), do: event_for(state, question)
+  defp observed_event(_state, _record, true, question) when is_binary(question),
+    do: {:ignored_question, "build records could not be read"}
 
-  defp event_for(%{view: %{state: from}}, question)
-       when from in [:designing, :building, :correcting] and is_binary(question),
-       do: {:question, %{question: question}}
+  defp observed_event(_state, _record, _driving?, _question), do: nil
 
-  defp event_for(state, _question), do: event_for(state)
+  defp next_event(%{view: %{state: :asked}} = state), do: event_for(state)
+  defp next_event(state), do: if(not open_question?(state), do: event_for(state))
+
+  defp open_question?(state) do
+    Enum.any?(state.record[:questions] || [], &(&1["status"] in ["open", "needs_evidence"]))
+  end
 
   defp event_for(%{view: %{state: :waiting}}), do: :go_ready
 
