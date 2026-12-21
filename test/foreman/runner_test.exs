@@ -1259,6 +1259,90 @@ defmodule Foreman.RunnerTest do
   end
 
   @tag timeout: 120_000
+  for {stage, state} <- [{"build", :building}, {"correct", :correcting}, {"design", :designing}] do
+    test "a question in #{stage} starts one answerer with the approved records", ctx do
+      %{packet: packet, brief: brief, ticket: ticket, spec: spec} =
+        question_fixture(ctx, unquote(stage))
+
+      runner = start_supervised!({Runner, question_opts(ctx)})
+      assert %{state: unquote(state)} = view(runner, ctx)
+      Runner.wake(runner, "[demo-1 question] Which parser should I use?")
+      assert %{state: :asked, return_to: unquote(state)} = view(runner, ctx)
+
+      text = File.read!(packet)
+      for input <- [brief, ticket, spec, "Which parser should I use?"], do: assert(text =~ input)
+
+      assert Enum.filter(calls(ctx.repo), &String.starts_with?(&1, "launch.py worker answerer")) ==
+               [
+                 "launch.py worker answerer demo-1 --round 1 --packet #{packet}"
+               ]
+    end
+  end
+
+  test "restart reattaches the recorded answerer without starting another", ctx do
+    question_fixture(ctx, "build")
+    runner = start_supervised!({Runner, question_opts(ctx)})
+    Runner.wake(runner, "[demo-1 question] Which parser?")
+    assert %{state: :asked, return_to: :building} = view(runner, ctx)
+    :ok = stop_supervised!(Runner)
+
+    runner = start_supervised!({Runner, question_opts(ctx)})
+    assert %{state: :asked, return_to: :building} = view(runner, ctx)
+    Runner.wake(runner, "[demo-1 question] Which parser?")
+    assert %{state: :asked, return_to: :building} = view(runner, ctx)
+    assert Enum.count(calls(ctx.repo), &String.starts_with?(&1, "launch.py worker answerer")) == 1
+    assert Enum.any?(calls(ctx.repo), &(&1 == "hc get t91 --json"))
+  end
+
+  for change <- [:mode, :park, :coordinator] do
+    test "question claim rereads #{change} before starting an answerer", ctx do
+      question_fixture(ctx, "build")
+      runner = start_supervised!({Runner, question_opts(ctx)})
+      assert %{state: :building} = view(runner, ctx)
+      change_during_question_read(ctx.repo, unquote(change))
+
+      Runner.wake(runner, "[demo-1 question] Which parser?")
+      snapshot = Runner.snapshot(runner)[ctx.repo]
+      assert %{state: :building} = snapshot.builds["demo-1"]
+      assert snapshot.mode == unquote(if(change == :park, do: :paused, else: :watching))
+      refute Enum.any?(calls(ctx.repo), &String.starts_with?(&1, "launch.py worker answerer"))
+    end
+  end
+
+  test "stdin accepts the build's path form; result files never authorize a relay yet", ctx do
+    %{path: loop, packet: packet} = question_fixture(ctx, "build")
+    tree = Path.join(ctx.root, "worktree")
+    file = Path.join([tree, "builds", "demo-1", "question.md"])
+    File.mkdir_p!(Path.dirname(file))
+    File.write!(file, "Which parser?\nThe brief should say.\n")
+    File.write!(loop, "- Worktree: #{tree}\n", [:append])
+    {:ok, input} = StringIO.open("[demo-1 question] #{file}\n")
+    runner = start_supervised!({Runner, Keyword.put(question_opts(ctx), :input, input)})
+    assert_receive {:line, line}, 30_000
+    assert line =~ "AGENT answerer t91"
+    assert %{state: :asked, return_to: :building} = view(runner, ctx)
+    assert File.read!(packet) =~ "> Which parser?\n> The brief should say."
+
+    File.write!(
+      Path.join(Path.dirname(packet), "runner-answerer-1-result.md"),
+      "Opaque worker output"
+    )
+
+    poll(runner)
+    assert %{state: :asked} = view(runner, ctx)
+
+    respond(ctx.repo, %{
+      "hc get t91 --json" => %{address: "t91", state: "finished"},
+      "docket question ls --json" => [%{id: "demo-q-example", ticket: "demo-1", status: "open"}]
+    })
+
+    poll(runner)
+    assert %{state: :held, cause: "missing-rule"} = view(runner, ctx)
+    assert_receive {:line, line}
+    assert line =~ "skills validate_result.py answerer contract is unavailable"
+    refute Enum.any?(calls(ctx.repo), &String.starts_with?(&1, "hc send"))
+  end
+
   test "script-backed scratch build goes from select to end once", ctx do
     mode(ctx.repo, "drive")
     select(ctx.repo, "demo-1")
@@ -1576,6 +1660,68 @@ defmodule Foreman.RunnerTest do
     }
 
   defp failed_reply(status, stderr), do: %{"$raw" => "", "$stderr" => stderr, "$exit" => status}
+
+  defp change_during_question_read(repo, :mode) do
+    yaml = Path.join([repo, ".factory", "imports", "house.yaml"])
+
+    respond(repo, %{
+      "docket question ls --json" => %{
+        "$write" => [yaml, "x-house:\n  runner: watch\n"],
+        "body" => []
+      }
+    })
+  end
+
+  defp change_during_question_read(repo, change) do
+    route = if change == :park, do: %{source: "parked"}, else: %{source: "label", address: "t99"}
+
+    respond(repo, %{
+      "docket question ls --json" => %{
+        "$merge_answers" => %{"docket coordinator --json" => %{repo => route}},
+        "$raw" => "[]"
+      }
+    })
+  end
+
+  defp question_opts(ctx) do
+    Keyword.put(drive_opts(ctx), :clock, fn -> ~U[2026-12-19 21:51:00Z] end)
+  end
+
+  defp question_fixture(ctx, stage) do
+    mode(ctx.repo, "drive")
+    path = loop(ctx.repo, "demo-1", stage, "terminal t9")
+    doc(ctx.repo, "demo-1", "brief.md", "See `docs/specs/demo.md`.")
+    brief = Path.join(Path.dirname(path), "brief.md")
+    ticket = Path.join(ctx.repo, "tickets/demo-1.md")
+    spec = Path.join(ctx.root, "docs/specs/demo.md")
+
+    for file <- [ticket, spec] do
+      File.mkdir_p!(Path.dirname(file))
+      File.write!(file, "Use the existing parser.\n")
+    end
+
+    File.write!(
+      path,
+      "- Brief: #{brief}\n- Base SHA: #{@head}\n- Terminal: t9\n- Coordinator: t75\n",
+      [:append]
+    )
+
+    packet = Path.join(Path.dirname(path), "evidence/runner-answerer-1.md")
+    working = %{address: "t9", state: "live", status: %{state: "working"}, turn: 1}
+
+    respond(ctx.repo, %{
+      "hc get t9 --json" => working,
+      "hc get t91 --json" => %{working | address: "t91"},
+      "launch.py worker answerer demo-1 --round 1 --packet #{packet}" =>
+        worker_reply("answerer", 1, "t91")
+    })
+
+    worker = Path.join(ctx.root, "factory/workers/answerer/worker.md")
+    File.mkdir_p!(Path.dirname(worker))
+    File.write!(worker, "---\nx-house:\n  timeoutSeconds: 900\n---\n")
+
+    %{path: path, packet: packet, brief: brief, ticket: ticket, spec: spec}
+  end
 
   defp review_fixture(ctx, verdict, round \\ 1) do
     mode(ctx.repo, "drive")

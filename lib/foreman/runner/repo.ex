@@ -6,7 +6,7 @@ defmodule Foreman.Runner.Repo do
   alias Foreman.Runner.Repo.Reader
 
   def start_link(args), do: Supervisor.start_link(__MODULE__, args)
-  def read(pid), do: GenServer.cast(Runner.child(pid, Reader), :read)
+  def read(pid, question \\ nil), do: GenServer.cast(Runner.child(pid, Reader), {:read, question})
   def snapshot(pid), do: GenServer.call(Runner.child(pid, Reader), :snapshot, :infinity)
 
   @impl true
@@ -38,7 +38,7 @@ defmodule Foreman.Runner.Repo.Reader do
   end
 
   @impl true
-  def handle_cast(:read, state) do
+  def handle_cast({:read, question}, state) do
     supervisor = Runner.child(state.parent, DynamicSupervisor)
     facts = RepoFacts.read(state.opts, state.path)
     {mode, []} = RepoMachine.step(state.mode, :reconcile, facts)
@@ -72,7 +72,14 @@ defmodule Foreman.Runner.Repo.Reader do
         baseline? = state.initial? or (is_pid(previous_pid) and previous_pid != pid)
         Build.watch(pid, watch_mode, baseline?, tickets)
         drive? = mode == :driving and match?({:ok, _}, observations)
-        event = Build.observe(pid, record, drive?)
+
+        text =
+          case question do
+            {^ticket, text} -> text
+            _ -> nil
+          end
+
+        event = Build.observe(pid, record, drive?, text)
         mode = if drive? and event != nil, do: claim(state, mode, pid, ticket, event), else: mode
 
         {Map.put(builds, ticket, pid), mode}

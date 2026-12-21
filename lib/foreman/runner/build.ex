@@ -29,8 +29,8 @@ defmodule Foreman.Runner.Build do
 
   def start_link(args), do: GenServer.start_link(__MODULE__, args)
 
-  def observe(pid, record, driving?),
-    do: GenServer.call(pid, {:observe, record, driving?}, :infinity)
+  def observe(pid, record, driving?, question \\ nil),
+    do: GenServer.call(pid, {:observe, record, driving?, question}, :infinity)
 
   def watch(pid, mode, initial?, docket_ticket),
     do: GenServer.call(pid, {:watch, mode, initial?, docket_ticket}, :infinity)
@@ -55,7 +55,8 @@ defmodule Foreman.Runner.Build do
 
   @impl true
   def handle_call(
-        {:observe, {:ok, %{state: :done, stage: %{"from" => "close-out"}} = record}, true},
+        {:observe, {:ok, %{state: :done, stage: %{"from" => "close-out"}} = record}, true,
+         _question},
         _from,
         %{view: %{state: :closing}} = state
       ) do
@@ -64,7 +65,7 @@ defmodule Foreman.Runner.Build do
     {:reply, event, state}
   end
 
-  def handle_call({:observe, record, driving?}, _from, state) do
+  def handle_call({:observe, record, driving?, question}, _from, state) do
     state = reconcile(state, record)
 
     state =
@@ -72,7 +73,7 @@ defmodule Foreman.Runner.Build do
         do: %{state | view: %{state: :closing}},
         else: state
 
-    event = if driving? and match?({:ok, _}, record), do: next_event(state)
+    event = if driving? and match?({:ok, _}, record), do: next_event(state, question)
     {:reply, event, state}
   end
 
@@ -149,7 +150,13 @@ defmodule Foreman.Runner.Build do
                 else: Atom.to_string(event)
 
             log_transition(state, event, next, reason)
-            {:reply, :ok, %{state | view: %{state: next}, pending: pending}}
+
+            view =
+              if event == :question,
+                do: %{state: next, return_to: state.view.state},
+                else: %{state: next}
+
+            {:reply, :ok, %{state | view: view, pending: pending}}
 
           {:error, reason} ->
             # An effect may have acted already. Never blindly replay the row.
@@ -217,7 +224,7 @@ defmodule Foreman.Runner.Build do
 
   defp reconcile(state, {:ok, record}) do
     log_observed_stages(state, record)
-    %{state | view: %{state: record.state}, record: record}
+    %{state | view: Map.take(record, [:state, :return_to]), record: record}
   end
 
   defp record_hold(state, record, hold) do
@@ -228,13 +235,23 @@ defmodule Foreman.Runner.Build do
     %{state | view: view, record: record}
   end
 
-  defp next_event(%{record: %{questions: questions}} = state) do
+  defp next_event(state, question \\ nil)
+
+  defp next_event(%{view: %{state: :asked}} = state, _question), do: event_for(state)
+
+  defp next_event(%{record: %{questions: questions}} = state, question) do
     if Enum.any?(questions, &(&1["status"] in ["open", "needs_evidence"])),
       do: nil,
-      else: event_for(state)
+      else: event_for(state, question)
   end
 
-  defp next_event(state), do: event_for(state)
+  defp next_event(state, question), do: event_for(state, question)
+
+  defp event_for(%{view: %{state: from}}, question)
+       when from in [:designing, :building, :correcting] and is_binary(question),
+       do: {:question, %{question: question}}
+
+  defp event_for(state, _question), do: event_for(state)
 
   defp event_for(%{view: %{state: :waiting}}), do: :go_ready
 
