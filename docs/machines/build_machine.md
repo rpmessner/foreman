@@ -37,7 +37,7 @@ stateDiagram-v2
     publishing --> reviewing: gate_failed, conflict [clear] (actor: runner) / log_review(), start_reviewer_with_log()
     awaiting_approve --> merging: approved [approve_names_current_head] (actor: owner) / approved(), run_guarded_merge()
     awaiting_approve --> reviewing: head_changed, sent_back (actor: world) / log_review(), start_reviewer()
-    merging --> merging: merge_failed [clear and regate_passes] (actor: runner) / regate(), approved()
+    merging --> merging: merge_failed [clear and regate_passes] (actor: runner) / approved()
     merging --> reviewing: merge_failed [clear and regate_fails] (actor: runner) / log_review(), start_reviewer()
     merging --> closing: merge_verified [clear] (actor: runner) / sync_main(), install()
     closing --> closing: evidence_written (actor: agent) / retire_close(), start_follow_up(), publish_records_pr()
@@ -718,7 +718,7 @@ stateDiagram-v2
 | merging | approved | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | merging | head_changed | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | merging | sent_back | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
-| merging | merge_failed [clear and regate_passes] | -> merging (actor: runner) | regate(), approved() |
+| merging | merge_failed [clear and regate_passes] | -> merging (actor: runner) | approved() |
 | merging | merge_failed [clear and regate_fails] | -> reviewing (actor: runner) | log_review(), start_reviewer() |
 | merging | merge_failed | invalid |  |
 | merging | merge_verified [clear] | -> closing (actor: runner) | sync_main(), install() |

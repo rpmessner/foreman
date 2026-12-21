@@ -93,6 +93,11 @@ defmodule Foreman.FactoryGeneratorTest do
     assert opts[:notes][:generated_from] == "spec row 35"
   end
 
+  test "a passing regate retries approval without a regate effect" do
+    assert BuildMachine.step(:merging, :merge_failed, %{clear: true, regate: "pass"}) ==
+             {:merging, [approved: nil]}
+  end
+
   test "agent recovery resumes at the interrupted state" do
     assert BuildMachine.step(:held, :recovery_resume, %{return_to: :reviewing, target: :reviewing}) ==
              {:reviewing, [docket_release: nil, log_recovery: nil]}
