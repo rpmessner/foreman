@@ -1,8 +1,9 @@
 defmodule Foreman.Runner.Effects do
-  @moduledoc "Interpreter seam for named build-machine effects. No real factory effects are installed yet."
+  @moduledoc "Interpreter seam for named build-machine effects."
 
+  @type notice :: {:agent, String.t(), String.t()} | {:pr, String.t()}
   @callback run({atom(), term()}, map(), term()) ::
-              {:ok, [{:agent, String.t(), String.t()}]} | {:error, term()}
+              {:ok, [notice()]} | {:ok, [notice()], map()} | {:error, term()}
 
   def run({module, argument}, effect, context), do: module.run(effect, context, argument)
 

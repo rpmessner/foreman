@@ -3,7 +3,7 @@ defmodule Foreman.Runner.Build do
   use GenServer, restart: :temporary
 
   alias Foreman.BuildMachine
-  alias Foreman.Runner.{Effects, Lines, Records, Watch}
+  alias Foreman.Runner.{Drive, Effects, Integration, Lines, Question, Records, Watch}
 
   @stages %{
     waiting: "start",
@@ -29,8 +29,8 @@ defmodule Foreman.Runner.Build do
 
   def start_link(args), do: GenServer.start_link(__MODULE__, args)
 
-  def observe(pid, record, driving?),
-    do: GenServer.call(pid, {:observe, record, driving?}, :infinity)
+  def observe(pid, record, driving?, question \\ nil),
+    do: GenServer.call(pid, {:observe, record, driving?, question}, :infinity)
 
   def watch(pid, mode, initial?, docket_ticket),
     do: GenServer.call(pid, {:watch, mode, initial?, docket_ticket}, :infinity)
@@ -41,21 +41,38 @@ defmodule Foreman.Runner.Build do
 
   @impl true
   def init({repo, ticket, opts}) do
-    {:ok, %{repo: repo, ticket: ticket, opts: opts, view: nil, record: nil, watch_cursor: nil}}
+    {:ok,
+     %{
+       repo: repo,
+       ticket: ticket,
+       opts: opts,
+       view: nil,
+       record: nil,
+       watch_cursor: nil,
+       pending: %{}
+     }}
   end
 
   @impl true
   def handle_call(
-        {:observe, {:ok, %{state: :done, stage: %{"from" => "close-out"}} = record}, true},
+        {:observe, {:ok, %{state: :done, stage: %{"from" => "close-out"}} = record}, true, nil},
         _from,
         %{view: %{state: :closing}} = state
       ) do
-    {:reply, :retired, %{state | record: record}}
+    state = %{state | record: record}
+    event = if record.follow_up_pending?, do: next_event(state), else: :retired
+    {:reply, event, state}
   end
 
-  def handle_call({:observe, record, _driving?}, _from, state) do
+  def handle_call({:observe, record, driving?, question}, _from, state) do
     state = reconcile(state, record)
-    event = if match?({:ok, _}, record), do: next_event(state)
+
+    state =
+      if driving? and match?({:ok, %{follow_up_pending?: true}}, record),
+        do: %{state | view: %{state: :closing}},
+        else: state
+
+    event = observed_event(state, record, driving?, question)
     {:reply, event, state}
   end
 
@@ -87,31 +104,88 @@ defmodule Foreman.Runner.Build do
 
   def handle_call(:snapshot, _from, state), do: {:reply, state.view, state}
 
+  defp advance(%{view: %{state: :reviewing}} = state, :retry_review, data) do
+    ctx = effect_context(state, :reviewing, data)
+
+    case Drive.retry_review(state.opts, ctx) do
+      {:ok, notices} ->
+        log_agents(state, notices)
+        {:reply, :ok, state}
+
+      {:error, reason} ->
+        hold(state, :reviewing, :retry_review, data, reason)
+    end
+  end
+
+  defp advance(%{view: %{state: :merging}} = state, :probe_regate, data) do
+    case Integration.probe_regate(state.opts, effect_context(state, :merging, data)) do
+      {:ok, measured} -> advance(state, :merge_failed, measured)
+      {:error, reason} -> hold(state, :merging, :probe_regate, data, reason)
+    end
+  end
+
+  defp advance(state, :agent_failed, %{result: result} = data) do
+    case Drive.invalid_result(state.opts, effect_context(state, :held, data), result) do
+      :ok -> advance(state, :agent_failed, Map.delete(data, :result))
+      {:error, reason} -> hold(state, :held, :agent_failed, data, reason)
+    end
+  end
+
+  defp advance(state, :retired, %{follow_up: _} = data) do
+    case Drive.complete_follow_up(state.opts, effect_context(state, :done, data)) do
+      :ok -> advance(state, :retired, Map.delete(data, :follow_up))
+      {:error, reason} -> hold(state, :closing, :retired, data, reason)
+    end
+  end
+
   defp advance(state, event, data) do
     case BuildMachine.step(state.view.state, event, data) do
       {next, effects} when is_atom(next) and is_list(effects) ->
-        case execute(state, next, effects) do
-          :ok ->
+        case execute(state, next, effects, data) do
+          {:ok, pending} ->
             reason =
               if event == :retired,
                 do: state.record.stage["reason"] || "retired",
                 else: Atom.to_string(event)
 
             log_transition(state, event, next, reason)
-            {:reply, :ok, put_in(state.view.state, next)}
+
+            view =
+              if event == :question,
+                do: %{state: next, return_to: state.view.state},
+                else: %{state: next}
+
+            {:reply, :ok, %{state | view: view, pending: pending}}
 
           {:error, reason} ->
             # An effect may have acted already. Never blindly replay the row.
-            {cause, text} = effect_failure(reason)
-            Lines.hold(state.opts, state.repo, state.ticket, cause, text)
-
-            {:reply, {:error, reason},
-             %{state | view: %{state: :held, cause: cause, error: reason, local: true}}}
+            hold(state, next, event, data, reason)
         end
 
       {:error, _} = error ->
         {:reply, error, state}
     end
+  end
+
+  defp hold(state, :held, event, %{reason: text}, reason) do
+    cause =
+      if event == :no_row,
+        do: "missing-rule",
+        else: String.replace(Atom.to_string(event), "_", "-")
+
+    held(state, cause, text, reason)
+  end
+
+  defp hold(state, _next, _event, _data, reason) do
+    {cause, text} = effect_failure(reason)
+    held(state, cause, text, reason)
+  end
+
+  defp held(state, cause, text, reason) do
+    Lines.hold(state.opts, state.repo, state.ticket, cause, text)
+
+    {:reply, {:error, reason},
+     %{state | view: %{state: :held, cause: cause, error: reason, local: true}}}
   end
 
   defp reconcile(%{view: nil} = state, {:unavailable, reason}),
@@ -138,9 +212,26 @@ defmodule Foreman.Runner.Build do
        )
        when previous not in [:held, :unknown], do: %{state | record: record}
 
+  defp reconcile(%{view: %{state: :launching}} = state, {:ok, %{state: :building} = record}),
+    do: %{state | record: record}
+
+  defp reconcile(
+         %{view: %{state: :publishing}} = state,
+         {:ok, %{state: :awaiting_approve} = record}
+       ) do
+    if state.record.stage["to"] == "build" do
+      for %{"from" => "build", "to" => "publish"} = row <-
+            Enum.drop(record.stages, length(state.record.stages)) do
+        Lines.stage(state.opts, state.repo, state.ticket, "build", "publish", row["reason"])
+      end
+    end
+
+    %{state | record: record}
+  end
+
   defp reconcile(state, {:ok, record}) do
     log_observed_stages(state, record)
-    %{state | view: %{state: record.state}, record: record}
+    %{state | view: Map.take(record, [:state, :return_to]), record: record}
   end
 
   defp record_hold(state, record, hold) do
@@ -151,44 +242,97 @@ defmodule Foreman.Runner.Build do
     %{state | view: view, record: record}
   end
 
-  defp next_event(%{record: %{questions: questions}} = state) do
-    if Enum.any?(questions, &(&1["status"] in ["open", "needs_evidence"])),
-      do: nil,
-      else: event_for(state)
+  defp observed_event(state, {:ok, _}, true, nil), do: next_event(state)
+
+  defp observed_event(%{view: %{state: from}} = state, {:ok, record}, true, question)
+       when is_binary(question) do
+    cond do
+      from not in [:designing, :building, :correcting] ->
+        {:ignored_question, "build is in #{from}"}
+
+      open_question?(state) ->
+        {:ignored_question, "ticket already has an open Docket question"}
+
+      true ->
+        case Question.read_text(question, get_in(record, [:fields, "Worktree"]), state.ticket) do
+          {:ok, text} -> {:question, %{question: text}}
+          {:error, reason} -> {:ignored_question, reason}
+        end
+    end
   end
 
-  defp next_event(state), do: event_for(state)
+  defp observed_event(_state, _record, true, question) when is_binary(question),
+    do: {:ignored_question, "build records could not be read"}
+
+  defp observed_event(_state, _record, _driving?, _question), do: nil
+
+  defp next_event(%{view: %{state: :asked}} = state), do: event_for(state)
+  defp next_event(state), do: if(not open_question?(state), do: event_for(state))
+
+  defp open_question?(state) do
+    Enum.any?(state.record[:questions] || [], &(&1["status"] in ["open", "needs_evidence"]))
+  end
 
   defp event_for(%{view: %{state: :waiting}}), do: :go_ready
 
-  defp event_for(%{view: %{state: state}, record: %{report?: true}})
-       when state in [:building, :correcting], do: :reported
+  defp event_for(%{view: %{state: :building}, record: %{report?: true}} = state),
+    do: Drive.reported(state.opts, state.repo, state.ticket)
+
+  defp event_for(%{view: %{state: :correcting}, record: %{report?: true}}), do: :reported
+
+  defp event_for(%{view: %{state: from}} = state) do
+    if not Keyword.has_key?(state.opts, :effects) do
+      Drive.observe(state.opts, %{
+        repo: state.repo,
+        ticket: state.ticket,
+        from: from,
+        record: state.record,
+        pending: state.pending
+      })
+    end
+  end
 
   defp event_for(_state), do: nil
 
-  defp execute(state, next, effects) do
-    interpreter = Keyword.get(state.opts, :effects, {Effects.Unavailable, nil})
+  defp execute(state, next, effects, data) do
+    interpreter = Keyword.get(state.opts, :effects, {Drive, state.opts})
 
-    context = %{
-      repo: state.repo,
-      ticket: state.ticket,
-      from: state.view.state,
-      to: next,
-      record: state.record
-    }
+    context = effect_context(state, next, data)
 
-    Enum.reduce_while(effects, :ok, fn effect, :ok ->
-      case Effects.run(interpreter, effect, context) do
+    Enum.reduce_while(effects, {:ok, %{}}, fn effect, {:ok, pending} ->
+      case Effects.run(interpreter, effect, %{context | data: Map.merge(data, pending)}) do
         {:ok, notices} ->
-          Enum.each(notices, fn {:agent, worker, address} ->
-            Lines.agent(state.opts, state.repo, state.ticket, worker, address)
-          end)
+          log_agents(state, notices)
+          {:cont, {:ok, pending}}
 
-          {:cont, :ok}
+        {:ok, notices, patch} ->
+          log_agents(state, notices)
+          {:cont, {:ok, Map.merge(pending, patch)}}
 
         {:error, _} = error ->
           {:halt, error}
       end
+    end)
+  end
+
+  defp effect_context(state, next, data) do
+    %{
+      repo: state.repo,
+      ticket: state.ticket,
+      from: state.view.state,
+      to: next,
+      record: state.record,
+      data: data
+    }
+  end
+
+  defp log_agents(state, notices) do
+    Enum.each(notices, fn
+      {:agent, worker, address} ->
+        Lines.agent(state.opts, state.repo, state.ticket, worker, address)
+
+      {:pr, url} ->
+        Lines.pr(state.opts, state.repo, state.ticket, url)
     end)
   end
 
@@ -228,6 +372,9 @@ defmodule Foreman.Runner.Build do
     Lines.stage(state.opts, state.repo, state.ticket, "select", "prepare", reason)
   end
 
+  # The writer starts before the publish gates; dispatch records publish after they pass.
+  defp log_transition(%{view: %{state: :building}}, :reported, :writing_pr, _reason), do: :ok
+
   defp log_transition(state, _event, next, reason), do: log_stage(state, next, reason)
 
   defp log_stage(%{view: %{state: previous}} = state, next, reason) do
@@ -242,6 +389,10 @@ defmodule Foreman.Runner.Build do
 
   defp effect_failure({:result_unknown, reason}) when is_binary(reason),
     do: {"result-unknown", reason}
+
+  defp effect_failure({event, text})
+       when event in [:agent_failed, :launch_failed, :install_failed],
+       do: {String.replace(Atom.to_string(event), "_", "-"), text}
 
   defp effect_failure(:timeout), do: {"timeout", "effect timed out"}
   defp effect_failure(reason), do: {"missing-rule", message(reason)}

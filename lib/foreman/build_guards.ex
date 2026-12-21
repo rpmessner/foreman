@@ -16,6 +16,12 @@ defmodule Foreman.BuildGuards do
   def check(:visible, data, _payload), do: data[:visible] == true
   def check(:not_visible, data, _payload), do: data[:visible] == false
 
+  def check(:review_required_or_visible, data, payload),
+    do: not check(:review_not_required_and_non_visible, data, payload)
+
+  def check(:review_not_required_and_non_visible, data, _payload),
+    do: match?(%{needs_review: false, visible: false}, data)
+
   def check(:approve_names_current_head, data, _payload),
     do:
       is_binary(data[:current_head]) and Regex.match?(~r/\A[0-9a-f]{40}\z/, data.current_head) and
@@ -24,10 +30,10 @@ defmodule Foreman.BuildGuards do
   def check(:regate_passes, data, _payload), do: data[:regate] == "pass"
   def check(:regate_fails, data, _payload), do: data[:regate] == "fail"
 
-  # The edge alternative in the pinned row is being removed in sk-xr6.36.
-  def check(:return_to_or_edge, data, _payload),
+  def check(:return_to_only, data, _payload),
     do:
-      is_atom(data[:return_to]) and data[:return_to] != nil and data[:target] == data[:return_to]
+      data[:target] == data[:return_to] and
+        data[:return_to] in Foreman.BuildMachine.__fsm__(:states)
 
   def check(name, _data, _payload), do: raise("runner guard #{name}/2 is not implemented")
 end

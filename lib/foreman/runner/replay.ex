@@ -77,7 +77,8 @@ defmodule Foreman.Runner.Replay do
     clear = is_nil(ctx.hold) or resumed?(ctx)
     data = %{clear: clear, visible: visible, specified: specified}
     {state, event, extra, facts} = input(stage, ctx, location)
-    data = Map.merge(data, extra)
+    {routing, routing_facts} = report_routing(stage, docket, visible)
+    data = data |> Map.merge(extra) |> Map.merge(routing)
 
     to =
       if state && event do
@@ -93,7 +94,7 @@ defmodule Foreman.Runner.Replay do
      [
        "input #{event || "unrecognised"}",
        "state #{state || "unrecoverable"}",
-       "clear #{clear}" | visibility_facts ++ facts
+       "clear #{clear}" | visibility_facts ++ facts ++ routing_facts
      ]}
   end
 
@@ -103,7 +104,7 @@ defmodule Foreman.Runner.Replay do
   defp input(row, ctx, location) do
     cond do
       ctx.hold && ctx.recovery && not resumed?(ctx) ->
-        recovery_input(row, ctx)
+        recovery_input(ctx)
 
       ctx.hold && is_nil(ctx.recovery) ->
         {state, event, data, facts} = stage_input(row, ctx, location)
@@ -114,10 +115,10 @@ defmodule Foreman.Runner.Replay do
     end
   end
 
-  defp recovery_input(_row, %{recovery: %{"outcome" => "abandon"}}),
+  defp recovery_input(%{recovery: %{"outcome" => "abandon"}}),
     do: {:held, :abandoned, %{}, ["recovery abandoned"]}
 
-  defp recovery_input(_row, ctx) do
+  defp recovery_input(ctx) do
     {source, target} = recovery_states(ctx)
 
     {:held, :recovery_resume, %{return_to: source, target: target},
@@ -125,16 +126,8 @@ defmodule Foreman.Runner.Replay do
   end
 
   defp resumed?(%{hold: %{}, recovery: %{"outcome" => "resume"}} = ctx) do
-    case recovery_states(ctx) do
-      {source, source} when is_atom(source) and not is_nil(source) ->
-        match?(
-          {^source, _},
-          BuildMachine.step(:held, :recovery_resume, %{target: source, return_to: source})
-        )
-
-      _ ->
-        false
-    end
+    {:held, :recovery_resume, %{return_to: source} = data, _facts} = recovery_input(ctx)
+    match?({^source, _}, BuildMachine.step(:held, :recovery_resume, data))
   end
 
   defp resumed?(_), do: false
@@ -255,16 +248,27 @@ defmodule Foreman.Runner.Replay do
 
   defp stage_input(%{"from" => "merge-approval"} = row, ctx, _) do
     current = head(ctx.previous)
+    pull = pull(row)
+    matching_pull? = not is_nil(pull) and pull == pull(ctx.previous)
 
-    approved =
-      if row["reason"] in @approval_reasons and pull(row) != nil and
-           pull(row) == pull(ctx.previous),
-         do: head(row)
+    {approved, inference_facts} =
+      cond do
+        matching_pull? and row["reason"] in @approval_reasons ->
+          {head(row), []}
+
+        matching_pull? and row["to"] == "integrate" and row["reason"] == @verified_merge and
+          not is_nil(current) and
+            match?(%{"from" => "publish", "to" => "merge-approval"}, ctx.previous) ->
+          {current, inferred("approval inferred from verified merge catch-up row")}
+
+        true ->
+          {nil, []}
+      end
 
     {:awaiting_approve, :approved, %{current_head: current, approved_head: approved},
      [
        "approval head #{approved || "unrecoverable"}",
-       "published head #{current || "unrecoverable"}"
+       "published head #{current || "unrecoverable"}" | inference_facts
      ]}
   end
 
@@ -277,6 +281,9 @@ defmodule Foreman.Runner.Replay do
     do:
       {:launching, :started, %{},
        ["start recorded; historical brief and design pick not independently recoverable"]}
+
+  defp stage_input(%{"from" => "build", "to" => "publish"}, _, _),
+    do: {:building, :reported, %{}, []}
 
   defp stage_input(%{"from" => from, "to" => "review"} = row, _, location)
        when from in ["build", "correct"] do
@@ -308,6 +315,20 @@ defmodule Foreman.Runner.Replay do
 
   defp stage_input(%{"from" => from}, _, _),
     do: {default_state(from), nil, %{}, ["no recorded input for this change"]}
+
+  defp report_routing(%{"from" => "build", "to" => "publish"} = row, docket, visible) do
+    # Dispatch writes this reason and head only after gates pass on the skip path.
+    # It does not persist the Docket reply, so never use today's routing as proof.
+    if visible == false and is_binary(head(row)) and row["reason"] == "gates pass; publishing" and
+         Regex.match?(~r/^## Visual change[ \t]*\r?\n\s*No[ \t]*\r?$/m, docket["body"] || "") do
+      {%{needs_review: false},
+       inferred("no review implied by dispatch's skip reason; routing not recorded")}
+    else
+      {%{}, ["no recoverable routing that justifies skipping review"]}
+    end
+  end
+
+  defp report_routing(_, _, _), do: {%{}, []}
 
   defp visibility(%{"labels" => labels} = docket) when is_list(labels) do
     specified =

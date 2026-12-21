@@ -2,7 +2,7 @@
 id: fm-0v5.7
 title: "Drive: the happy path with nothing visible"
 type: task
-status: open
+status: closed
 priority: 0
 parent: fm-0v5
 blocked_by: ["fm-0v5.6","sk-xr6.16"]
@@ -11,8 +11,9 @@ supersedes: []
 discovered_from: null
 labels: []
 created: 2026-12-19
-closed: null
-close_reason: null
+closed: 2026-12-21
+close_reason: "PR 13 merged as 932d5e4 at approved head 866ec7c; mix precommit passed at that head; scratch release drove smoke-1.7 select to end. Live rollout stays with fm-0v5.11; holds, questions, recovery, design and try-it stay with fm-0v5.8 to fm-0v5.10."
+stage: "end"
 ---
 
 ## For you

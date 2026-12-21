@@ -17,8 +17,9 @@ stateDiagram-v2
     design_pick --> designing: revise (actor: owner, reenter: true) / launch_design_round()
     rebriefing --> relaunching: brief_written (actor: agent) / launch_prepare(), launch_fill(), launch_start()
     relaunching --> building: started [clear] (actor: runner)
-    building --> reviewing: reported (actor: world) / log_review(), start_reviewer()
-    fsm_set_13 --> asked: question (actor: world) / start_answerer()
+    building --> reviewing: reported [review_required_or_visible] (actor: world) / log_review(), start_reviewer()
+    building --> writing_pr: reported [review_not_required_and_non_visible] (actor: world) / start_pr_writer()
+    fsm_set_14 --> asked: question (actor: world) / start_answerer()
     asked --> designing: answered (data: return_to) (actor: agent) / relay_answer()
     asked --> building: answered (data: return_to) (actor: agent) / relay_answer()
     asked --> correcting: answered (data: return_to) (actor: agent) / relay_answer()
@@ -37,32 +38,30 @@ stateDiagram-v2
     publishing --> reviewing: gate_failed, conflict [clear] (actor: runner) / log_review(), start_reviewer_with_log()
     awaiting_approve --> merging: approved [approve_names_current_head] (actor: owner) / approved(), run_guarded_merge()
     awaiting_approve --> reviewing: head_changed, sent_back (actor: world) / log_review(), start_reviewer()
-    merging --> merging: merge_failed [clear and regate_passes] (actor: runner) / regate(), approved()
+    merging --> merging: merge_failed [clear and regate_passes] (actor: runner) / approved()
     merging --> reviewing: merge_failed [clear and regate_fails] (actor: runner) / log_review(), start_reviewer()
     merging --> closing: merge_verified [clear] (actor: runner) / sync_main(), install()
     closing --> closing: evidence_written (actor: agent) / retire_close(), start_follow_up(), publish_records_pr()
     closing --> done: retired [clear] (actor: runner)
-    fsm_set_33 --> abandoned: abandoned (actor: owner) / log_end(), retire_keep()
-    fsm_set_34 --> held: no_row, timeout, result_unknown, agent_failed, launch_failed, install_failed, usage_limit (actor: world) / log_hold(), docket_hold(), start_recovery()
-    fsm_set_35 --> held: owner_hold (actor: owner)
-    held --> briefing: recovery_resume [return_to_or_edge] (data: target) (actor: agent) / docket_release(), log_recovery()
-    held --> launching: recovery_resume [return_to_or_edge] (data: target) (actor: agent) / docket_release(), log_recovery()
-    held --> designing: recovery_resume [return_to_or_edge] (data: target) (actor: agent) / docket_release(), log_recovery()
-    held --> design_review: recovery_resume [return_to_or_edge] (data: target) (actor: agent) / docket_release(), log_recovery()
-    held --> design_pick: recovery_resume [return_to_or_edge] (data: target) (actor: agent) / docket_release(), log_recovery()
-    held --> rebriefing: recovery_resume [return_to_or_edge] (data: target) (actor: agent) / docket_release(), log_recovery()
-    held --> relaunching: recovery_resume [return_to_or_edge] (data: target) (actor: agent) / docket_release(), log_recovery()
-    held --> building: recovery_resume [return_to_or_edge] (data: target) (actor: agent) / docket_release(), log_recovery()
-    held --> reviewing: recovery_resume [return_to_or_edge] (data: target) (actor: agent) / docket_release(), log_recovery()
-    held --> correcting: recovery_resume [return_to_or_edge] (data: target) (actor: agent) / docket_release(), log_recovery()
-    held --> trying: recovery_resume [return_to_or_edge] (data: target) (actor: agent) / docket_release(), log_recovery()
-    held --> writing_pr: recovery_resume [return_to_or_edge] (data: target) (actor: agent) / docket_release(), log_recovery()
-    held --> publishing: recovery_resume [return_to_or_edge] (data: target) (actor: agent) / docket_release(), log_recovery()
-    held --> awaiting_approve: recovery_resume [return_to_or_edge] (data: target) (actor: agent) / docket_release(), log_recovery()
-    held --> merging: recovery_resume [return_to_or_edge] (data: target) (actor: agent) / docket_release(), log_recovery()
-    held --> closing: recovery_resume [return_to_or_edge] (data: target) (actor: agent) / docket_release(), log_recovery()
-    held --> done: recovery_resume [return_to_or_edge] (data: target) (actor: agent) / docket_release(), log_recovery()
-    held --> abandoned: recovery_resume [return_to_or_edge] (data: target) (actor: agent) / docket_release(), log_recovery()
+    fsm_set_34 --> abandoned: abandoned (actor: owner) / log_end(), retire_keep()
+    fsm_set_35 --> held: no_row, timeout, result_unknown, agent_failed, launch_failed, install_failed, usage_limit (actor: world) / log_hold(), docket_hold(), start_recovery()
+    fsm_set_36 --> held: owner_hold (actor: owner)
+    held --> briefing: recovery_resume [return_to_only] (data: return_to) (actor: agent) / docket_release(), log_recovery()
+    held --> launching: recovery_resume [return_to_only] (data: return_to) (actor: agent) / docket_release(), log_recovery()
+    held --> designing: recovery_resume [return_to_only] (data: return_to) (actor: agent) / docket_release(), log_recovery()
+    held --> design_review: recovery_resume [return_to_only] (data: return_to) (actor: agent) / docket_release(), log_recovery()
+    held --> design_pick: recovery_resume [return_to_only] (data: return_to) (actor: agent) / docket_release(), log_recovery()
+    held --> rebriefing: recovery_resume [return_to_only] (data: return_to) (actor: agent) / docket_release(), log_recovery()
+    held --> relaunching: recovery_resume [return_to_only] (data: return_to) (actor: agent) / docket_release(), log_recovery()
+    held --> building: recovery_resume [return_to_only] (data: return_to) (actor: agent) / docket_release(), log_recovery()
+    held --> reviewing: recovery_resume [return_to_only] (data: return_to) (actor: agent) / docket_release(), log_recovery()
+    held --> correcting: recovery_resume [return_to_only] (data: return_to) (actor: agent) / docket_release(), log_recovery()
+    held --> trying: recovery_resume [return_to_only] (data: return_to) (actor: agent) / docket_release(), log_recovery()
+    held --> writing_pr: recovery_resume [return_to_only] (data: return_to) (actor: agent) / docket_release(), log_recovery()
+    held --> publishing: recovery_resume [return_to_only] (data: return_to) (actor: agent) / docket_release(), log_recovery()
+    held --> awaiting_approve: recovery_resume [return_to_only] (data: return_to) (actor: agent) / docket_release(), log_recovery()
+    held --> merging: recovery_resume [return_to_only] (data: return_to) (actor: agent) / docket_release(), log_recovery()
+    held --> closing: recovery_resume [return_to_only] (data: return_to) (actor: agent) / docket_release(), log_recovery()
     held --> held: recovery_owner (actor: agent) / wait()
     held --> briefing: owner_released, owner_answered (data: return_to) (actor: owner) / log_recovery()
     held --> launching: owner_released, owner_answered (data: return_to) (actor: owner) / log_recovery()
@@ -80,40 +79,42 @@ stateDiagram-v2
     held --> awaiting_approve: owner_released, owner_answered (data: return_to) (actor: owner) / log_recovery()
     held --> merging: owner_released, owner_answered (data: return_to) (actor: owner) / log_recovery()
     held --> closing: owner_released, owner_answered (data: return_to) (actor: owner) / log_recovery()
-    fsm_set_39 --> held: go_ready, approved, recovery_resume (generated_from: &quot;spec row 35&quot;) / log_hold(), docket_hold(), start_recovery()
-    fsm_set_41 --> held: brief_written (generated_from: &quot;spec row 35&quot;) / log_hold(), docket_hold(), start_recovery()
-    fsm_set_43 --> held: images (generated_from: &quot;spec row 35&quot;) / log_hold(), docket_hold(), start_recovery()
-    fsm_set_44 --> held: reported, question (generated_from: &quot;spec row 35&quot;) / log_hold(), docket_hold(), start_recovery()
-    fsm_set_45 --> held: verdict_pass (generated_from: &quot;spec row 35&quot;) / log_hold(), docket_hold(), start_recovery()
-    fsm_set_46 --> held: verdict_findings (generated_from: &quot;spec row 35&quot;) / log_hold(), docket_hold(), start_recovery()
-    fsm_set_47 --> held: picked, revise (generated_from: &quot;spec row 35&quot;) / log_hold(), docket_hold(), start_recovery()
-    fsm_set_48 --> held: answered (generated_from: &quot;spec row 35&quot;) / log_hold(), docket_hold(), start_recovery()
-    fsm_set_49 --> held: owner_answered (generated_from: &quot;spec row 35&quot;) / log_hold(), docket_hold(), start_recovery()
-    fsm_set_50 --> held: verdict_sent_back (generated_from: &quot;spec row 35&quot;) / log_hold(), docket_hold(), start_recovery()
-    fsm_set_51 --> held: presented, try_failed (generated_from: &quot;spec row 35&quot;) / log_hold(), docket_hold(), start_recovery()
-    fsm_set_52 --> held: pr_written (generated_from: &quot;spec row 35&quot;) / log_hold(), docket_hold(), start_recovery()
-    fsm_set_53 --> held: head_changed, sent_back (generated_from: &quot;spec row 35&quot;) / log_hold(), docket_hold(), start_recovery()
-    fsm_set_54 --> held: evidence_written (generated_from: &quot;spec row 35&quot;) / log_hold(), docket_hold(), start_recovery()
-    fsm_set_55 --> held: recovery_owner, owner_released (generated_from: &quot;spec row 35&quot;) / log_hold(), docket_hold(), start_recovery()
-    state "designing, building, correcting" as fsm_set_13
-    state "briefing, launching, designing, design_review, design_pick, rebriefing, relaunching, building, reviewing, correcting, trying, writing_pr, publishing, awaiting_approve, merging, closing, asked, held" as fsm_set_33
+    fsm_set_40 --> held: go_ready, approved, recovery_resume (generated_from: &quot;spec row 35&quot;) / log_hold(), docket_hold(), start_recovery()
+    fsm_set_42 --> held: brief_written (generated_from: &quot;spec row 35&quot;) / log_hold(), docket_hold(), start_recovery()
+    fsm_set_44 --> held: images (generated_from: &quot;spec row 35&quot;) / log_hold(), docket_hold(), start_recovery()
+    fsm_set_45 --> held: reported (generated_from: &quot;spec row 35&quot;) / log_hold(), docket_hold(), start_recovery()
+    fsm_set_46 --> held: verdict_pass (generated_from: &quot;spec row 35&quot;) / log_hold(), docket_hold(), start_recovery()
+    fsm_set_47 --> held: verdict_findings (generated_from: &quot;spec row 35&quot;) / log_hold(), docket_hold(), start_recovery()
+    fsm_set_48 --> held: picked, revise (generated_from: &quot;spec row 35&quot;) / log_hold(), docket_hold(), start_recovery()
+    fsm_set_49 --> held: question (generated_from: &quot;spec row 35&quot;) / log_hold(), docket_hold(), start_recovery()
+    fsm_set_50 --> held: answered (generated_from: &quot;spec row 35&quot;) / log_hold(), docket_hold(), start_recovery()
+    fsm_set_51 --> held: owner_answered (generated_from: &quot;spec row 35&quot;) / log_hold(), docket_hold(), start_recovery()
+    fsm_set_52 --> held: verdict_sent_back (generated_from: &quot;spec row 35&quot;) / log_hold(), docket_hold(), start_recovery()
+    fsm_set_53 --> held: presented, try_failed (generated_from: &quot;spec row 35&quot;) / log_hold(), docket_hold(), start_recovery()
+    fsm_set_54 --> held: pr_written (generated_from: &quot;spec row 35&quot;) / log_hold(), docket_hold(), start_recovery()
+    fsm_set_55 --> held: head_changed, sent_back (generated_from: &quot;spec row 35&quot;) / log_hold(), docket_hold(), start_recovery()
+    fsm_set_56 --> held: evidence_written (generated_from: &quot;spec row 35&quot;) / log_hold(), docket_hold(), start_recovery()
+    fsm_set_57 --> held: recovery_owner, owner_released (generated_from: &quot;spec row 35&quot;) / log_hold(), docket_hold(), start_recovery()
+    state "designing, building, correcting" as fsm_set_14
     state "briefing, launching, designing, design_review, design_pick, rebriefing, relaunching, building, reviewing, correcting, trying, writing_pr, publishing, awaiting_approve, merging, closing, asked, held" as fsm_set_34
     state "briefing, launching, designing, design_review, design_pick, rebriefing, relaunching, building, reviewing, correcting, trying, writing_pr, publishing, awaiting_approve, merging, closing, asked, held" as fsm_set_35
-    state "briefing, launching, designing, design_review, design_pick, rebriefing, relaunching, building, reviewing, correcting, trying, writing_pr, publishing, awaiting_approve, merging, closing, asked, held" as fsm_set_39
-    state "launching, designing, design_review, design_pick, relaunching, building, reviewing, correcting, trying, writing_pr, publishing, awaiting_approve, merging, closing, asked, held" as fsm_set_41
-    state "briefing, launching, design_review, design_pick, rebriefing, relaunching, building, reviewing, correcting, trying, writing_pr, publishing, awaiting_approve, merging, closing, asked, held" as fsm_set_43
-    state "briefing, launching, design_review, design_pick, rebriefing, relaunching, reviewing, trying, writing_pr, publishing, awaiting_approve, merging, closing, asked, held" as fsm_set_44
-    state "briefing, launching, designing, design_pick, rebriefing, relaunching, building, reviewing, correcting, trying, writing_pr, publishing, awaiting_approve, merging, closing, asked, held" as fsm_set_45
-    state "briefing, launching, designing, design_pick, rebriefing, relaunching, building, correcting, trying, writing_pr, publishing, awaiting_approve, merging, closing, asked, held" as fsm_set_46
-    state "briefing, launching, designing, design_review, rebriefing, relaunching, building, reviewing, correcting, trying, writing_pr, publishing, awaiting_approve, merging, closing, asked, held" as fsm_set_47
-    state "briefing, launching, designing, design_review, design_pick, rebriefing, relaunching, building, reviewing, correcting, trying, writing_pr, publishing, awaiting_approve, merging, closing, held" as fsm_set_48
-    state "briefing, launching, designing, design_review, design_pick, rebriefing, relaunching, building, reviewing, correcting, trying, writing_pr, publishing, awaiting_approve, merging, closing" as fsm_set_49
-    state "briefing, launching, designing, design_review, design_pick, rebriefing, relaunching, building, correcting, trying, writing_pr, publishing, awaiting_approve, merging, closing, asked, held" as fsm_set_50
-    state "briefing, launching, designing, design_review, design_pick, rebriefing, relaunching, building, reviewing, correcting, writing_pr, publishing, awaiting_approve, merging, closing, asked, held" as fsm_set_51
-    state "briefing, launching, designing, design_review, design_pick, rebriefing, relaunching, building, reviewing, correcting, trying, publishing, awaiting_approve, merging, closing, asked, held" as fsm_set_52
-    state "briefing, launching, designing, design_review, design_pick, rebriefing, relaunching, building, reviewing, correcting, trying, writing_pr, publishing, merging, closing, asked, held" as fsm_set_53
-    state "briefing, launching, designing, design_review, design_pick, rebriefing, relaunching, building, reviewing, correcting, trying, writing_pr, publishing, awaiting_approve, merging, asked, held" as fsm_set_54
-    state "briefing, launching, designing, design_review, design_pick, rebriefing, relaunching, building, reviewing, correcting, trying, writing_pr, publishing, awaiting_approve, merging, closing, asked" as fsm_set_55
+    state "briefing, launching, designing, design_review, design_pick, rebriefing, relaunching, building, reviewing, correcting, trying, writing_pr, publishing, awaiting_approve, merging, closing, asked, held" as fsm_set_36
+    state "briefing, launching, designing, design_review, design_pick, rebriefing, relaunching, building, reviewing, correcting, trying, writing_pr, publishing, awaiting_approve, merging, closing, asked, held" as fsm_set_40
+    state "launching, designing, design_review, design_pick, relaunching, building, reviewing, correcting, trying, writing_pr, publishing, awaiting_approve, merging, closing, asked, held" as fsm_set_42
+    state "briefing, launching, design_review, design_pick, rebriefing, relaunching, building, reviewing, correcting, trying, writing_pr, publishing, awaiting_approve, merging, closing, asked, held" as fsm_set_44
+    state "briefing, launching, design_review, design_pick, rebriefing, relaunching, building, reviewing, trying, writing_pr, publishing, awaiting_approve, merging, closing, asked, held" as fsm_set_45
+    state "briefing, launching, designing, design_pick, rebriefing, relaunching, building, reviewing, correcting, trying, writing_pr, publishing, awaiting_approve, merging, closing, asked, held" as fsm_set_46
+    state "briefing, launching, designing, design_pick, rebriefing, relaunching, building, correcting, trying, writing_pr, publishing, awaiting_approve, merging, closing, asked, held" as fsm_set_47
+    state "briefing, launching, designing, design_review, rebriefing, relaunching, building, reviewing, correcting, trying, writing_pr, publishing, awaiting_approve, merging, closing, asked, held" as fsm_set_48
+    state "briefing, launching, design_review, design_pick, rebriefing, relaunching, reviewing, trying, writing_pr, publishing, awaiting_approve, merging, closing, asked, held" as fsm_set_49
+    state "briefing, launching, designing, design_review, design_pick, rebriefing, relaunching, building, reviewing, correcting, trying, writing_pr, publishing, awaiting_approve, merging, closing, held" as fsm_set_50
+    state "briefing, launching, designing, design_review, design_pick, rebriefing, relaunching, building, reviewing, correcting, trying, writing_pr, publishing, awaiting_approve, merging, closing" as fsm_set_51
+    state "briefing, launching, designing, design_review, design_pick, rebriefing, relaunching, building, correcting, trying, writing_pr, publishing, awaiting_approve, merging, closing, asked, held" as fsm_set_52
+    state "briefing, launching, designing, design_review, design_pick, rebriefing, relaunching, building, reviewing, correcting, writing_pr, publishing, awaiting_approve, merging, closing, asked, held" as fsm_set_53
+    state "briefing, launching, designing, design_review, design_pick, rebriefing, relaunching, building, reviewing, correcting, trying, publishing, awaiting_approve, merging, closing, asked, held" as fsm_set_54
+    state "briefing, launching, designing, design_review, design_pick, rebriefing, relaunching, building, reviewing, correcting, trying, writing_pr, publishing, merging, closing, asked, held" as fsm_set_55
+    state "briefing, launching, designing, design_review, design_pick, rebriefing, relaunching, building, reviewing, correcting, trying, writing_pr, publishing, awaiting_approve, merging, asked, held" as fsm_set_56
+    state "briefing, launching, designing, design_review, design_pick, rebriefing, relaunching, building, reviewing, correcting, trying, writing_pr, publishing, awaiting_approve, merging, closing, asked" as fsm_set_57
 ```
 
 | state | event | result | effects |
@@ -430,7 +431,9 @@ stateDiagram-v2
 | building | brief_written | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | building | started | invalid |  |
 | building | images | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
-| building | reported | -> reviewing (actor: world) | log_review(), start_reviewer() |
+| building | reported [review_required_or_visible] | -> reviewing (actor: world) | log_review(), start_reviewer() |
+| building | reported [review_not_required_and_non_visible] | -> writing_pr (actor: world) | start_pr_writer() |
+| building | reported | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | building | verdict_pass | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | building | verdict_findings | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | building | picked | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
@@ -720,7 +723,7 @@ stateDiagram-v2
 | merging | approved | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | merging | head_changed | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | merging | sent_back | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
-| merging | merge_failed [clear and regate_passes] | -> merging (actor: runner) | regate(), approved() |
+| merging | merge_failed [clear and regate_passes] | -> merging (actor: runner) | approved() |
 | merging | merge_failed [clear and regate_fails] | -> reviewing (actor: runner) | log_review(), start_reviewer() |
 | merging | merge_failed | invalid |  |
 | merging | merge_verified [clear] | -> closing (actor: runner) | sync_main(), install() |
@@ -946,24 +949,22 @@ stateDiagram-v2
 | held | install_failed | -> held (actor: world) | log_hold(), docket_hold(), start_recovery() |
 | held | usage_limit | -> held (actor: world) | log_hold(), docket_hold(), start_recovery() |
 | held | owner_hold | -> held (actor: owner) |  |
-| held | recovery_resume [return_to_or_edge] | -> briefing (data: target) (actor: agent) | docket_release(), log_recovery() |
-| held | recovery_resume [return_to_or_edge] | -> launching (data: target) (actor: agent) | docket_release(), log_recovery() |
-| held | recovery_resume [return_to_or_edge] | -> designing (data: target) (actor: agent) | docket_release(), log_recovery() |
-| held | recovery_resume [return_to_or_edge] | -> design_review (data: target) (actor: agent) | docket_release(), log_recovery() |
-| held | recovery_resume [return_to_or_edge] | -> design_pick (data: target) (actor: agent) | docket_release(), log_recovery() |
-| held | recovery_resume [return_to_or_edge] | -> rebriefing (data: target) (actor: agent) | docket_release(), log_recovery() |
-| held | recovery_resume [return_to_or_edge] | -> relaunching (data: target) (actor: agent) | docket_release(), log_recovery() |
-| held | recovery_resume [return_to_or_edge] | -> building (data: target) (actor: agent) | docket_release(), log_recovery() |
-| held | recovery_resume [return_to_or_edge] | -> reviewing (data: target) (actor: agent) | docket_release(), log_recovery() |
-| held | recovery_resume [return_to_or_edge] | -> correcting (data: target) (actor: agent) | docket_release(), log_recovery() |
-| held | recovery_resume [return_to_or_edge] | -> trying (data: target) (actor: agent) | docket_release(), log_recovery() |
-| held | recovery_resume [return_to_or_edge] | -> writing_pr (data: target) (actor: agent) | docket_release(), log_recovery() |
-| held | recovery_resume [return_to_or_edge] | -> publishing (data: target) (actor: agent) | docket_release(), log_recovery() |
-| held | recovery_resume [return_to_or_edge] | -> awaiting_approve (data: target) (actor: agent) | docket_release(), log_recovery() |
-| held | recovery_resume [return_to_or_edge] | -> merging (data: target) (actor: agent) | docket_release(), log_recovery() |
-| held | recovery_resume [return_to_or_edge] | -> closing (data: target) (actor: agent) | docket_release(), log_recovery() |
-| held | recovery_resume [return_to_or_edge] | -> done (data: target) (actor: agent) | docket_release(), log_recovery() |
-| held | recovery_resume [return_to_or_edge] | -> abandoned (data: target) (actor: agent) | docket_release(), log_recovery() |
+| held | recovery_resume [return_to_only] | -> briefing (data: return_to) (actor: agent) | docket_release(), log_recovery() |
+| held | recovery_resume [return_to_only] | -> launching (data: return_to) (actor: agent) | docket_release(), log_recovery() |
+| held | recovery_resume [return_to_only] | -> designing (data: return_to) (actor: agent) | docket_release(), log_recovery() |
+| held | recovery_resume [return_to_only] | -> design_review (data: return_to) (actor: agent) | docket_release(), log_recovery() |
+| held | recovery_resume [return_to_only] | -> design_pick (data: return_to) (actor: agent) | docket_release(), log_recovery() |
+| held | recovery_resume [return_to_only] | -> rebriefing (data: return_to) (actor: agent) | docket_release(), log_recovery() |
+| held | recovery_resume [return_to_only] | -> relaunching (data: return_to) (actor: agent) | docket_release(), log_recovery() |
+| held | recovery_resume [return_to_only] | -> building (data: return_to) (actor: agent) | docket_release(), log_recovery() |
+| held | recovery_resume [return_to_only] | -> reviewing (data: return_to) (actor: agent) | docket_release(), log_recovery() |
+| held | recovery_resume [return_to_only] | -> correcting (data: return_to) (actor: agent) | docket_release(), log_recovery() |
+| held | recovery_resume [return_to_only] | -> trying (data: return_to) (actor: agent) | docket_release(), log_recovery() |
+| held | recovery_resume [return_to_only] | -> writing_pr (data: return_to) (actor: agent) | docket_release(), log_recovery() |
+| held | recovery_resume [return_to_only] | -> publishing (data: return_to) (actor: agent) | docket_release(), log_recovery() |
+| held | recovery_resume [return_to_only] | -> awaiting_approve (data: return_to) (actor: agent) | docket_release(), log_recovery() |
+| held | recovery_resume [return_to_only] | -> merging (data: return_to) (actor: agent) | docket_release(), log_recovery() |
+| held | recovery_resume [return_to_only] | -> closing (data: return_to) (actor: agent) | docket_release(), log_recovery() |
 | held | recovery_resume | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | held | recovery_owner | -> held (actor: agent) | wait() |
 | held | owner_released | -> briefing (data: return_to) (actor: owner) | log_recovery() |

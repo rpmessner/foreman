@@ -1,8 +1,8 @@
 \* Model fragment. The table, state-to-stage map and edges are generated.
 VARIABLES st, ret, visible, go, head, reviewed, tried, picked, approved, merged,
-          prevStage, viaStage, reentered, abandonedStep
+          prevStage, viaStage, reentered, abandonedStep, reviewWaived
 vars == <<st, ret, visible, go, head, reviewed, tried, picked, approved, merged,
-          prevStage, viaStage, reentered, abandonedStep>>
+          prevStage, viaStage, reentered, abandonedStep, reviewWaived>>
 
 MaxHead == 3
 Eff(s, r) == IF s \in Interrupts THEN r ELSE s
@@ -10,6 +10,8 @@ StageOf(s, r) == LET effective == Eff(s, r) IN
   IF effective \in DOMAIN StageMap THEN StageMap[effective] ELSE "none"
 
 \* clear is checked in the per-repo machine. Unclaimed, slot and digest can only block select.
+MaySkipReview(payload) == payload = "not_required" /\ ~visible
+
 GuardValues(payload) == [
   clear |-> TRUE,
   go_unclaimed_slot_free_and_digest_matches |-> go,
@@ -17,15 +19,17 @@ GuardValues(payload) == [
   visible_and_not_picked |-> (visible /\ ~picked),
   visible |-> visible,
   not_visible |-> ~visible,
+  review_required_or_visible |-> ~MaySkipReview(payload),
+  review_not_required_and_non_visible |-> MaySkipReview(payload),
   approve_names_current_head |-> approved = head,
   regate_passes |-> payload = "passes",
   regate_fails |-> payload = "fails",
-  \* Owner decision fm-q-b0f991ac71a0aa4f: resume only at the interrupted state.
-  return_to_or_edge |-> payload = ret
+  return_to_only |-> payload = ret /\ ret \in DOMAIN StageMap
 ]
 Payloads(event) == CASE
   event = "recovery_resume" -> DOMAIN StageMap \cup {"none"}
   [] event = "merge_failed" -> {"passes", "fails"}
+  [] event = "reported" -> {"required", "not_required", "unknown"}
   [] OTHER -> {"none"}
 
 Guard(name, payload) == GuardValues(payload)[name]
@@ -53,14 +57,14 @@ Init ==
   /\ st = InitialState /\ ret = "none" /\ visible \in BOOLEAN /\ go = FALSE
   /\ head = 0 /\ reviewed = -1 /\ tried = -1 /\ picked = FALSE
   /\ approved = -1 /\ merged = FALSE /\ prevStage = "start"
-  /\ viaStage = "none" /\ reentered = FALSE /\ abandonedStep = FALSE
+  /\ viaStage = "none" /\ reentered = FALSE /\ abandonedStep = FALSE /\ reviewWaived = FALSE
   /\ KnownNames
 
 \* A missed observed fact takes the generated hold row, not the success action of that fact.
 Effect(event, fallback) == IF fallback THEN "none" ELSE EventKinds[event]
 HeadMoves(effect) == effect = "newHead" \/ (effect = "report" /\ st \in {"building", "correcting"})
 
-Choose(from, event, to, via, reenter, fallback, enabled) ==
+Choose(from, event, to, via, reenter, fallback, payload, enabled) ==
   LET effect == Effect(event, fallback) IN
     /\ st = from /\ enabled
     /\ (~HeadMoves(effect) \/ head < MaxHead)
@@ -70,6 +74,9 @@ Choose(from, event, to, via, reenter, fallback, enabled) ==
     /\ reentered' = reenter /\ abandonedStep' = (effect = "abandon")
     /\ head' = IF HeadMoves(effect) THEN head + 1 ELSE head
     /\ reviewed' = IF effect = "review" /\ st = "reviewing" THEN head ELSE reviewed
+    /\ reviewWaived' = IF HeadMoves(effect)
+         THEN effect = "report" /\ st = "building" /\ to = "writing_pr" /\ payload = "not_required"
+         ELSE reviewWaived
     /\ tried' = IF effect = "try" THEN head ELSE tried
     /\ picked' = IF effect = "pick" THEN TRUE ELSE picked
     /\ merged' = (merged \/ effect = "merge")
@@ -77,10 +84,10 @@ Choose(from, event, to, via, reenter, fallback, enabled) ==
 
 OwnerGo == ~go /\ go' = TRUE
   /\ UNCHANGED <<st, ret, visible, head, reviewed, tried, picked, approved, merged,
-                prevStage, viaStage, reentered, abandonedStep>>
+                prevStage, viaStage, reentered, abandonedStep, reviewWaived>>
 OwnerApproves == st = "awaiting_approve" /\ approved # head /\ approved' = head
   /\ UNCHANGED <<st, ret, visible, go, head, reviewed, tried, picked, merged,
-                prevStage, viaStage, reentered, abandonedStep>>
+                prevStage, viaStage, reentered, abandonedStep, reviewWaived>>
 Ended == st \in Ends /\ UNCHANGED vars
 
 PublishStages == {"publish", "merge-approval", "integrate", "close-out"}
@@ -101,6 +108,7 @@ StepsFollowBlueprint ==
              (AbandonEdge[1] = "*" \/ prevStage = AbandonEdge[1])
          ELSE FALSE
 MergeOnlyApprovedHead == (StageOf(st, ret) = "integrate" \/ merged) => approved = head
-PublishOnlyReviewedHead == InStages(PublishStages) => reviewed = head
+PublishOnlyReviewedHead == InStages(PublishStages) =>
+  reviewed = head \/ (reviewWaived /\ ~visible)
 VisibleDesignFirst == (visible /\ InStages(BuildStages)) => picked
 VisibleTriedBeforePublish == (visible /\ InStages(PublishStages)) => tried = head

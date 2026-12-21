@@ -34,11 +34,12 @@ defmodule Foreman.BuildModelTlcTest do
   end
 
   for {mutant, rule, steps} <- [
-        {:merge_without_approve, "MergeOnlyApprovedHead", 9},
+        {:merge_without_approve, "MergeOnlyApprovedHead", 8},
         {:visible_skips_design, "VisibleDesignFirst", 4},
         {:visible_skips_try_it, "VisibleTriedBeforePublish", 11},
-        {:keeps_changed_head, "PublishOnlyReviewedHead", 9},
-        {:report_straight_to_publish, "StepsFollowBlueprint", 5},
+        {:keeps_changed_head, "PublishOnlyReviewedHead", 8},
+        {:required_report_skips_review, "PublishOnlyReviewedHead", 5},
+        {:report_straight_to_approval, "StepsFollowBlueprint", 5},
         {:select_without_go, "NoBuildWithoutGo", 1},
         {:recovery_by_edge, "VisibleDesignFirst", 4},
         {:recovery_by_stage_row, "VisibleDesignFirst", 6}
@@ -48,6 +49,16 @@ defmodule Foreman.BuildModelTlcTest do
       model = render_mutant(rows, unquote(mutant))
       assert_break(model, unquote(rule), unquote(steps))
     end
+  end
+
+  test "letting the no-review route bypass visibility violates both publish rules" do
+    model = BuildModel.render_pinned!()
+    guard = ~s|MaySkipReview(payload) == payload = "not_required"|
+    assert model =~ guard <> " /\\ ~visible"
+    mutant = String.replace(model, guard <> " /\\ ~visible", guard)
+
+    assert_break(mutant, "PublishOnlyReviewedHead")
+    assert_break(mutant, "VisibleTriedBeforePublish")
   end
 
   for mutant <- [:recovery_by_edge, :recovery_by_stage_row] do
@@ -141,8 +152,11 @@ defmodule Foreman.BuildModelTlcTest do
             ]
           )
 
-        :report_straight_to_publish ->
-          change(rows, :building, :reported, &%{&1 | to: :writing_pr})
+        :required_report_skips_review ->
+          change(rows, :building, :reported, &%{&1 | to: :writing_pr}, :reviewing)
+
+        :report_straight_to_approval ->
+          change(rows, :building, :reported, &%{&1 | to: :awaiting_approve}, :reviewing)
 
         :select_without_go ->
           change(rows, :waiting, :go_ready, &%{&1 | guard: nil})
@@ -152,6 +166,11 @@ defmodule Foreman.BuildModelTlcTest do
   end
 
   defp mutate_recovery(rows, witness, guard) do
+    rows =
+      change(rows, :held, :recovery_resume, fn %{to: {:data, :return_to, allowed}} = row ->
+        %{row | to: {:data, :target, allowed}}
+      end)
+
     ordinary = "Guard(name, payload) == GuardValues(payload)[name]"
     model = BuildModel.render_pinned!(rows)
     [before, after_guard] = String.split(model, ordinary)
@@ -159,7 +178,7 @@ defmodule Foreman.BuildModelTlcTest do
     before <>
       "EdgeRecovery(payload) == <<StageOf(st, ret), StageOf(payload, ret)>> \\in Edges\n" <>
       witness <>
-      "Guard(name, payload) == IF name = \"return_to_or_edge\" THEN #{guard}\n" <>
+      "Guard(name, payload) == IF name = \"return_to_only\" THEN #{guard}\n" <>
       "  ELSE GuardValues(payload)[name]" <> after_guard
   end
 
