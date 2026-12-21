@@ -212,6 +212,66 @@ defmodule Foreman.RunnerTest do
            ) == [{"build", "review"}, {"correct", "review"}]
   end
 
+  test "watch infers the published approval head from a verified merge catch-up", ctx do
+    assert %{"agree" => true, "runner_to" => "integrate", "facts" => facts} =
+             watch_skills_merge(ctx)
+
+    assert "approval head 99b7cd1100d8f9c3e2a0aa88828cdd4a6d4badba" in facts
+    assert "input inferred from coordinator destination" in facts
+    assert "approval inferred from verified merge catch-up row" in facts
+    assert bugs(ctx.repo) == []
+  end
+
+  test "watch cannot recover a catch-up approval for a different pull request", ctx do
+    assert %{"agree" => false, "runner_to" => "merge-approval", "facts" => facts} =
+             watch_skills_merge(ctx, %{
+               "evidence" => "https://github.com/rpmessner/skills/pull/286"
+             })
+
+    assert "approval head unrecoverable" in facts
+    refute "input inferred from coordinator destination" in facts
+  end
+
+  test "watch does not infer approval from a similar catch-up reason", ctx do
+    assert %{"agree" => false, "runner_to" => "merge-approval", "facts" => facts} =
+             watch_skills_merge(ctx, %{"reason" => "merge verified on the base branch later"})
+
+    assert "approval head unrecoverable" in facts
+    refute "input inferred from coordinator destination" in facts
+  end
+
+  test "watch uses the approval head explicitly recorded by closeout.py approved", ctx do
+    assert %{"agree" => true, "runner_to" => "integrate", "facts" => facts} =
+             watch_skills_merge(ctx, %{
+               "reason" => "owner approved this head",
+               "evidence" =>
+                 "https://github.com/rpmessner/skills/pull/285 at 99b7cd1100d8f9c3e2a0aa88828cdd4a6d4badba"
+             })
+
+    assert "approval head 99b7cd1100d8f9c3e2a0aa88828cdd4a6d4badba" in facts
+    refute "input inferred from coordinator destination" in facts
+  end
+
+  defp watch_skills_merge(ctx, changes \\ %{}) do
+    fixture = Path.join(__DIR__, "../fixtures/runner/sk-xr6.33-stages.txt")
+
+    {baseline, [publish, "- Stage log: " <> approval | rest]} =
+      fixture |> File.stream!() |> Enum.split(-4)
+
+    path = new_watch_loop(ctx.repo, "sk-xr6.33", [])
+    File.write!(path, baseline, [:append])
+    runner = start_supervised!({Runner, ctx.opts})
+    _ = Runner.snapshot(runner)
+
+    File.write!(path, publish, [:append])
+    append_entry(path, Map.merge(JSON.decode!(approval), changes))
+    File.write!(path, rest, [:append])
+    _ = poll(runner)
+
+    [watch] = Enum.filter(watch_lines(path), &(&1["from"] == "merge-approval"))
+    watch
+  end
+
   test "watch marks a destination-implied verdict but not a recorded review check", ctx do
     path = new_watch_loop(ctx.repo, "demo-1", [])
     log(path, "build", "review", "coordinator started review", "head #{@head}")
