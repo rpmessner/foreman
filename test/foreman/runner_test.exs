@@ -697,6 +697,15 @@ defmodule Foreman.RunnerTest do
     refute_received {:line, _}
   end
 
+  test "the build slug keeps the first three lowercase ASCII words" do
+    assert Runner.Drive.build_slug("  Fix::API_42 -- after deploy!") == "fix-api-42"
+  end
+
+  test "the build slug falls back when the title contains no ASCII words" do
+    assert Enum.map(["!? / _", "", "日本語"], &Runner.Drive.build_slug/1) ==
+             ["build", "build", "build"]
+  end
+
   for {type, namespace} <- [{"bug", "fix"}, {"chore", "chore"}, {"task", "feat"}] do
     @tag ticket_type: type, namespace: namespace
     test "a dotted #{type} ticket keeps its branch ID and uses a launcher-safe name", ctx do
@@ -707,7 +716,13 @@ defmodule Foreman.RunnerTest do
   defp prepare_dotted_ticket(ctx, type, namespace) do
     mode(ctx.repo, "drive")
     select(ctx.repo, "demo-1.7")
-    respond(ctx.repo, %{"docket ls --json" => [%{id: "demo-1.7", type: type, status: "open"}]})
+
+    respond(ctx.repo, %{
+      "docket ls --json" => [
+        %{id: "demo-1.7", title: "Fix: Dotted Build Names", type: type, status: "open"}
+      ]
+    })
+
     dir = Path.join([ctx.repo, "builds", "demo-1.7"])
     File.mkdir_p!(dir)
     loop = Path.join(dir, "loop.md")
@@ -724,10 +739,11 @@ defmodule Foreman.RunnerTest do
         stage.("start", "select") <> stage.("select", "prepare")
 
     respond(ctx.repo, %{
-      "launch.py prepare demo-1.7 --name demo-1-7 --branch #{namespace}/demo-1.7" => %{
-        "$write" => [loop, prepared],
-        "body" => dir
-      },
+      "launch.py prepare demo-1.7 --name demo-1.7-fix-dotted-build --branch #{namespace}/demo-1.7" =>
+        %{
+          "$write" => [loop, prepared],
+          "body" => dir
+        },
       "launch.py worker briefer demo-1.7 --round 1 --packet #{packet}" => %{
         address: "t9",
         worker: "briefer",
@@ -740,7 +756,7 @@ defmodule Foreman.RunnerTest do
 
     opts = ctx.opts |> Keyword.delete(:effects) |> Keyword.put(:terminal, "t75")
     runner = start_supervised!({Runner, opts})
-    assert Runner.snapshot(runner)[ctx.repo].builds["demo-1.7"].state == :briefing
+    assert %{state: :briefing} = Runner.snapshot(runner)[ctx.repo].builds["demo-1.7"]
     assert_received {:line, line}
     assert line =~ "AGENT briefer t9"
     assert File.read!(loop) =~ ~s("kind": "agent")
@@ -1705,14 +1721,14 @@ defmodule Foreman.RunnerTest do
       "- Coordinator: t75\n- Base SHA: #{head}\n- Branch: feat/demo-1\n- Brief: #{brief}\n- Report: #{report}\n" <>
         stage.("start", "select", "prepared") <> stage.("select", "prepare", "prepared")
 
-    app = %{id: "demo-1", status: "in_progress", visual: "no"}
+    app = %{id: "demo-1", title: "Scratch build", status: "in_progress", visual: "no"}
     approval = %{pull_answer() | head: head}
     merge = "gh pr merge 12 --merge --repo example/scratch --match-head-commit #{head}"
 
     publish_stage =
       "loop_record.py stage demo-1 --to publish --reason review passed; writing the PR --evidence head #{head} --foreman t75 --head #{head} --review-result pass --review-evidence #{review}"
 
-    prepare = "launch.py prepare demo-1 --name demo-1 --branch feat/demo-1"
+    prepare = "launch.py prepare demo-1 --name demo-1-scratch-build --branch feat/demo-1"
 
     expected = [
       prepare,
