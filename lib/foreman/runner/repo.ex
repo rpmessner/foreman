@@ -128,10 +128,11 @@ defmodule Foreman.Runner.Repo.Reader do
 
   defp attach_observations({:ok, record}, {:ok, observed}, ticket) do
     docket_ticket = observed.tickets[ticket]
+    instructions = get_in(observed, [:instructions, ticket]) || []
 
     cond do
       record.state == :waiting ->
-        {:ok, Map.put(record, :ticket, docket_ticket)}
+        {:ok, Map.merge(record, %{ticket: docket_ticket, instructions: instructions})}
 
       record.state in [:done, :abandoned] ->
         {:ok, record}
@@ -144,7 +145,7 @@ defmodule Foreman.Runner.Repo.Reader do
          Map.merge(record, %{
            ticket: docket_ticket,
            docket_hold: RepoFacts.owner_hold(observed.holds[ticket]),
-           instructions: get_in(observed, [:instructions, ticket]) || [],
+           instructions: instructions,
            questions: observed.questions[ticket] || []
          })}
     end

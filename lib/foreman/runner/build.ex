@@ -405,13 +405,14 @@ defmodule Foreman.Runner.Build do
   defp next_event(state), do: event_for(state)
 
   defp note_deferred_instructions(
-         %{view: %{state: :held}, record: %{instructions: instructions}} = state
-       ) do
+         %{view: %{state: phase}, record: %{instructions: instructions}} = state
+       )
+       when phase in [:held, :waiting] do
     deferred =
       Enum.reduce(instructions, state.deferred_instructions, fn
-        %{"kind" => "ordinary", "id" => id}, seen ->
+        %{"kind" => kind, "id" => id}, seen when kind == "ordinary" or phase == :waiting ->
           unless MapSet.member?(seen, id),
-            do: Lines.pending_instruction(state.opts, state.repo, state.ticket, id)
+            do: Lines.pending_instruction(state.opts, state.repo, state.ticket, id, phase)
 
           MapSet.put(seen, id)
 
@@ -424,6 +425,7 @@ defmodule Foreman.Runner.Build do
 
   defp note_deferred_instructions(state), do: state
 
+  defp event_for(%{view: %{state: :waiting}, record: %{instructions: [_ | _]}}), do: nil
   defp event_for(%{view: %{state: :waiting}}), do: :go_ready
 
   defp event_for(%{view: %{state: state}, record: %{report?: true}})

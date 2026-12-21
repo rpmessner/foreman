@@ -1697,6 +1697,46 @@ defmodule Foreman.RunnerTest do
     refute approved in calls(ctx.repo)
   end
 
+  test "a pending instruction defers Go pickup before there is a loop", ctx do
+    mode(ctx.repo, "drive")
+    select(ctx.repo, "demo-1")
+    id = "123456abcdef"
+    prepare = "launch.py prepare demo-1 --name demo-1 --branch feat/demo-1"
+    dir = Path.join([ctx.repo, "builds", "demo-1"])
+    path = Path.join(dir, "loop.md")
+    File.mkdir_p!(dir)
+
+    briefer =
+      "launch.py worker briefer demo-1 --round 1 --packet #{dir}/evidence/runner-briefer-1.md"
+
+    prepared =
+      "- Base SHA: #{@head}\n" <> stage_line("start", "select") <> stage_line("select", "prepare")
+
+    pending(ctx, [%{id: id, ticket: "demo-1", kind: "ordinary"}], %{
+      prepare => %{"$write" => [path, prepared], "body" => dir},
+      briefer => worker_reply("briefer", 1, "t70")
+    })
+
+    runner = start_supervised!({Runner, drive_opts(ctx)})
+    assert view(runner, ctx).state == :waiting
+    refute prepare in calls(ctx.repo)
+    refute File.exists?(path)
+    assert_receive {:line, line}
+    assert line =~ "demo-1 instruction #{id} pending: Go pickup deferred"
+    _ = poll(runner)
+    refute_received {:line, _}
+
+    refute Enum.any?(
+             calls(ctx.repo),
+             &String.starts_with?(&1, ["docket hold demo-1", "instruct.py "])
+           )
+
+    respond(ctx.repo, %{"go-state.py" => %{"pending_instructions" => []}})
+    assert poll(runner)[ctx.repo].builds["demo-1"].state == :briefing
+    assert prepare in calls(ctx.repo)
+    assert briefer in calls(ctx.repo)
+  end
+
   test "an explicit abandon logs end and does not retry unavailable retire", ctx do
     path = closed_pull_fixture(ctx)
     runner = start_supervised!({Runner, drive_opts(ctx)})
