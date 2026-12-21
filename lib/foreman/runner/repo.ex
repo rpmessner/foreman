@@ -119,7 +119,10 @@ defmodule Foreman.Runner.Repo.Reader do
     docket_ticket = observed.tickets[ticket]
 
     cond do
-      record.state in [:waiting, :done, :abandoned] ->
+      record.state == :waiting ->
+        {:ok, Map.put(record, :ticket, docket_ticket)}
+
+      record.state in [:done, :abandoned] ->
         {:ok, record}
 
       not match?(%{"status" => status} when status in ["open", "in_progress"], docket_ticket) ->

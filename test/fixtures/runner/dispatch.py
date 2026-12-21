@@ -3,6 +3,7 @@
 import json
 from datetime import datetime, timezone
 from pathlib import Path
+import re
 import sys
 
 name = Path(sys.argv[0]).name
@@ -36,6 +37,11 @@ if name == "docket" and args[:1] == ["new"]:
 if name == "loop_record.py" and args[:1] == ["tally"]:
     print(answers["loop_record.py tally"])
     sys.exit(0)
+if name == "launch.py" and args[:1] == ["prepare"]:
+    build_name = args[args.index("--name") + 1]
+    if not re.fullmatch(r"[a-z0-9]+(-[a-z0-9]+)*", build_name):
+        print("launch: expected a kebab-case build name", file=sys.stderr)
+        sys.exit(2)
 if key not in answers:
     sys.exit("unexpected argv: " + key)
 answer = answers[key]
@@ -47,6 +53,11 @@ if isinstance(answer, dict) and "$append" in answer:
     path, content = answer["$append"]
     with open(path, "a", encoding="utf-8") as record:
         record.write(content)
+if isinstance(answer, dict) and "$merge_answers" in answer:
+    answers.update(answer["$merge_answers"])
+    Path("answers.json").write_text(json.dumps(answers), encoding="utf-8")
+if isinstance(answer, dict) and "$stderr" in answer:
+    print(answer["$stderr"], end="", file=sys.stderr)
 if isinstance(answer, dict) and "$raw" in answer:
     print(answer["$raw"], end="")
     sys.exit(answer.get("$exit", 0))

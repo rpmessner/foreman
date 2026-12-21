@@ -217,14 +217,17 @@ defmodule Foreman.Runner.Drive do
 
   @impl true
   def run({:launch_prepare, _}, %{from: :waiting} = ctx, opts) do
-    launch(opts, ctx, [
-      "prepare",
-      ctx.ticket,
-      "--name",
-      ctx.ticket,
-      "--branch",
-      "feat/#{ctx.ticket}"
-    ])
+    name =
+      ctx.ticket |> String.downcase() |> String.replace(~r/[^a-z0-9]+/, "-") |> String.trim("-")
+
+    kind =
+      case get_in(ctx.record, [:ticket, "type"]) do
+        "bug" -> "fix"
+        "chore" -> "chore"
+        _ -> "feat"
+      end
+
+    launch(opts, ctx, ["prepare", ctx.ticket, "--name", name, "--branch", "#{kind}/#{ctx.ticket}"])
     |> done()
   end
 
@@ -335,10 +338,22 @@ defmodule Foreman.Runner.Drive do
          :ok <- write_pr(ctx, body),
          {:ok, _} <- record_result(opts, ctx, "writer", result, "pr-written") do
       case closeout(opts, ctx, ["publish", ctx.ticket, "--title", title | gates]) do
-        {:ok, _} -> {:ok, []}
-        {:failed, %{stderr: "failed at gates " <> _}} -> {:ok, [], %{publish: :gate_failed}}
-        {:failed, %{stderr: "failed at merge " <> _}} -> {:ok, [], %{publish: :conflict}}
-        other -> done(other)
+        {:ok, _} ->
+          {:ok, []}
+
+        {:failed, %{stderr: "failed at gates " <> _}} ->
+          {:ok, [], %{publish: :gate_failed}}
+
+        {:failed, %{stderr: "failed at merge " <> _}} ->
+          {:ok, [], %{publish: :conflict}}
+
+        {:failed, %{status: status}} ->
+          {:error,
+           {:result_unknown,
+            "result unknown: check publication for #{ctx.ticket} (exit #{status})"}}
+
+        other ->
+          done(other)
       end
     else
       error -> failure(error, error)
