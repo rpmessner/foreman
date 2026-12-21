@@ -7,12 +7,37 @@ defmodule Foreman.Runner.Design do
 
   def mockups, do: @mockups
 
-  def initial(_opts, %{record: %{ticket: %{"visual" => "specified", "visual_quote" => quote}}})
-      when is_binary(quote) and quote != "",
-      do: {:ok, @specified, %{visible: true, specified: true}}
+  def ticket(opts, repo, id) do
+    with {:ok, %{"id" => ^id, "visual" => visual} = shown}
+         when visual in ["no", "yes", "specified"] <-
+           Commands.docket(opts, repo, ["show", id, "--json"]) do
+      {:ok, shown}
+    else
+      _ -> {:error, "unverified visual change classification"}
+    end
+  end
 
-  def initial(opts, %{record: %{ticket: %{"visual" => "yes", "labels" => labels}}} = ctx)
-      when is_list(labels) do
+  def visibility(%{"visual" => "no"}), do: %{visible: false}
+  def visibility(%{"visual" => "specified"}), do: %{visible: true, specified: true}
+  def visibility(%{"visual" => "yes"}), do: %{visible: true}
+
+  def initial(opts, ctx) do
+    with {:ok, shown} <- ticket(opts, ctx.repo, ctx.ticket),
+         {:ok, line, facts} <- initial(opts, ctx, shown) do
+      {:ok, line, facts, shown}
+    end
+  end
+
+  defp initial(_opts, _ctx, %{"visual" => "no"}), do: {:ok, nil, %{visible: false}}
+
+  defp initial(_opts, _ctx, %{"visual" => "specified", "visual_quote" => quote})
+       when is_binary(quote) do
+    if String.trim(quote) == "",
+      do: {:error, "owner specification has no visual quote"},
+      else: {:ok, @specified, %{visible: true, specified: true}}
+  end
+
+  defp initial(opts, ctx, %{"visual" => "yes", "labels" => labels}) when is_list(labels) do
     if "design" in labels do
       case decision(opts, ctx) do
         {:picked, line} -> {:ok, line, %{visible: true, picked: true}}
@@ -24,10 +49,7 @@ defmodule Foreman.Runner.Design do
     end
   end
 
-  def initial(_opts, %{record: %{ticket: %{"visual" => visual}}}) when visual != "no",
-    do: {:error, "unverified visual change classification"}
-
-  def initial(_opts, _ctx), do: {:ok, nil, %{visible: false}}
+  defp initial(_opts, _ctx, _shown), do: {:error, "incomplete visible ticket record"}
 
   def decision(opts, ctx) do
     with {:ok, questions} when is_list(questions) <-

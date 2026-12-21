@@ -73,7 +73,7 @@ defmodule Foreman.Runner.Records do
          {:ok, log} <- parse_log(text),
          fields = Foreman.Runner.Packet.fields_in(text),
          {:ok, stage_state} <- stage_state(log, fields),
-         {state, question} <- question_state(stage_state, log, opts),
+         {state, question} <- internal_state(stage_state, log, opts),
          {:ok, extra} <- stage_facts(state, log, opts, repo, ticket, dir) do
       {:ok,
        Map.merge(Map.merge(extra, question), %{
@@ -199,6 +199,20 @@ defmodule Foreman.Runner.Records do
       ok -> ok
     end
   end
+
+  defp internal_state(:building, log, opts) do
+    if not opts[:observe_only] and
+         Enum.any?(
+           log.phase_runner,
+           &match?(%{"kind" => "agent", "worker" => "writer", "inputs" => ["publish" | _]}, &1)
+         ) do
+      {:writing_pr, %{}}
+    else
+      question_state(:building, log, opts)
+    end
+  end
+
+  defp internal_state(state, log, opts), do: question_state(state, log, opts)
 
   defp question_state(state, log, opts) when state in [:designing, :building, :correcting] do
     if not opts[:observe_only] and

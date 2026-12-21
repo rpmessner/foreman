@@ -313,6 +313,40 @@ defmodule Foreman.RunnerTest do
     assert "verdict pass (stage check)" in checked
   end
 
+  for {label, labels, body, reason, expected} <- [
+        {"dispatch skip", [], "## Visual change\nNo\n", "gates pass; publishing", "publish"},
+        {"unexplained skip", [], "## Visual change\nNo\n", "recorded", "review"},
+        {"visible skip", ["design"], "## Visual change\nYes\n", "gates pass; publishing",
+         "review"},
+        {"unclassified skip", [], "", "gates pass; publishing", "review"}
+      ] do
+    test "watch replays a #{label} as #{expected}", ctx do
+      path = new_watch_loop(ctx.repo, "demo-1", unquote(labels))
+      [ticket] = read_answers(ctx.repo)["docket ls --json"]
+      respond(ctx.repo, %{"docket ls --json" => [Map.put(ticket, "body", unquote(body))]})
+      log(path, "prepare", "build", "pi build started")
+      runner = start_supervised!({Runner, ctx.opts})
+      _ = Runner.snapshot(runner)
+
+      log(path, "build", "publish", unquote(reason), "head #{@head}")
+      _ = poll(runner)
+
+      assert [%{"runner_to" => unquote(expected), "agree" => agreed, "facts" => facts}] =
+               watch_lines(path)
+
+      assert agreed == (unquote(expected) == "publish")
+
+      if agreed do
+        assert "input inferred from coordinator destination" in facts
+        assert Enum.empty?(bugs(ctx.repo))
+      else
+        assert [_] = bugs(ctx.repo)
+      end
+
+      refute "docket repo review-routing --json" in calls(ctx.repo)
+    end
+  end
+
   test "a recorded verdict and visibility can predict a different stage from the coordinator",
        ctx do
     path = new_watch_loop(ctx.repo, "demo-1", ["design"])
@@ -683,7 +717,12 @@ defmodule Foreman.RunnerTest do
   defp prepare_dotted_ticket(ctx, type, namespace) do
     mode(ctx.repo, "drive")
     select(ctx.repo, "demo-1.7")
-    respond(ctx.repo, %{"docket ls --json" => [%{id: "demo-1.7", type: type, status: "open"}]})
+
+    respond(ctx.repo, %{
+      "docket ls --json" => [%{id: "demo-1.7", type: type, status: "open"}],
+      "docket show demo-1.7 --json" => %{id: "demo-1.7", visual: "no"}
+    })
+
     dir = Path.join([ctx.repo, "builds", "demo-1.7"])
     File.mkdir_p!(dir)
     loop = Path.join(dir, "loop.md")
@@ -794,6 +833,65 @@ defmodule Foreman.RunnerTest do
              Runner.snapshot(runner)[ctx.repo].builds["demo-1"]
 
     refute "launch.py start demo-1" in calls(ctx.repo)
+  end
+
+  for {label, routing, visual, target} <- [
+        {"non-visible no-review report", %{"needs_review" => false}, "no", :writing_pr},
+        {"required-review report", %{"needs_review" => true}, "no", :reviewing},
+        {"unknown-route report", %{"needs_review" => nil}, "no", :reviewing},
+        {"visible report", %{"needs_review" => false}, "yes", :reviewing},
+        {"specified report", %{"needs_review" => false}, "specified", :reviewing},
+        {"unclassified visibility report", %{"needs_review" => false}, nil, :reviewing},
+        {"failed-route report", %{"$exit" => 2, "body" => %{"needs_review" => false}}, "no",
+         :reviewing},
+        {"unexpected-route report", %{"needs_review" => 0}, "no", :reviewing}
+      ] do
+    test "a #{label} starts only its selected worker", ctx do
+      mode(ctx.repo, "drive")
+      head = scratch_head(ctx.repo)
+      path = loop(ctx.repo, "demo-1", "build", "builder stopped")
+      dir = Path.dirname(path)
+      File.write!(path, "- Branch: feat/demo-1\n- Base SHA: #{head}\n", [:append])
+      doc(ctx.repo, "demo-1", "report.md", "Verified build\n")
+      report = Path.join(dir, "report.md")
+
+      writer =
+        "launch.py worker writer demo-1 --round 1 --packet #{dir}/evidence/runner-writer-1.md"
+
+      reviewer = review_start(dir, 1)
+      log = "launch.py review-start demo-1"
+
+      respond(ctx.repo, %{
+        "docket repo review-routing --json" => unquote(Macro.escape(routing)),
+        "docket show demo-1 --json" => %{id: "demo-1", visual: unquote(visual)},
+        log => append_reply(path, stage_line("build", "review")),
+        reviewer => worker_reply("reviewer", 1, "t9"),
+        writer => worker_reply("writer", 1, "t10")
+      })
+
+      runner = start_supervised!({Runner, drive_opts(ctx)})
+      assert view(runner, ctx).state == unquote(target)
+
+      actual = Enum.filter(calls(ctx.repo), &(&1 in [log, reviewer, writer]))
+
+      if unquote(target) == :writing_pr do
+        assert actual == [writer]
+        assert File.read!(path) =~ ~s|"to":"build"|
+        refute File.read!(path) =~ ~s|"to":"review"|
+        refute File.read!(path) =~ ~s|"to":"publish"|
+
+        refute Enum.any?(drain_lines(), fn {:line, line} ->
+                 String.contains?(line, "build → publish")
+               end)
+
+        packet = File.read!(Path.join(dir, "evidence/runner-writer-1.md"))
+        assert packet =~ "Head: #{head}"
+        assert packet =~ "- #{report}"
+        refute packet =~ "review.md"
+      else
+        assert actual == [log, reviewer]
+      end
+    end
   end
 
   test "a finished reviewer without a verdict holds that build", ctx do
@@ -1032,6 +1130,116 @@ defmodule Foreman.RunnerTest do
     assert poll(runner)[ctx.repo].builds["demo-1"].state == :correcting
     assert Enum.count(calls(ctx.repo), &(&1 == command)) == 1
     refute Enum.any?(calls(ctx.repo), &String.starts_with?(&1, "launch.py worker reviewer "))
+  end
+
+  test "a visible reported build reviews and enters try-it even when routing says no review",
+       ctx do
+    mode(ctx.repo, "drive")
+    head = scratch_head(ctx.repo)
+    path = loop(ctx.repo, "demo-1", "build", "confirmed build")
+    dir = Path.dirname(path)
+    visible(ctx.repo)
+    File.write!(path, "- Branch: feat/demo-1\n- Base SHA: #{head}\n", [:append])
+    doc(ctx.repo, "demo-1", "report.md", "## Try it\nScratch preview inputs\n")
+    File.cp!(@fixture, Path.join(ctx.opts[:dispatch], "validate_result.py"))
+    review = "#{dir}/review.md"
+    reviewer = review_start(dir, 1)
+
+    writer =
+      "launch.py worker writer demo-1 --round 1 --packet #{dir}/evidence/runner-writer-1.md"
+
+    presenter =
+      "launch.py worker presenter demo-1 --round 1 --packet #{dir}/evidence/runner-presenter-1.md"
+
+    try_it =
+      "loop_record.py stage demo-1 --to try-it --reason review passed; preparing try-it --evidence head #{head} --foreman t75 --head #{head} --review-result pass --review-evidence #{review}"
+
+    respond(ctx.repo, %{
+      "docket repo review-routing --json" => %{needs_review: false},
+      "docket show demo-1 --json" => %{id: "demo-1", visual: "yes"},
+      "launch.py review-start demo-1" => append_reply(path, stage_line("build", "review")),
+      reviewer => worker_reply("reviewer", 1, "t9"),
+      writer => worker_reply("writer", 1, "t11"),
+      presenter => worker_reply("presenter", 1, "t10"),
+      "hc get t9 --json" => %{address: "t9", state: "finished"},
+      "validate_result.py verdict #{review}" => %{
+        ticket: "demo-1",
+        round: 1,
+        base: head,
+        head: head,
+        verdict: "pass",
+        reviewer: %{worker: "reviewer", terminal: "t9", harness: "pi", model: "provider/model"}
+      },
+      try_it => append_reply(path, stage_line("review", "try-it"))
+    })
+
+    runner = start_supervised!({Runner, drive_opts(ctx)})
+    assert %{state: :reviewing} = view(runner, ctx)
+    assert "docket repo review-routing --json" in calls(ctx.repo)
+    assert "docket show demo-1 --json" in calls(ctx.repo)
+    doc(ctx.repo, "demo-1", "review.md", "Scratch pass verdict\n")
+    assert %{state: :trying} = poll(runner)[ctx.repo].builds["demo-1"]
+
+    assert Enum.filter(calls(ctx.repo), &String.starts_with?(&1, "launch.py worker ")) == [
+             reviewer,
+             presenter
+           ]
+  end
+
+  test "restart keeps the nonvisible skip-path writer distinct from a try-it publish", ctx do
+    {path, command} = publish_fixture(ctx, %{"$raw" => ""}, "build")
+
+    respond(ctx.repo, %{
+      "docket repo review-routing --json" => %{needs_review: false},
+      "docket show demo-1 --json" => %{id: "demo-1", visual: "no"},
+      "docket pull show #{@pull} --json" => pull_answer(),
+      command =>
+        append_reply(
+          path,
+          stage_line("build", "publish") <> stage_line("publish", "merge-approval", @pull)
+        )
+    })
+
+    worker = Path.join([ctx.root, "factory", "workers", "writer", "worker.md"])
+    File.mkdir_p!(Path.dirname(worker))
+    File.write!(worker, "---\nx-house:\n  timeoutSeconds: 900\n---\n")
+
+    respond(ctx.repo, %{
+      "hc get t9 --json" => %{address: "t9", state: "live", status: %{state: "working"}}
+    })
+
+    runner = start_supervised!({Runner, drive_opts(ctx)})
+    assert view(runner, ctx).state == :writing_pr
+    refute command in calls(ctx.repo)
+    respond(ctx.repo, %{"hc get t9 --json" => %{address: "t9", state: "finished"}})
+    assert poll(runner)[ctx.repo].builds["demo-1"].state == :publishing
+    assert poll(runner)[ctx.repo].builds["demo-1"].state == :awaiting_approve
+
+    assert Enum.count(drain_lines(), fn {:line, line} ->
+             String.contains?(line, "build → publish")
+           end) == 1
+
+    assert Enum.count(calls(ctx.repo), &(&1 == command)) == 1
+    refute Enum.any?(calls(ctx.repo), &String.starts_with?(&1, "launch.py "))
+  end
+
+  test "a visible ticket cannot publish from a writer result without a matching try-it", ctx do
+    {_path, command} = publish_fixture(ctx, %{"$raw" => ""})
+    visible(ctx.repo)
+    runner = start_supervised!({Runner, drive_opts(ctx)})
+    assert %{state: :held, cause: "agent-failed"} = view(runner, ctx)
+    refute command in calls(ctx.repo)
+  end
+
+  test "restart holds a direct-path writer if routing is no longer known", ctx do
+    {path, command} = publish_fixture(ctx, %{"$raw" => ""}, "build")
+    respond(ctx.repo, %{"docket repo review-routing --json" => %{"needs_review" => nil}})
+
+    runner = start_supervised!({Runner, drive_opts(ctx)})
+    assert view(runner, ctx).state == :held
+    refute command in calls(ctx.repo)
+    refute Enum.any?(calls(ctx.repo), &String.starts_with?(&1, "launch.py "))
+    refute File.exists?(Path.join(Path.dirname(path), "pr.md"))
   end
 
   test "PR writer result reaches closeout publish with the brief gate", ctx do
@@ -1629,7 +1837,7 @@ defmodule Foreman.RunnerTest do
       "- Coordinator: t75\n- Base SHA: #{head}\n- Branch: feat/demo-1\n- Brief: #{brief}\n- Report: #{report}\n" <>
         stage.("start", "select", "prepared") <> stage.("select", "prepare", "prepared")
 
-    app = %{id: "demo-1", status: "in_progress", visual: "no"}
+    app = %{id: "demo-1", status: "in_progress"}
     approval = %{pull_answer() | head: head}
     merge = "gh pr merge 12 --merge --repo example/scratch --match-head-commit #{head}"
 
@@ -1831,7 +2039,8 @@ defmodule Foreman.RunnerTest do
 
     respond(ctx.repo, %{
       "docket capacity --json" => capacity,
-      "docket ls --json" => [%{id: "demo-1", status: "open", visual: "yes", labels: ["design"]}],
+      "docket ls --json" => [%{id: "demo-1", status: "open", labels: ["design"]}],
+      "docket show demo-1 --json" => %{id: "demo-1", visual: "yes", labels: ["design"]},
       prepare => %{
         "$write" => [
           path,
@@ -1860,6 +2069,40 @@ defmodule Foreman.RunnerTest do
     refute Enum.any?(drain_lines(), fn {:line, line} ->
              String.contains?(line, "prepare → build")
            end)
+  end
+
+  test "a prepared brief cannot launch a product build without a Docket visibility classification",
+       ctx do
+    mode(ctx.repo, "drive")
+    path = loop(ctx.repo, "demo-1", "prepare", "prepared")
+    dir = Path.dirname(path)
+    File.write!(path, "- Coordinator: t75\n- Brief: #{dir}/brief.md\n", [:append])
+    receipt = %{kind: "agent", worker: "briefer", round: 1, terminal: "t9", inputs: []}
+    File.write!(path, "- Runner: " <> JSON.encode!(receipt) <> "\n", [:append])
+    doc(ctx.repo, "demo-1", "brief.md", "## Design\n<<FILL: Design>>\n")
+
+    doc(
+      ctx.repo,
+      "demo-1",
+      "evidence/runner-briefer-1-result.md",
+      "## Design\nNone: nothing a user sees changes.\n"
+    )
+
+    respond(ctx.repo, %{
+      "docket show demo-1 --json" => %{id: "demo-1"},
+      "hc get t9 --json" => %{address: "t9", state: "finished"},
+      "launch.py fill demo-1 --from #{dir}/evidence/runner-briefer-1-result.md" => %{},
+      "launch.py start demo-1" => append_reply(path, stage_line("prepare", "build"))
+    })
+
+    runner = start_supervised!({Runner, drive_opts(ctx)})
+    assert %{state: :held} = view(runner, ctx)
+    assert "docket show demo-1 --json" in calls(ctx.repo)
+
+    refute Enum.any?(
+             calls(ctx.repo),
+             &String.starts_with?(&1, ["launch.py fill", "launch.py start"])
+           )
   end
 
   test "a visible review pass starts try-it, then only a current result logs publish", ctx do
@@ -2375,15 +2618,14 @@ defmodule Foreman.RunnerTest do
     label = if visual == "yes", do: ["design"], else: []
 
     respond(repo, %{
-      "docket ls --json" => [
-        %{
-          id: "demo-1",
-          status: "open",
-          visual: visual,
-          labels: label,
-          visual_quote: "Keep the same layout."
-        }
-      ]
+      "docket ls --json" => [%{id: "demo-1", status: "open", labels: label}],
+      "docket show demo-1 --json" => %{
+        id: "demo-1",
+        status: "open",
+        visual: visual,
+        labels: label,
+        visual_quote: "Keep the same layout."
+      }
     })
   end
 
@@ -2395,10 +2637,10 @@ defmodule Foreman.RunnerTest do
     end
   end
 
-  defp publish_fixture(ctx, reply) do
+  defp publish_fixture(ctx, reply, stage \\ "publish") do
     mode(ctx.repo, "drive")
     head = scratch_head(ctx.repo)
-    path = loop(ctx.repo, "demo-1", "publish", "head #{head}")
+    path = loop(ctx.repo, "demo-1", stage, "head #{head}")
 
     File.write!(
       path,
@@ -2607,13 +2849,23 @@ defmodule Foreman.RunnerTest do
       timeout_seconds: 1800
     }
 
-  defp stage_line(from, to, extra \\ %{}),
-    do:
-      "- Stage log: " <>
-        JSON.encode!(
-          Map.merge(%{kind: "stage", graph: "allowed", from: from, to: to, foreman: "t75"}, extra)
-        ) <>
-        "\n"
+  defp stage_line(from, to, extra \\ %{})
+
+  defp stage_line(from, to, evidence) when is_binary(evidence),
+    do: stage_line(from, to, %{evidence: evidence})
+
+  defp stage_line(from, to, extra) do
+    base = %{
+      kind: "stage",
+      graph: "allowed",
+      from: from,
+      to: to,
+      foreman: "t75",
+      evidence: "recorded"
+    }
+
+    "- Stage log: " <> JSON.encode!(Map.merge(base, extra)) <> "\n"
+  end
 
   defp append_reply(path, text), do: %{"$append" => [path, text], "$raw" => ""}
 
@@ -2721,6 +2973,7 @@ defmodule Foreman.RunnerTest do
       "docket hold --list --json" => %{},
       "docket question ls --json" => [],
       "docket ls --json" => [],
+      "docket show demo-1 --json" => %{id: "demo-1", visual: "no"},
       "docket capacity --json" => capacity([]),
       "go-state.py" => %{
         "pending_instructions" => [],

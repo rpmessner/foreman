@@ -2,7 +2,7 @@
 id: fm-0v5.16
 title: "The watcher accepts a merge logged after the fact"
 type: bug
-status: in_progress
+status: closed
 priority: 0
 parent: fm-0v5
 blocked_by: []
@@ -11,9 +11,9 @@ supersedes: []
 discovered_from: null
 labels: []
 created: 2026-12-20
-closed: null
-close_reason: null
-stage: "review"
+closed: 2026-12-21
+close_reason: "PR 14 merged as 7b5be09 at approved head 8b1936f; mix precommit passed on the merged tree; the sk-xr6.33 stage log replays as an inferred agreement. Not verified on the live watcher: it uses the change after its release is rebuilt and restarted."
+stage: "end"
 ---
 
 ## For you

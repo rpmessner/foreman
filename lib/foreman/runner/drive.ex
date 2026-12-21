@@ -2,7 +2,7 @@ defmodule Foreman.Runner.Drive do
   @moduledoc false
   @behaviour Foreman.Runner.Effects
 
-  alias Foreman.RepoMachine
+  alias Foreman.{BuildGuards, RepoMachine}
 
   alias Foreman.Runner.{
     AgentResult,
@@ -34,7 +34,7 @@ defmodule Foreman.Runner.Drive do
   def observe(opts, %{from: :launching, record: %{state: state}} = ctx)
       when state in [:building, :designing] do
     case Design.initial(opts, ctx) do
-      {:ok, line, facts} ->
+      {:ok, line, facts, _shown} ->
         recorded = get_in(ctx.record, [:fields, "Design"])
         expected_stage = if line == Design.mockups(), do: :designing, else: :building
 
@@ -73,7 +73,7 @@ defmodule Foreman.Runner.Drive do
   end
 
   def observe(opts, %{from: :relaunching, record: %{state: :building}} = ctx) do
-    with {:picked, line} <- Design.decision(opts, ctx),
+    with {:ok, line, %{picked: true}, _shown} <- Design.initial(opts, ctx),
          ^line <- get_in(ctx.record, [:fields, "Design"]) do
       {:started, %{}}
     else
@@ -191,10 +191,16 @@ defmodule Foreman.Runner.Drive do
   defp observe_pr_writer(opts, ctx) do
     case job_result(opts, ctx, "writer", "publish", :phase_runner) do
       {:result, result} ->
-        if recorded?(ctx, "writer", result, "pr-written") do
-          {:result_unknown, %{reason: "result unknown: check publication for #{ctx.ticket}"}}
-        else
-          {:pr_written, %{result: result}}
+        cond do
+          recorded?(ctx, "writer", result, "pr-written") ->
+            {:result_unknown, %{reason: "result unknown: check publication for #{ctx.ticket}"}}
+
+          ctx.record.stage["to"] == "build" and not may_still_skip_review?(opts, ctx) ->
+            {:no_row,
+             %{reason: "review routing or visibility no longer allows publishing without review"}}
+
+          true ->
+            {:pr_written, %{result: result}}
         end
 
       {:failure, event, reason} ->
@@ -370,11 +376,11 @@ defmodule Foreman.Runner.Drive do
              "model" => result.agent["model"]
            },
          {:ok, head} <- head(opts, ctx) do
-      data = Map.merge(visibility(ctx.record[:ticket]), %{result: result, head: head})
+      data = %{result: result, head: head}
 
       if reviewed == head and reviewed == result.agent["head"] do
         case verdict do
-          "pass" -> {:verdict_pass, data}
+          "pass" -> review_pass(opts, ctx, data)
           "findings" -> {:verdict_findings, data}
           "sent-back" -> {:verdict_sent_back, data}
         end
@@ -396,6 +402,15 @@ defmodule Foreman.Runner.Drive do
     end
   end
 
+  defp review_pass(opts, %{from: :reviewing} = ctx, data) do
+    case Design.ticket(opts, ctx.repo, ctx.ticket) do
+      {:ok, shown} -> {:verdict_pass, Map.merge(data, Design.visibility(shown))}
+      {:error, reason} -> {:no_row, %{reason: reason}}
+    end
+  end
+
+  defp review_pass(_opts, _ctx, data), do: {:verdict_pass, data}
+
   defp stale_results(ctx) do
     ctx.record[:runner]
     |> Enum.take_while(fn entry ->
@@ -410,10 +425,24 @@ defmodule Foreman.Runner.Drive do
     )
   end
 
-  defp visibility(%{"visual" => "no"}), do: %{visible: false}
-  defp visibility(%{"visual" => "specified"}), do: %{visible: true, specified: true}
-  defp visibility(%{"visual" => "yes"}), do: %{visible: true}
-  defp visibility(_), do: %{}
+  def reported(opts, repo, ticket) do
+    needs_review = RepoFacts.needs_review(opts, repo)
+
+    visual =
+      with false <- needs_review,
+           {:ok, shown} <- Design.ticket(opts, repo, ticket) do
+        Design.visibility(shown)
+      else
+        _ -> %{}
+      end
+
+    {:reported, Map.put(visual, :needs_review, needs_review)}
+  end
+
+  defp may_still_skip_review?(opts, ctx) do
+    {:reported, data} = reported(opts, ctx.repo, ctx.ticket)
+    BuildGuards.check(:review_not_required_and_non_visible, data, nil)
+  end
 
   defp agent_result(opts, ctx, worker),
     do:
@@ -439,17 +468,18 @@ defmodule Foreman.Runner.Drive do
   end
 
   def run({:start_briefer, _}, ctx, opts) do
-    with {:ok, line, _} <- Design.initial(opts, ctx),
+    with {:ok, line, _, shown} <- Design.initial(opts, ctx),
          {:ok, fields} <- Packet.fields(ctx) do
       brief = Path.join(Packet.dir(ctx), Path.basename(fields["Brief"] || "brief.md"))
-      start_briefer(opts, ctx, fields, line, [brief])
+      start_briefer(opts, ctx, fields, line, [brief], shown)
     end
   end
 
   def run({:start_build_briefer, _}, ctx, opts) do
-    with {:picked, line} when line == ctx.data.design <- Design.decision(opts, ctx),
+    with {:ok, line, %{picked: true}, shown} when line == ctx.data.design <-
+           Design.initial(opts, ctx),
          {:ok, fields} <- Packet.fields(ctx) do
-      start_briefer(opts, ctx, fields, line, ["picked build", line])
+      start_briefer(opts, ctx, fields, line, ["picked build", line], shown)
     else
       _ -> {:error, {:agent_failed, "owner design decision changed before rebriefing"}}
     end
@@ -457,7 +487,7 @@ defmodule Foreman.Runner.Drive do
 
   def run({:launch_prepare, _}, %{from: :rebriefing, data: %{result: result}} = ctx, opts) do
     with :ok <- unchanged(result),
-         {:picked, line} <- Design.decision(opts, ctx),
+         {:ok, line, %{picked: true}, _shown} <- Design.initial(opts, ctx),
          ["picked build", ^line | _] <- result.agent["inputs"],
          :ok <- Design.verify_fills(result.text, line),
          {:ok, %{"Build name" => name, "Branch" => branch}} <- Packet.fields(ctx),
@@ -491,7 +521,7 @@ defmodule Foreman.Runner.Drive do
 
   def run({:launch_fill, _}, %{from: :briefing, data: %{result: result}} = ctx, opts) do
     with :ok <- unchanged(result),
-         {:ok, line, _} <- Design.initial(opts, ctx),
+         {:ok, line, _, _shown} <- Design.initial(opts, ctx),
          :ok <- Design.verify_fills(result.text, line),
          {:ok, fields} <- Packet.fields(ctx),
          :ok <- adopt_prepared(opts, ctx, fields),
@@ -686,20 +716,14 @@ defmodule Foreman.Runner.Drive do
     end
   end
 
-  def run({:start_pr_writer, _}, ctx, opts) do
-    dir = Packet.dir(ctx)
-    report = Path.basename(get_in(ctx.record, [:fields, "Report"]) || "report.md")
-
-    inputs = [
-      "publish",
-      Packet.loop(ctx),
-      ctx.data.result.path,
-      Path.join(dir, report),
-      Path.join(dir, "gates.json")
-    ]
-
-    start_worker(opts, ctx, "writer", next_round(ctx, "writer"), ctx.data.head, inputs)
+  def run({:start_pr_writer, _}, %{from: :building} = ctx, opts) do
+    with {:ok, head} <- head(opts, ctx) do
+      start_publish_writer(opts, ctx, head, [])
+    end
   end
+
+  def run({:start_pr_writer, _}, ctx, opts),
+    do: start_publish_writer(opts, ctx, ctx.data.head, [ctx.data.result.path])
 
   def run({:publish_with_brief_gates, _}, ctx, opts) do
     result = ctx.data.result
@@ -862,17 +886,11 @@ defmodule Foreman.Runner.Drive do
     end)
   end
 
-  defp start_briefer(opts, ctx, fields, line, job_inputs) do
+  defp start_briefer(opts, ctx, fields, line, job_inputs, shown) do
     template = Path.join(Keyword.fetch!(opts, :dispatch), "../brief-template.md") |> Path.expand()
 
     ticket =
-      case Commands.docket(opts, ctx.repo, ["show", ctx.ticket, "--json"]) do
-        {:ok, %{"id" => id} = row} when id == ctx.ticket ->
-          "## Ticket record\n\n```json\n#{JSON.encode!(row)}\n```\nRead the approved spec named in the ticket before filling."
-
-        _ ->
-          "Read docket show #{ctx.ticket} and the approved spec it names before filling."
-      end
+      "## Ticket record\n\n```json\n#{JSON.encode!(shown)}\n```\nRead the approved spec named in the ticket before filling."
 
     start_worker(
       opts,
@@ -882,6 +900,17 @@ defmodule Foreman.Runner.Drive do
       fields["Base SHA"],
       job_inputs ++ [Packet.loop(ctx), template]
     )
+  end
+
+  defp start_publish_writer(opts, ctx, head, review_inputs) do
+    dir = Packet.dir(ctx)
+    report = Path.basename(get_in(ctx.record, [:fields, "Report"]) || "report.md")
+
+    inputs =
+      ["publish", Packet.loop(ctx)] ++
+        review_inputs ++ [Path.join(dir, report), Path.join(dir, "gates.json")]
+
+    start_worker(opts, ctx, "writer", next_round(ctx, "writer"), head, inputs)
   end
 
   defp start_reviewer(opts, ctx) do
@@ -1008,30 +1037,34 @@ defmodule Foreman.Runner.Drive do
   end
 
   defp verify_try_it(opts, ctx, writer_head) do
-    if visibility(ctx.record[:ticket])[:visible] do
-      with "try-it" <- ctx.record.stage["from"],
-           {:ok, ^writer_head} <- try_head(opts, ctx),
-           %{"round" => round} <-
-             Enum.find(ctx.record.runner, fn row ->
-               match?(
-                 %{
-                   "kind" => "agent",
-                   "worker" => "presenter",
-                   "head" => ^writer_head,
-                   "inputs" => ["try-it" | _]
-                 },
-                 row
-               )
-             end),
-           path = Packet.result(ctx, "presenter", round),
-           true <- ctx.record.stage["evidence"] == "head #{writer_head}; #{path}",
-           true <- recorded?(ctx, "presenter", %{path: path}, "presented") do
-        :ok
-      else
-        _ -> {:error, {:agent_failed, "no accepted try-it for the head being published"}}
-      end
-    else
+    case Design.ticket(opts, ctx.repo, ctx.ticket) do
+      {:ok, %{"visual" => "no"}} -> :ok
+      {:ok, _shown} -> verify_try_it_receipt(opts, ctx, writer_head)
+      {:error, reason} -> {:error, {:agent_failed, reason}}
+    end
+  end
+
+  defp verify_try_it_receipt(opts, ctx, writer_head) do
+    with "try-it" <- ctx.record.stage["from"],
+         {:ok, ^writer_head} <- try_head(opts, ctx),
+         %{"round" => round} <-
+           Enum.find(ctx.record.runner, fn row ->
+             match?(
+               %{
+                 "kind" => "agent",
+                 "worker" => "presenter",
+                 "head" => ^writer_head,
+                 "inputs" => ["try-it" | _]
+               },
+               row
+             )
+           end),
+         path = Packet.result(ctx, "presenter", round),
+         true <- ctx.record.stage["evidence"] == "head #{writer_head}; #{path}",
+         true <- recorded?(ctx, "presenter", %{path: path}, "presented") do
       :ok
+    else
+      _ -> {:error, {:agent_failed, "no accepted try-it for the head being published"}}
     end
   end
 
