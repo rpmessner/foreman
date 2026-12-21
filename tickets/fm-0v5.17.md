@@ -2,7 +2,7 @@
 id: fm-0v5.17
 title: "The runner names builds as the launcher now requires"
 type: bug
-status: in_progress
+status: closed
 priority: 1
 parent: fm-0v5
 blocked_by: ["fm-0v5.7"]
@@ -11,9 +11,9 @@ supersedes: []
 discovered_from: null
 labels: []
 created: 2026-12-20
-closed: null
-close_reason: null
-stage: "review"
+closed: 2026-12-21
+close_reason: "PR 19 merged; mix precommit passed on the merged tree before publish; real launch.py prepare accepted the generated names in scratch"
+stage: "end"
 ---
 
 ## For you
