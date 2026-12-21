@@ -33,6 +33,14 @@ defmodule Foreman.Runner.Integration do
   def observe(_opts, %{from: :merging, pending: %{merge: :failed} = pending}),
     do: {:probe_regate, pending}
 
+  # A resume is not evidence that an uncertain command ran or did not run.
+  # Wait for newer stage records; do not retry integration or re-hold on the same ambiguity.
+  def observe(_opts, %{
+        from: :merging,
+        record: %{recovery: %{"resume_at" => "merging", hold: %{"cause" => "result-unknown"}}}
+      }),
+      do: nil
+
   def observe(_opts, %{from: :merging, ticket: ticket}),
     do:
       {:result_unknown, %{reason: "result unknown: check the recorded integration for #{ticket}"}}

@@ -71,8 +71,10 @@ defmodule Foreman.Runner.Records do
     with {:ok, %{type: :regular}} <- File.lstat(path),
          {:ok, text} <- File.read(path),
          {:ok, log} <- parse_log(text),
-         {:ok, state} <- stage_state(log),
-         {:ok, extra} <- stage_facts(state, log, opts, repo, ticket, dir) do
+         {:ok, stage_state} <- stage_state(log),
+         {:ok, extra} <- current_facts(stage_state, log, opts, repo, ticket, dir) do
+      state = recovered_state(stage_state, log.recovery)
+
       {:ok,
        Map.merge(extra, %{
          state: state,
@@ -82,6 +84,8 @@ defmodule Foreman.Runner.Records do
          stage: log.stage,
          stages: Enum.reverse(log.stages),
          hold: log.hold,
+         hold_runner: log.hold_runner,
+         recovery: log.recovery,
          runner: log.runner,
          loop_bytes: text
        })}
@@ -93,7 +97,16 @@ defmodule Foreman.Runner.Records do
   end
 
   defp parse_log(text) do
-    initial = %{stage: nil, stages: [], hold: nil, runner: [], phase_runner: [], report: nil}
+    initial = %{
+      stage: nil,
+      stages: [],
+      hold: nil,
+      hold_runner: [],
+      recovery: nil,
+      runner: [],
+      phase_runner: [],
+      report: nil
+    }
 
     text
     |> String.split("\n")
@@ -110,7 +123,15 @@ defmodule Foreman.Runner.Records do
   defp parse_line("- Runner: " <> line, log) do
     case JSON.decode(line) do
       {:ok, %{"kind" => kind} = entry} when kind in ["watch", "agent", "result"] ->
-        {:ok, %{log | runner: [entry | log.runner], phase_runner: [entry | log.phase_runner]}}
+        hold_runner = if log.hold, do: [entry | log.hold_runner], else: []
+
+        {:ok,
+         %{
+           log
+           | runner: [entry | log.runner],
+             phase_runner: [entry | log.phase_runner],
+             hold_runner: hold_runner
+         }}
 
       _ ->
         {:error, "invalid Runner line in loop.md"}
@@ -130,15 +151,20 @@ defmodule Foreman.Runner.Records do
                 | stage: stage,
                   stages: [stage | log.stages],
                   phase_runner: [],
+                  hold: if(from == "start" or to == "end", do: nil, else: log.hold),
+                  recovery: nil,
                   runner: if(from == "start", do: [], else: log.runner)
               }},
            else: {:error, "discontinuous stage log in loop.md"}
 
       {:ok, %{"kind" => "event", "event" => "hold"} = hold} ->
-        {:ok, %{log | hold: hold}}
+        {:ok, %{log | hold: hold, hold_runner: [], recovery: nil}}
 
-      {:ok, %{"kind" => "event", "event" => "recovery", "outcome" => "resume"}} ->
-        {:ok, %{log | hold: nil}}
+      {:ok, %{"kind" => "event", "event" => "recovery", "outcome" => "resume"} = recovery} ->
+        {:ok, %{log | hold: nil, recovery: Map.put(recovery, :hold, log.hold)}}
+
+      {:ok, %{"kind" => "event", "event" => "recovery", "outcome" => "owner"} = recovery} ->
+        {:ok, %{log | recovery: recovery}}
 
       {:ok, %{"kind" => kind}} when kind in ["event", "check"] ->
         {:ok, log}
@@ -163,11 +189,34 @@ defmodule Foreman.Runner.Records do
 
   defp stage_state(%{stage: nil}), do: {:error, "no stage in loop.md"}
 
+  defp stage_state(%{stage: %{"to" => "end", "reason" => "owner abandoned"}}),
+    do: {:ok, :abandoned}
+
   defp stage_state(%{stage: %{"to" => to}}) do
     case Map.fetch(@stage_states, to) do
       :error -> {:error, "unknown stage in loop.md: #{to}"}
       ok -> ok
     end
+  end
+
+  defp recovered_state(:awaiting_approve, %{
+         "resume_at" => "merging",
+         hold: %{"cause" => "result-unknown"}
+       }),
+       do: :merging
+
+  defp recovered_state(:writing_pr, %{
+         "resume_at" => "publishing",
+         hold: %{"cause" => "result-unknown"}
+       }),
+       do: :publishing
+
+  defp recovered_state(state, _recovery), do: state
+
+  defp current_facts(state, log, opts, repo, ticket, dir) do
+    if log.hold && !opts[:observe_only],
+      do: {:ok, %{}},
+      else: stage_facts(state, log, opts, repo, ticket, dir)
   end
 
   defp stage_facts(:reviewing, log, opts, repo, ticket, dir) do

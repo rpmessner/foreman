@@ -43,7 +43,7 @@ defmodule Foreman.Runner.Commands do
           {:may_act, "docket ticket #{title}"}
 
         # These query verbs can retire stale holds as incidental docket upkeep.
-        [verb | _] when verb in ["ready", "hold", "capacity", "pull"] ->
+        [verb | _] when verb in ["ready", "hold", "release", "capacity", "pull"] ->
           {:may_act, "docket #{verb} records for #{Path.basename(cwd)}"}
 
         _ ->
@@ -57,6 +57,14 @@ defmodule Foreman.Runner.Commands do
     directory = Keyword.fetch!(opts, :dispatch)
     effect = {:may_act, "docket records queried by #{script}"}
     json(opts, cwd, ["python3", Path.join(directory, script) | args], effect)
+  end
+
+  def go_state(opts, cwd) do
+    case script(opts, cwd, "go-state.py", [], {:may_act, "Docket records read by go-state.py"}) do
+      {:ok, %{stdout: stdout}} -> JSON.decode(stdout)
+      {:failed, %{status: 4, stdout: stdout}} -> JSON.decode(stdout)
+      error -> error
+    end
   end
 
   def script(opts, cwd, script, args, effect) do
@@ -93,6 +101,14 @@ defmodule Foreman.Runner.Commands do
 
   def terminal(opts, cwd, address),
     do: json(opts, cwd, Keyword.get(opts, :hc, ["hc"]) ++ ["get", address, "--json"])
+
+  def screen(opts, cwd, address),
+    do:
+      json(
+        opts,
+        cwd,
+        Keyword.get(opts, :hc, ["hc"]) ++ ["read", "--json", "--lines", "30", address]
+      )
 
   def pull(opts, cwd, url) do
     case docket(opts, cwd, ["pull", "show", url, "--json"]) do

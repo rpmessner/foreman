@@ -3,7 +3,13 @@ defmodule Foreman.Runner.Drive do
   @behaviour Foreman.Runner.Effects
 
   alias Foreman.RepoMachine
-  alias Foreman.Runner.{AgentResult, Commands, Effects, Integration, Packet, RepoFacts}
+  alias Foreman.Runner.{AgentResult, Commands, Effects, Hold, Integration, Packet, RepoFacts}
+
+  def observe(_opts, %{
+        from: :briefing,
+        record: %{fields: %{"Check launch" => "usage limit on " <> _ = reason}}
+      }),
+      do: {:usage_limit, %{reason: reason}}
 
   def observe(_opts, %{from: :briefing, record: %{fields: %{"Launch" => _}}}) do
     {:launch_failed,
@@ -278,6 +284,10 @@ defmodule Foreman.Runner.Drive do
 
   def run({:launch_start, _}, %{from: :briefing} = ctx, opts) do
     case launch(opts, ctx, ["start", ctx.ticket]) do
+      {:failed, %{status: status, stderr: "launch: usage limit on " <> _ = err}}
+      when status in [1, 2] ->
+        {:error, {:usage_limit, String.trim(err)}}
+
       {:failed, %{status: status, stderr: err}} when status in [1, 2] ->
         {:error, {:launch_failed, String.trim(err)}}
 
@@ -453,6 +463,19 @@ defmodule Foreman.Runner.Drive do
 
   def run({:launch_sent_back_round, _}, ctx, opts),
     do: fix_round(opts, ctx, "sent-back", ["--sent-back"])
+
+  def run({name, _} = effect, ctx, opts)
+      when name in [
+             :log_hold,
+             :docket_hold,
+             :start_recovery,
+             :docket_release,
+             :log_recovery,
+             :wait,
+             :log_end,
+             :retire_keep
+           ],
+      do: Hold.run(effect, ctx, opts)
 
   def run(effect, ctx, _opts), do: Effects.Unavailable.run(effect, ctx, nil)
 
@@ -663,7 +686,7 @@ defmodule Foreman.Runner.Drive do
     end
   end
 
-  defp unchanged(result) do
+  def unchanged(result) do
     with {:ok, %{type: :regular}} <- File.lstat(result.path),
          {:ok, bytes} when bytes == result.text <- File.read(result.path) do
       :ok
@@ -699,8 +722,13 @@ defmodule Foreman.Runner.Drive do
     )
   end
 
+  def start_recovery(opts, ctx, head) do
+    ctx = Map.put(ctx, :recovery_worker?, true)
+    start_worker(opts, ctx, "recovery", next_round(ctx, "recovery"), head, [Packet.loop(ctx)])
+  end
+
   defp start_worker(opts, ctx, worker, round, head, inputs) when is_binary(head) do
-    with :ok <- clear(opts, ctx),
+    with :ok <- worker_clear(opts, ctx, worker),
          {:ok, packet} <- Packet.write(ctx, worker, round, head, inputs),
          {:ok, %{stdout: stdout}} <-
            launch(opts, ctx, [
@@ -752,8 +780,20 @@ defmodule Foreman.Runner.Drive do
     script(Keyword.put(opts, :script_timeouts, timeouts), ctx, "launch.py", args)
   end
 
+  defp worker_clear(opts, %{recovery_worker?: true} = ctx, "recovery"),
+    do: Hold.recovery_clear(opts, ctx)
+
+  defp worker_clear(opts, ctx, _worker), do: clear(opts, ctx)
+
   defp script(opts, ctx, file, args) do
-    with :ok <- clear(opts, ctx) do
+    guard =
+      case {ctx[:recovery_worker?], file} do
+        {true, "launch.py"} -> &Hold.recovery_clear/2
+        {true, "loop_record.py"} -> &repo_clear/2
+        _ -> &clear/2
+      end
+
+    with :ok <- guard.(opts, ctx) do
       Commands.script(
         opts,
         ctx.repo,
@@ -765,11 +805,14 @@ defmodule Foreman.Runner.Drive do
   end
 
   def clear(opts, ctx) do
-    with false <- RepoFacts.held?(opts, ctx.repo, ctx.ticket),
-         {:driving, [step_build: nil]} <-
-           RepoMachine.step(:driving, :claimed_step, RepoFacts.read(opts, ctx.repo)) do
-      :ok
-    else
+    if RepoFacts.held?(opts, ctx.repo, ctx.ticket),
+      do: {:error, :repo_no_longer_clear},
+      else: repo_clear(opts, ctx)
+  end
+
+  def repo_clear(opts, ctx) do
+    case RepoMachine.step(:driving, :claimed_step, RepoFacts.read(opts, ctx.repo)) do
+      {:driving, [step_build: nil]} -> :ok
       _ -> {:error, :repo_no_longer_clear}
     end
   end

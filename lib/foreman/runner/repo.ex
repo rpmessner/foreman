@@ -96,9 +96,20 @@ defmodule Foreman.Runner.Repo.Reader do
         else: data
 
     held = RepoFacts.held?(state.opts, state.path, ticket)
+
+    hold_event? =
+      event in [
+        :recovery_resume,
+        :recovery_owner,
+        :owner_released,
+        :owner_answered,
+        :owner_hold,
+        :abandoned
+      ]
+
     fresh = RepoFacts.read(state.opts, state.path)
 
-    with false <- held,
+    with true <- hold_event? or not held,
          {:driving, [step_build: nil]} <- RepoMachine.step(mode, :claimed_step, fresh) do
       data =
         if event == :go_ready,
@@ -133,6 +144,7 @@ defmodule Foreman.Runner.Repo.Reader do
          Map.merge(record, %{
            ticket: docket_ticket,
            docket_hold: RepoFacts.owner_hold(observed.holds[ticket]),
+           instructions: get_in(observed, [:instructions, ticket]) || [],
            questions: observed.questions[ticket] || []
          })}
     end
