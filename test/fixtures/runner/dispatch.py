@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Read one recorded response for each exact argv; never invoke real tools."""
 import json
-import os
+from datetime import datetime, timezone
 from pathlib import Path
 import sys
 
@@ -13,8 +13,29 @@ else:
 key = " ".join([name, *args])
 with open("calls", "a", encoding="utf-8") as calls:
     calls.write(key + "\n")
+if name == "loop_record.py" and args[:1] == ["runner"]:
+    _, ticket, kind, fields = args
+    entry = dict(json.loads(fields), kind=kind, at=datetime.now(timezone.utc).isoformat())
+    with open(Path("builds", ticket, "loop.md"), "a", encoding="utf-8") as record:
+        record.write("- Runner: " + json.dumps(entry) + "\n")
+    print(f"{ticket}: runner {kind}")
+    sys.exit(0)
 with open("answers.json", encoding="utf-8") as stream:
     answers = json.load(stream)
+if name == "docket" and args[:1] == ["new"]:
+    _, title, *options, output = args
+    assert output == "--json"
+    options = dict(zip(options[::2], options[1::2], strict=True))
+    n = len(answers["docket ls --json"])
+    ticket = {"id": f"demo-bug-{n}", "title": title, "type": options["--type"],
+              "body": options["--body"], "discovered_from": options["--discovered-from"]}
+    answers["docket ls --json"].append(ticket)
+    Path("answers.json").write_text(json.dumps(answers), encoding="utf-8")
+    print(json.dumps(ticket))
+    sys.exit(0)
+if name == "loop_record.py" and args[:1] == ["tally"]:
+    print(answers["loop_record.py tally"])
+    sys.exit(0)
 if key not in answers:
     sys.exit("unexpected argv: " + key)
 answer = answers[key]

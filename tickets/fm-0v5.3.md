@@ -2,7 +2,7 @@
 id: fm-0v5.3
 title: "Model-check the generated runner table"
 type: task
-status: open
+status: closed
 priority: 0
 parent: fm-0v5
 blocked_by: ["fm-0v5.2"]
@@ -11,9 +11,9 @@ supersedes: []
 discovered_from: null
 labels: []
 created: 2026-12-19
-closed: null
-close_reason: null
-stage: "review"
+closed: 2026-12-20
+close_reason: "Merged in PR 10 (e2bac0e). mix precommit on main: TLC holds all six rules, 97 tests, 0 failures. Eight mutants caught. The runner merge step is checked against skills merge approval in fm-0v5.7."
+stage: "end"
 ---
 
 ## For you

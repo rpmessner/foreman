@@ -3,7 +3,7 @@ defmodule Foreman.Runner.Build do
   use GenServer, restart: :temporary
 
   alias Foreman.BuildMachine
-  alias Foreman.Runner.{Effects, Lines, Records}
+  alias Foreman.Runner.{Effects, Lines, Records, Watch}
 
   @stages %{
     waiting: "start",
@@ -32,13 +32,16 @@ defmodule Foreman.Runner.Build do
   def observe(pid, record, driving?),
     do: GenServer.call(pid, {:observe, record, driving?}, :infinity)
 
+  def watch(pid, mode, initial?, docket_ticket),
+    do: GenServer.call(pid, {:watch, mode, initial?, docket_ticket}, :infinity)
+
   def observe_end(pid), do: GenServer.call(pid, :observe_end, :infinity)
   def step(pid, event, data), do: GenServer.call(pid, {:step, event, data}, :infinity)
   def snapshot(pid), do: GenServer.call(pid, :snapshot, :infinity)
 
   @impl true
   def init({repo, ticket, opts}) do
-    {:ok, %{repo: repo, ticket: ticket, opts: opts, view: nil, record: nil}}
+    {:ok, %{repo: repo, ticket: ticket, opts: opts, view: nil, record: nil, watch_cursor: nil}}
   end
 
   @impl true
@@ -54,6 +57,19 @@ defmodule Foreman.Runner.Build do
     state = reconcile(state, record)
     event = if match?({:ok, _}, record), do: next_event(state)
     {:reply, event, state}
+  end
+
+  def handle_call({:watch, mode, initial?, docket_ticket}, _from, state) do
+    cursor =
+      Watch.observe(
+        state.opts,
+        state.repo,
+        state.ticket,
+        {mode, initial?, state.watch_cursor},
+        docket_ticket
+      )
+
+    {:reply, :ok, %{state | watch_cursor: cursor}}
   end
 
   def handle_call(:observe_end, _from, state) do

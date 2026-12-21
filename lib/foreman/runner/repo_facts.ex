@@ -5,15 +5,12 @@ defmodule Foreman.Runner.RepoFacts do
   def read(opts, path) do
     with {:ok, %{} = routes} <- Commands.docket(opts, path, ["coordinator", "--json"]),
          {:ok, route} <- route(routes[path]) do
-      mode =
-        case mode(opts, path) do
-          {:ok, mode} -> mode
-          _ -> :watch
-        end
-
-      Map.put(route, :mode, mode)
+      case mode(opts, path) do
+        {:ok, mode} -> Map.merge(route, %{mode: mode, watch_confirmed?: true})
+        _ -> Map.merge(route, %{mode: :watch, watch_confirmed?: false})
+      end
     else
-      _ -> %{mode: :watch, parked: false, coordinator: true}
+      _ -> %{mode: :watch, parked: false, coordinator: true, watch_confirmed?: false}
     end
   end
 
@@ -27,17 +24,23 @@ defmodule Foreman.Runner.RepoFacts do
     end
   end
 
+  def watch_observations(opts, repo) do
+    with {:ok, tickets} <- tickets(opts, repo) do
+      {:ok, %{tickets: tickets, holds: %{}, questions: %{}}}
+    end
+  end
+
   def observations(opts, repo) do
     with {:ok, %{} = go_state} <- Commands.dispatch(opts, repo, "go-state.py"),
          {:ok, %{} = holds} <- holds(opts, repo),
-         {:ok, tickets} when is_list(tickets) <- Commands.docket(opts, repo, ["ls", "--json"]),
+         {:ok, tickets} <- tickets(opts, repo),
          {:ok, questions} when is_list(questions) <-
            Commands.docket(opts, repo, ["question", "ls", "--json"]) do
       {:ok,
        %{
          go_state: go_state,
          holds: holds,
-         tickets: Map.new(for %{"id" => id} = row <- tickets, do: {id, row}),
+         tickets: tickets,
          questions: Enum.group_by(Enum.filter(questions, &is_map/1), & &1["ticket"])
        }}
     else
@@ -58,6 +61,16 @@ defmodule Foreman.Runner.RepoFacts do
   def owner_hold(%{"hold" => %{"waits_on" => "https://github.com/" <> _}}), do: nil
   def owner_hold(%{"hold" => %{} = hold}), do: hold
   def owner_hold(_), do: %{"reason" => "unrecognised docket hold"}
+
+  defp tickets(opts, repo) do
+    case Commands.docket(opts, repo, ["ls", "--json"]) do
+      {:ok, rows} when is_list(rows) ->
+        {:ok, Map.new(for %{"id" => id} = row <- rows, do: {id, row})}
+
+      _ ->
+        {:error, :tickets_unavailable}
+    end
+  end
 
   defp holds(opts, repo), do: Commands.docket(opts, repo, ["hold", "--list", "--json"])
 

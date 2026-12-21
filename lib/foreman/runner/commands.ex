@@ -39,6 +39,9 @@ defmodule Foreman.Runner.Commands do
   def docket(opts, cwd, args) do
     effect =
       case args do
+        ["new", title | _] ->
+          {:may_act, "docket ticket #{title}"}
+
         # These query verbs can retire stale holds as incidental docket upkeep.
         [verb | _] when verb in ["ready", "hold", "capacity", "pull"] ->
           {:may_act, "docket #{verb} records for #{Path.basename(cwd)}"}
@@ -54,6 +57,22 @@ defmodule Foreman.Runner.Commands do
     directory = Keyword.fetch!(opts, :dispatch)
     effect = {:may_act, "docket records queried by #{script}"}
     json(opts, cwd, ["python3", Path.join(directory, script) | args], effect)
+  end
+
+  def tally(opts, cwd, paths), do: loop_record(opts, cwd, ["tally" | paths], :read_only)
+
+  def watch(opts, cwd, ticket, fields) do
+    loop_record(
+      opts,
+      cwd,
+      ["runner", ticket, "watch", JSON.encode!(fields)],
+      {:may_act, "builds/#{ticket}/loop.md watch #{fields["entry_at"]}"}
+    )
+  end
+
+  defp loop_record(opts, cwd, args, effect) do
+    script = Path.join(Keyword.fetch!(opts, :dispatch), "loop_record.py")
+    run(opts, cwd, ["python3", script | args], effect)
   end
 
   def terminals(opts, cwd, ticket, labels \\ []) do
@@ -89,6 +108,10 @@ defmodule Foreman.Runner.Commands do
   end
 
   defp json(opts, cwd, argv, effect \\ :read_only) do
+    with {:ok, %{stdout: stdout}} <- run(opts, cwd, argv, effect), do: JSON.decode(stdout)
+  end
+
+  defp run(opts, cwd, argv, effect) do
     command = Enum.map_join(argv, " ", &quote_arg/1)
 
     options =
@@ -100,7 +123,7 @@ defmodule Foreman.Runner.Commands do
         effect: effect
       )
 
-    with {:ok, %{stdout: stdout}} <- Command.run(command, options), do: JSON.decode(stdout)
+    Command.run(command, options)
   end
 
   defp quote_arg(arg), do: "'" <> String.replace(arg, "'", "'\\''") <> "'"

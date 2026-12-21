@@ -23,7 +23,8 @@ defmodule Foreman.Runner.Records do
 
   def ticket?(ticket), do: is_binary(ticket) and Regex.match?(@ticket, ticket)
 
-  def read(opts, repo) do
+  def read(opts, repo, mode) do
+    opts = Keyword.put(opts, :observe_only, mode != :driving)
     root = Path.join(repo, "builds")
 
     with {:ok, %{type: :directory}} <- File.lstat(root),
@@ -117,9 +118,10 @@ defmodule Foreman.Runner.Records do
     case JSON.decode(line) do
       {:ok, %{"kind" => "stage", "graph" => "allowed", "from" => from, "to" => to} = stage}
       when is_binary(from) and is_binary(to) ->
-        if log.stage == nil or log.stage["to"] == from,
-          do: {:ok, %{log | stage: stage, stages: [stage | log.stages]}},
-          else: {:error, "discontinuous stage log in loop.md"}
+        if log.stage == nil or log.stage["to"] == from or
+             (log.stage["to"] == "end" and from == "start"),
+           do: {:ok, %{log | stage: stage, stages: [stage | log.stages]}},
+           else: {:error, "discontinuous stage log in loop.md"}
 
       {:ok, %{"kind" => "event", "event" => "hold"} = hold} ->
         {:ok, %{log | hold: hold}}
@@ -167,12 +169,16 @@ defmodule Foreman.Runner.Records do
   defp stage_facts(:awaiting_approve, log, opts, repo, _ticket, _dir) do
     case Regex.run(@pull, log.stage["evidence"] || "") do
       [url] ->
-        case Commands.pull(opts, repo, url) do
-          {:ok, %{"pull" => ^url, "version" => 1} = approval} ->
-            {:ok, %{approval: approval, head: stage_head(log.stage)}}
+        if Keyword.fetch!(opts, :observe_only) do
+          {:ok, %{head: stage_head(log.stage)}}
+        else
+          case Commands.pull(opts, repo, url) do
+            {:ok, %{"pull" => ^url, "version" => 1} = approval} ->
+              {:ok, %{approval: approval, head: stage_head(log.stage)}}
 
-          _ ->
-            {:unavailable, :pull}
+            _ ->
+              {:unavailable, :pull}
+          end
         end
 
       nil ->

@@ -7,7 +7,7 @@ defmodule Foreman.MixProject do
       version: "0.1.0",
       elixir: "~> 1.19",
       start_permanent: Mix.env() == :prod,
-      releases: [foreman: []],
+      releases: [foreman: [rel_templates_path: "config/release"]],
       aliases: [
         precommit: [
           "format --check-formatted",

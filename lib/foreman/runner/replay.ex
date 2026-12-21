@@ -1,0 +1,397 @@
+defmodule Foreman.Runner.Replay do
+  @moduledoc false
+
+  alias Foreman.BuildMachine
+  alias Foreman.Runner.{Commands, Digest, History}
+
+  # Coordinator stages fold internal steps together. These are the inputs at the
+  # boundary, not another transition table: BuildMachine alone chooses the next state.
+  @boundary %{
+    "prepare" => {:launching, :started},
+    "build" => {:building, :reported},
+    "correct" => {:correcting, :reported},
+    "publish" => {:publishing, :published},
+    "merge-approval" => {:awaiting_approve, :approved},
+    "integrate" => {:merging, :merge_verified},
+    "close-out" => {:closing, :retired}
+  }
+  @factory_stage %{
+    briefing: "prepare",
+    launching: "prepare",
+    designing: "design",
+    design_review: "design",
+    design_pick: "design",
+    rebriefing: "design",
+    relaunching: "design",
+    building: "build",
+    reviewing: "review",
+    correcting: "correct",
+    trying: "try-it",
+    writing_pr: "publish",
+    publishing: "publish",
+    awaiting_approve: "merge-approval",
+    merging: "integrate",
+    closing: "close-out",
+    done: "end",
+    abandoned: "end"
+  }
+  @review_events %{
+    "pass" => :verdict_pass,
+    "findings" => :verdict_findings,
+    "sent-back" => :verdict_sent_back
+  }
+  @approval_reasons ["owner approved this head", "docket carried owner approval to this head"]
+  @verified_merge "merge verified on the base branch"
+  @head ~r/\b[0-9a-f]{40}\b/
+  @pull ~r{https://github\.com/[\w.-]+/[\w.-]+/pull/[0-9]+\b}
+  @doc_name ~r/\b(review(?:-r[0-9]+)?\.md)\b/
+  @empty %{previous: nil, checks: %{}, hold: nil, recovery: nil}
+
+  def contexts(history) do
+    {rows, _} = Enum.map_reduce(history.log, @empty, &context/2)
+    Enum.reject(rows, &is_nil/1)
+  end
+
+  defp context(%{"kind" => "check", "stage" => stage, "check" => kind} = row, ctx),
+    do: {nil, put_in(ctx.checks[{stage, kind}], row)}
+
+  defp context(%{"kind" => "event", "event" => "hold"} = hold, ctx),
+    do: {nil, %{ctx | hold: hold, recovery: nil}}
+
+  defp context(%{"kind" => "event", "event" => "recovery", "outcome" => outcome} = row, ctx)
+       when outcome in ["resume", "abandon"],
+       do: {nil, %{ctx | recovery: row}}
+
+  defp context(row, ctx) do
+    if History.stage?(row) do
+      ctx = if row["from"] == "start", do: @empty, else: ctx
+      remaining_hold = if ctx.recovery || row["to"] == "end", do: nil, else: ctx.hold
+      {{row, ctx}, %{ctx | previous: row, checks: %{}, hold: remaining_hold, recovery: nil}}
+    else
+      {nil, ctx}
+    end
+  end
+
+  def predict(stage, ctx, docket, location) do
+    {visible, specified, visibility_facts} = visibility(docket)
+    clear = is_nil(ctx.hold) or resumed?(ctx)
+    data = %{clear: clear, visible: visible, specified: specified}
+    {state, event, extra, facts} = input(stage, ctx, location)
+    data = Map.merge(data, extra)
+
+    to =
+      if state && event do
+        case BuildMachine.step(state, event, data) do
+          {:held, _} when event == :recovery_resume -> nil
+          {:held, _} -> @factory_stage[data[:return_to] || state]
+          {:error, _} -> nil
+          {next, _} -> project(next, event, stage["from"])
+        end
+      end
+
+    {to,
+     [
+       "input #{event || "unrecognised"}",
+       "state #{state || "unrecoverable"}",
+       "clear #{clear}" | visibility_facts ++ facts
+     ]}
+  end
+
+  defp project(:briefing, :go_ready, "start"), do: "select"
+  defp project(state, _event, _from), do: @factory_stage[state]
+
+  defp input(row, ctx, location) do
+    cond do
+      ctx.hold && ctx.recovery && not resumed?(ctx) ->
+        recovery_input(row, ctx)
+
+      ctx.hold && is_nil(ctx.recovery) ->
+        {state, event, data, facts} = stage_input(row, ctx, location)
+        {:held, event, Map.put(data, :return_to, state), ["hold still recorded" | facts]}
+
+      true ->
+        stage_input(row, ctx, location)
+    end
+  end
+
+  defp recovery_input(_row, %{recovery: %{"outcome" => "abandon"}}),
+    do: {:held, :abandoned, %{}, ["recovery abandoned"]}
+
+  defp recovery_input(_row, ctx) do
+    {source, target} = recovery_states(ctx)
+
+    {:held, :recovery_resume, %{return_to: source, target: target},
+     ["recovery target #{target || "unrecoverable"}"]}
+  end
+
+  defp resumed?(%{hold: %{}, recovery: %{"outcome" => "resume"}} = ctx) do
+    case recovery_states(ctx) do
+      {source, source} when is_atom(source) and not is_nil(source) ->
+        match?(
+          {^source, _},
+          BuildMachine.step(:held, :recovery_resume, %{target: source, return_to: source})
+        )
+
+      _ ->
+        false
+    end
+  end
+
+  defp resumed?(_), do: false
+
+  defp recovery_states(ctx) do
+    interrupted = ctx.hold["state"]
+    resume_at = ctx.recovery["resume_at"]
+    source = named_state(interrupted) || default_state(interrupted || ctx.hold["stage"])
+
+    target =
+      named_state(resume_at) ||
+        if(@factory_stage[source] == resume_at, do: source, else: default_state(resume_at))
+
+    {source, target}
+  end
+
+  defp named_state(name) do
+    Enum.find(Map.keys(@factory_stage), &(Atom.to_string(&1) == name))
+  end
+
+  defp default_state(stage),
+    do:
+      elem(Map.get(@boundary, stage, {nil, nil}), 0) ||
+        %{"design" => :designing, "review" => :reviewing, "try-it" => :trying, "end" => :done}[
+          stage
+        ]
+
+  defp stage_input(%{"from" => "start"} = row, _, {opts, _, _}) do
+    selected =
+      String.starts_with?(row["reason"] || "", "Go ticket selected") and
+        String.contains?(row["evidence"] || "", "launch.py go")
+
+    data = %{
+      go: selected,
+      unclaimed: selected,
+      slot_free: selected,
+      digest_matches: Digest.matches?(opts)
+    }
+
+    {:waiting, :go_ready, data,
+     [
+       "selection launch recorded #{selected}",
+       "historical Go, claim and capacity not independently recoverable",
+       "compiled digest currently matches #{data.digest_matches}"
+     ]}
+  end
+
+  # launch.py logs select and prepare in the same procedure. Row 1 reaches prepare
+  # via select; the select→prepare observation does not establish brief_written.
+  defp stage_input(%{"from" => "select"}, %{previous: %{"from" => "start"} = previous}, location),
+    do: stage_input(previous, @empty, location)
+
+  defp stage_input(%{"from" => from, "to" => "end", "reason" => reason}, _, _)
+       when reason in ["abandoned", "retired without a pull request"],
+       do: {default_state(from), :abandoned, %{}, ["abandon recorded"]}
+
+  defp stage_input(%{"from" => from, "reason" => @verified_merge}, _, _)
+       when from != "merge-approval",
+       do: {default_state(from), :merge_verified, %{}, ["merge verification logged"]}
+
+  defp stage_input(%{"from" => "review"} = row, ctx, location) do
+    {verdict, facts} = review_verdict(row, ctx, location)
+    {:reviewing, @review_events[verdict], %{}, facts}
+  end
+
+  defp stage_input(%{"from" => "design", "to" => "build"} = row, _, _) do
+    # Only the design-gated coordinator move attests the pick and relaunch.
+    picked = row["gate"] == "design-question"
+
+    facts =
+      if picked, do: ["design gate recorded true"], else: inferred("design gate recorded false")
+
+    {if(picked, do: :relaunching, else: :launching), :started, %{picked: picked}, facts}
+  end
+
+  defp stage_input(%{"from" => "design", "to" => "design", "reason" => reason}, _, _)
+       when is_binary(reason) do
+    if String.contains?(reason, "another round"),
+      do: {:design_pick, :revise, %{}, ["another design round requested"]},
+      else:
+        {:design_review, :verdict_findings, %{},
+         inferred("design findings implied by another round; historical verdict unavailable")}
+  end
+
+  defp stage_input(%{"from" => "try-it", "to" => to}, _, _) do
+    event = %{"build" => :try_failed, "publish" => :presented}[to]
+    fact = "try-it result implied by stage log"
+    {:trying, event, %{}, if(event, do: inferred(fact), else: [fact])}
+  end
+
+  defp stage_input(%{"from" => "publish", "to" => "review"}, ctx, _) do
+    case ctx.checks[{"publish", "gate"}] do
+      %{"result" => "fail"} ->
+        {:publishing, :gate_failed, %{}, ["publish gate failed"]}
+
+      _ ->
+        {:publishing, :conflict, %{},
+         inferred("publish returned to review; gate/conflict not independently recoverable")}
+    end
+  end
+
+  defp stage_input(%{"from" => "merge-approval", "to" => "review"} = row, ctx, _) do
+    changed = head(row) && head(ctx.previous) && head(row) != head(ctx.previous)
+
+    cond do
+      changed ->
+        {:awaiting_approve, :head_changed, %{},
+         ["return to review recorded", "published head changed"]}
+
+      row["reason"] == "review sent the work back to build" ->
+        {:awaiting_approve, :sent_back, %{},
+         ["return to review recorded", "send-back reason logged"]}
+
+      true ->
+        {:awaiting_approve, :sent_back, %{}, inferred("return to review recorded")}
+    end
+  end
+
+  defp stage_input(%{"from" => "merge-approval"} = row, ctx, _) do
+    current = head(ctx.previous)
+
+    approved =
+      if row["reason"] in @approval_reasons and pull(row) != nil and
+           pull(row) == pull(ctx.previous),
+         do: head(row)
+
+    {:awaiting_approve, :approved, %{current_head: current, approved_head: approved},
+     [
+       "approval head #{approved || "unrecoverable"}",
+       "published head #{current || "unrecoverable"}"
+     ]}
+  end
+
+  defp stage_input(%{"from" => "integrate", "to" => "review"}, ctx, _) do
+    regate = get_in(ctx.checks, [{"integrate", "gate"}, "result"])
+    {:merging, :merge_failed, %{regate: regate}, inferred("regate #{regate || "unrecoverable"}")}
+  end
+
+  defp stage_input(%{"from" => "prepare"}, _, _),
+    do:
+      {:launching, :started, %{},
+       ["start recorded; historical brief and design pick not independently recoverable"]}
+
+  defp stage_input(%{"from" => from, "to" => "review"} = row, _, location)
+       when from in ["build", "correct"] do
+    {state, event} = @boundary[from]
+    {state, event, %{}, report_facts(row, location)}
+  end
+
+  defp stage_input(%{"from" => from, "to" => to} = row, _, _)
+       when {from, to} in [
+              {"publish", "merge-approval"},
+              {"integrate", "close-out"},
+              {"close-out", "end"}
+            ] do
+    {state, event} = @boundary[from]
+    fact = "outcome recorded by coordinator"
+
+    recorded_reason = %{
+      "publish" => "pull request open for the owner's Approve",
+      "close-out" => "build retired"
+    }
+
+    facts =
+      if recorded_reason[from] && row["reason"] == recorded_reason[from],
+        do: [fact],
+        else: inferred(fact)
+
+    {state, event, %{}, facts}
+  end
+
+  defp stage_input(%{"from" => from}, _, _),
+    do: {default_state(from), nil, %{}, ["no recorded input for this change"]}
+
+  defp visibility(%{"labels" => labels} = docket) when is_list(labels) do
+    specified =
+      Regex.match?(
+        ~r/^## Visual change\s*\n\s*Specified[ \t]*\r?\n[ \t]*> [^\r\n]/m,
+        docket["body"] || ""
+      )
+
+    visible = "design" in labels or specified
+    {visible, specified, ["visible #{visible} (current ticket; past labels not recoverable)"]}
+  end
+
+  defp visibility(_), do: {nil, nil, ["visibility unrecoverable: ticket labels unavailable"]}
+
+  defp review_verdict(row, ctx, location) do
+    check = ctx.checks[{"review", "review"}]
+    expected = head(row) || head(ctx.previous)
+
+    cond do
+      check && expected && head(check) != expected ->
+        {nil, ["recorded review check names a different head"]}
+
+      check ->
+        {check["result"], ["verdict #{check["result"]} (stage check)"]}
+
+      verdict = linked_verdict(row, expected, location) ->
+        {verdict, ["verdict #{verdict} (linked review document)"]}
+
+      verdict =
+          %{
+            "correct" => "findings",
+            "build" => "sent-back",
+            "publish" => "pass",
+            "try-it" => "pass"
+          }[row["to"]] ->
+        {verdict,
+         inferred(
+           "verdict #{verdict} implied by next stage; historical review document unavailable"
+         )}
+
+      true ->
+        {nil, ["verdict unrecoverable"]}
+    end
+  end
+
+  defp linked_verdict(row, expected, {opts, repo, ticket}) when is_binary(expected) do
+    with [_, name] <- Regex.run(@doc_name, row["evidence"] || ""),
+         path = Path.join([repo, "builds", ticket, name]),
+         {:ok, %{type: :regular}} <- File.lstat(path),
+         {:ok, %{"verdict" => verdict, "ticket" => ^ticket, "head" => ^expected}} <-
+           Commands.yaml(opts, repo, path, "parse_frontmatter"),
+         true <- Map.has_key?(@review_events, verdict) do
+      verdict
+    else
+      _ -> nil
+    end
+  end
+
+  defp linked_verdict(_, _, _), do: nil
+
+  defp report_facts(row, {_opts, repo, ticket}) do
+    case Regex.run(~r/\b(report(?:-r[0-9]+)?\.md)\b/, row["evidence"] || "") do
+      [_, name] ->
+        if match?(
+             {:ok, %{type: :regular}},
+             File.lstat(Path.join([repo, "builds", ticket, name]))
+           ),
+           do: ["report #{name} linked and present; original contents cannot be verified"],
+           else: inferred("report recorded, but linked document unavailable")
+
+      _ ->
+        inferred("reported input implied by review entry; historical report not linked")
+    end
+  end
+
+  defp inferred(fact), do: [History.destination_inference_fact(), fact]
+
+  defp head(nil), do: nil
+  defp head(row), do: first_match(@head, row["head"] || row["evidence"] || "")
+  defp pull(nil), do: nil
+  defp pull(row), do: first_match(@pull, row["evidence"] || "")
+
+  defp first_match(regex, value) when is_binary(value),
+    do: Enum.at(Regex.run(regex, value) || [], 0)
+
+  defp first_match(_, _), do: nil
+end
