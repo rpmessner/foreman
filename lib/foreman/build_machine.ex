@@ -1,10 +1,10 @@
-# Generated from skills 7257323592d19c166c84a448be9e0b176471813b. Do not edit; run mix foreman.factory.generate.
-# Blueprint SHA-256: 38529f9bad57fefe271a927eeea88c5180e7a354eaa11948c9d9872f13a2af3e
+# Generated from skills 07ac1ce87acdef92ee3ef9590092029100a8d27b. Do not edit; run mix foreman.factory.generate.
+# Blueprint SHA-256: 44f709c8f8f9b188c54e7d10136f7a864ac7de0a1ee61ffc2a4e614ff7cb2bb5
 defmodule Foreman.BuildMachine do
   @moduledoc "Generated per-build transition table."
   use Foreman.Fsm
-  def pin, do: "7257323592d19c166c84a448be9e0b176471813b"
-  def digest, do: "38529f9bad57fefe271a927eeea88c5180e7a354eaa11948c9d9872f13a2af3e"
+  def pin, do: "07ac1ce87acdef92ee3ef9590092029100a8d27b"
+  def digest, do: "44f709c8f8f9b188c54e7d10136f7a864ac7de0a1ee61ffc2a4e614ff7cb2bb5"
 
   initial(:waiting)
   state(:waiting)
@@ -70,6 +70,8 @@ defmodule Foreman.BuildMachine do
   guard(:clear)
   guard(:not_visible_or_picked_or_specified)
   guard(:visible_and_not_picked)
+  guard(:review_required_or_visible)
+  guard(:review_not_required_and_non_visible)
   guard(:visible)
   guard(:not_visible)
   guard(:approve_names_current_head)
@@ -91,12 +93,12 @@ defmodule Foreman.BuildMachine do
     :launch_design_round,
     :log_review,
     :start_reviewer,
+    :start_pr_writer,
     :start_answerer,
     :relay_answer,
     :log_try_it,
     :start_presenter,
     :log_publish,
-    :start_pr_writer,
     :launch_fix_round_with_stuck_review_model_policy,
     :launch_sent_back_round,
     :publish_with_brief_gates,
@@ -210,7 +212,16 @@ defmodule Foreman.BuildMachine do
   transition(:reported,
     from: :building,
     to: :reviewing,
+    guard: :review_required_or_visible,
     do: [log_review: nil, start_reviewer: nil],
+    notes: [actor: :world]
+  )
+
+  transition(:reported,
+    from: :building,
+    to: :writing_pr,
+    guard: :review_not_required_and_non_visible,
+    do: [start_pr_writer: nil],
     notes: [actor: :world]
   )
 
@@ -639,7 +650,7 @@ defmodule Foreman.BuildMachine do
     notes: [generated_from: "spec row 35"]
   )
 
-  transition([:reported, :question],
+  transition([:reported],
     from: [
       :briefing,
       :launching,
@@ -647,6 +658,7 @@ defmodule Foreman.BuildMachine do
       :design_pick,
       :rebriefing,
       :relaunching,
+      :building,
       :reviewing,
       :trying,
       :writing_pr,
@@ -722,6 +734,29 @@ defmodule Foreman.BuildMachine do
       :building,
       :reviewing,
       :correcting,
+      :trying,
+      :writing_pr,
+      :publishing,
+      :awaiting_approve,
+      :merging,
+      :closing,
+      :asked,
+      :held
+    ],
+    to: :held,
+    do: [log_hold: nil, docket_hold: nil, start_recovery: nil],
+    notes: [generated_from: "spec row 35"]
+  )
+
+  transition([:question],
+    from: [
+      :briefing,
+      :launching,
+      :design_review,
+      :design_pick,
+      :rebriefing,
+      :relaunching,
+      :reviewing,
       :trying,
       :writing_pr,
       :publishing,
@@ -945,6 +980,12 @@ defmodule Foreman.BuildMachine do
 
   def visible_and_not_picked(data, payload),
     do: Foreman.BuildGuards.check(:visible_and_not_picked, data, payload)
+
+  def review_required_or_visible(data, payload),
+    do: Foreman.BuildGuards.check(:review_required_or_visible, data, payload)
+
+  def review_not_required_and_non_visible(data, payload),
+    do: Foreman.BuildGuards.check(:review_not_required_and_non_visible, data, payload)
 
   def visible(data, payload), do: Foreman.BuildGuards.check(:visible, data, payload)
   def not_visible(data, payload), do: Foreman.BuildGuards.check(:not_visible, data, payload)

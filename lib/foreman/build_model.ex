@@ -138,7 +138,7 @@ defmodule Foreman.BuildModel do
 
     "Choose(#{quote_value(state)}, #{quote_value(event)}, #{dest}, #{quote_value(notes[:via] || "none")}, " <>
       "#{if notes[:reenter], do: "TRUE", else: "FALSE"}, " <>
-      "#{if notes[:generated_from], do: "TRUE", else: "FALSE"}, #{Enum.join(checks ++ allowed, " /\\ ")})"
+      "#{if notes[:generated_from], do: "TRUE", else: "FALSE"}, target, #{Enum.join(checks ++ allowed, " /\\ ")})"
   end
 
   defp bind_payload(event), do: "\\E target \\in Payloads(#{quote_value(event)}): "

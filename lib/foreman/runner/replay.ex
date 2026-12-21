@@ -77,7 +77,8 @@ defmodule Foreman.Runner.Replay do
     clear = is_nil(ctx.hold) or resumed?(ctx)
     data = %{clear: clear, visible: visible, specified: specified}
     {state, event, extra, facts} = input(stage, ctx, location)
-    data = Map.merge(data, extra)
+    {routing, routing_facts} = report_routing(stage, docket, visible)
+    data = data |> Map.merge(extra) |> Map.merge(routing)
 
     to =
       if state && event do
@@ -93,7 +94,7 @@ defmodule Foreman.Runner.Replay do
      [
        "input #{event || "unrecognised"}",
        "state #{state || "unrecoverable"}",
-       "clear #{clear}" | visibility_facts ++ facts
+       "clear #{clear}" | visibility_facts ++ facts ++ routing_facts
      ]}
   end
 
@@ -281,6 +282,9 @@ defmodule Foreman.Runner.Replay do
       {:launching, :started, %{},
        ["start recorded; historical brief and design pick not independently recoverable"]}
 
+  defp stage_input(%{"from" => "build", "to" => "publish"}, _, _),
+    do: {:building, :reported, %{}, []}
+
   defp stage_input(%{"from" => from, "to" => "review"} = row, _, location)
        when from in ["build", "correct"] do
     {state, event} = @boundary[from]
@@ -311,6 +315,20 @@ defmodule Foreman.Runner.Replay do
 
   defp stage_input(%{"from" => from}, _, _),
     do: {default_state(from), nil, %{}, ["no recorded input for this change"]}
+
+  defp report_routing(%{"from" => "build", "to" => "publish"} = row, docket, visible) do
+    # Dispatch writes this reason and head only after gates pass on the skip path.
+    # It does not persist the Docket reply, so never use today's routing as proof.
+    if visible == false and is_binary(head(row)) and row["reason"] == "gates pass; publishing" and
+         Regex.match?(~r/^## Visual change[ \t]*\r?\n\s*No[ \t]*\r?$/m, docket["body"] || "") do
+      {%{needs_review: false},
+       inferred("no review implied by dispatch's skip reason; routing not recorded")}
+    else
+      {%{}, ["no recoverable routing that justifies skipping review"]}
+    end
+  end
+
+  defp report_routing(_, _, _), do: {%{}, []}
 
   defp visibility(%{"labels" => labels} = docket) when is_list(labels) do
     specified =
