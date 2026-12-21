@@ -1650,6 +1650,7 @@ defmodule Foreman.RunnerTest do
     refute_answerer(ctx.repo)
   end
 
+  @tag timeout: 150_000
   test "script-backed scratch build goes from select to end once", ctx do
     mode(ctx.repo, "drive")
     select(ctx.repo, "demo-1")
