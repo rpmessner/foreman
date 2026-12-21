@@ -19,6 +19,9 @@ defmodule Foreman.Runner.Lines do
   def agent(opts, repo, ticket, worker, address),
     do: emit(opts, repo, ticket, "AGENT #{worker} #{address}")
 
+  def question_ignored(opts, repo, ticket, reason),
+    do: emit(opts, repo || "runner", ticket || "?", "QUESTION ignored: #{reason}")
+
   def pr(opts, repo, ticket, url), do: emit(opts, repo, ticket, "PR #{url}")
 
   def watch_issue(opts, repo, ticket, action, reason),

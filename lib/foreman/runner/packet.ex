@@ -64,7 +64,7 @@ defmodule Foreman.Runner.Packet do
     end
   end
 
-  defp packet_path(ctx, worker, round),
+  def packet_path(ctx, worker, round),
     do: Path.join([dir(ctx), "evidence", "runner-#{worker}-#{round}.md"])
 
   defp instructions("briefer", _ctx) do

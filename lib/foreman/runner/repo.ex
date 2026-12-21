@@ -6,7 +6,7 @@ defmodule Foreman.Runner.Repo do
   alias Foreman.Runner.Repo.Reader
 
   def start_link(args), do: Supervisor.start_link(__MODULE__, args)
-  def read(pid), do: GenServer.cast(Runner.child(pid, Reader), :read)
+  def read(pid, question \\ nil), do: GenServer.cast(Runner.child(pid, Reader), {:read, question})
   def snapshot(pid), do: GenServer.call(Runner.child(pid, Reader), :snapshot, :infinity)
 
   @impl true
@@ -20,7 +20,7 @@ defmodule Foreman.Runner.Repo.Reader do
   use GenServer
 
   alias Foreman.{RepoMachine, Runner}
-  alias Foreman.Runner.{Build, Digest, Records, RepoFacts}
+  alias Foreman.Runner.{Build, Digest, Lines, Records, RepoFacts}
 
   def start_link(args), do: GenServer.start_link(__MODULE__, args)
 
@@ -38,7 +38,7 @@ defmodule Foreman.Runner.Repo.Reader do
   end
 
   @impl true
-  def handle_cast(:read, state) do
+  def handle_cast({:read, question}, state) do
     supervisor = Runner.child(state.parent, DynamicSupervisor)
     facts = RepoFacts.read(state.opts, state.path)
     {mode, []} = RepoMachine.step(state.mode, :reconcile, facts)
@@ -56,6 +56,14 @@ defmodule Foreman.Runner.Repo.Reader do
       |> Map.merge(candidates(queue))
       |> Map.merge(Records.read(state.opts, state.path, mode))
 
+    case question do
+      {ticket, _} when not is_map_key(records, ticket) ->
+        ignore_question(state, ticket, "build record disappeared")
+
+      _ ->
+        :ok
+    end
+
     watch_mode = if facts.watch_confirmed?, do: mode, else: :unconfirmed
 
     tickets =
@@ -72,8 +80,32 @@ defmodule Foreman.Runner.Repo.Reader do
         baseline? = state.initial? or (is_pid(previous_pid) and previous_pid != pid)
         Build.watch(pid, watch_mode, baseline?, tickets)
         drive? = mode == :driving and match?({:ok, _}, observations)
-        event = Build.observe(pid, record, drive?)
-        mode = if drive? and event != nil, do: claim(state, mode, pid, ticket, event), else: mode
+
+        text =
+          case question do
+            {^ticket, text} when drive? ->
+              text
+
+            {^ticket, _} ->
+              ignore_question(state, ticket, question_refusal(facts, mode))
+              nil
+
+            _ ->
+              nil
+          end
+
+        mode =
+          case Build.observe(pid, record, drive?, text) do
+            {:ignored_question, reason} ->
+              ignore_question(state, ticket, reason)
+              mode
+
+            event when drive? and event != nil ->
+              claim(state, mode, pid, ticket, event)
+
+            _ ->
+              mode
+          end
 
         {Map.put(builds, ticket, pid), mode}
       end)
@@ -116,15 +148,43 @@ defmodule Foreman.Runner.Repo.Reader do
           do: Map.put(data, :digest_matches, Digest.matches?(state.opts)),
           else: data
 
-      Build.step(pid, event, Map.put(data, :clear, true))
+      case Build.step(pid, event, Map.put(data, :clear, true)) do
+        {:error, :records_changed} when event == :question ->
+          ignore_question(state, ticket, "build records changed before the claim")
+
+        _ ->
+          :ok
+      end
     else
-      _ when event == :retired and not is_map_key(data, :follow_up) -> Build.observe_end(pid)
-      _ -> :ok
+      _ when event == :question and held ->
+        ignore_question(state, ticket, "ticket is held or its hold could not be checked")
+
+      _ when event == :question ->
+        {fresh_mode, []} = RepoMachine.step(mode, :reconcile, fresh)
+        ignore_question(state, ticket, question_refusal(fresh, fresh_mode))
+
+      _ when event == :retired and not is_map_key(data, :follow_up) ->
+        Build.observe_end(pid)
+
+      _ ->
+        :ok
     end
 
     {mode, []} = RepoMachine.step(mode, :reconcile, fresh)
     mode
   end
+
+  defp ignore_question(state, ticket, reason),
+    do: Lines.question_ignored(state.opts, state.path, ticket, reason)
+
+  defp question_refusal(%{parked: true}, _mode), do: "repo is parked"
+  defp question_refusal(_facts, :paused), do: "repo is paused"
+
+  defp question_refusal(%{coordinator: true, watch_confirmed?: true}, _mode),
+    do: "repo has a live coordinator"
+
+  defp question_refusal(_facts, :watching), do: "repo is watching"
+  defp question_refusal(_facts, :driving), do: "repo observations are unavailable"
 
   defp attach_observations({:ok, record}, {:ok, observed}, ticket) do
     docket_ticket = observed.tickets[ticket]

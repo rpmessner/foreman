@@ -171,7 +171,9 @@ defmodule Foreman.Runner.Hold do
     evidence = "## Interrupted build\n\n```json\n#{JSON.encode!(hold)}\n```\n"
 
     evidence =
-      evidence <> instruction_evidence(ctx.ticket, instruction) <> stopped_screen(opts, ctx)
+      evidence <>
+        question_evidence(ctx) <>
+        instruction_evidence(ctx.ticket, instruction) <> stopped_screen(opts, ctx)
 
     ctx = Map.put(ctx, :packet_evidence, evidence)
     Drive.start_recovery(opts, ctx, head)
@@ -306,6 +308,31 @@ defmodule Foreman.Runner.Hold do
       error -> error
     end
   end
+
+  defp question_evidence(%{from: :asked} = ctx) do
+    round =
+      Enum.find_value(ctx.record[:phase_runner] || [], fn
+        %{"kind" => "agent", "worker" => "answerer", "round" => round}
+        when is_integer(round) and round > 0 ->
+          round
+
+        _ ->
+          nil
+      end)
+
+    packet =
+      if round, do: " See the answerer packet at #{Packet.packet_path(ctx, "answerer", round)}."
+
+    """
+
+    ## Unanswered build question
+
+    The question was not resolved by the runner.#{packet} Check Docket for an owner answer or open ask.
+    Do not treat an answerer result as authority to relay an answer. Resume only at `#{ctx.data.return_to}`.
+    """
+  end
+
+  defp question_evidence(_ctx), do: ""
 
   defp stopped_screen(opts, ctx) do
     address =

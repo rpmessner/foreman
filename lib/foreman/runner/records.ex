@@ -72,11 +72,11 @@ defmodule Foreman.Runner.Records do
          {:ok, text} <- File.read(path),
          {:ok, log} <- parse_log(text),
          {:ok, stage_state} <- stage_state(log),
-         {:ok, extra} <- current_facts(stage_state, log, opts, repo, ticket, dir) do
-      state = recovered_state(stage_state, log.recovery)
-
+         {state, question} <-
+           question_state(recovered_state(stage_state, log.recovery), log, opts),
+         {:ok, extra} <- current_facts(state, log, opts, repo, ticket, dir) do
       {:ok,
-       Map.merge(extra, %{
+       Map.merge(Map.merge(extra, question), %{
          state: state,
          follow_up_pending?: state == :done and follow_up_pending?(log.runner),
          fields: Foreman.Runner.Packet.fields_in(text),
@@ -161,7 +161,13 @@ defmodule Foreman.Runner.Records do
         {:ok, %{log | hold: hold, hold_runner: [], recovery: nil}}
 
       {:ok, %{"kind" => "event", "event" => "recovery", "outcome" => "resume"} = recovery} ->
-        {:ok, %{log | hold: nil, recovery: Map.put(recovery, :hold, log.hold)}}
+        {:ok,
+         %{
+           log
+           | hold: nil,
+             recovery: Map.put(recovery, :hold, log.hold),
+             phase_runner: resume_phase(log, recovery)
+         }}
 
       {:ok, %{"kind" => "event", "event" => "recovery", "outcome" => "owner"} = recovery} ->
         {:ok, %{log | recovery: recovery}}
@@ -175,6 +181,14 @@ defmodule Foreman.Runner.Records do
   end
 
   defp parse_line(_, log), do: {:ok, log}
+
+  defp resume_phase(%{hold: %{"state" => state}, phase_runner: phase}, %{"resume_at" => state})
+       when state in ["designing", "building", "correcting"],
+       do: Enum.reject(phase, &answerer_agent?/1)
+
+  defp resume_phase(log, _recovery), do: log.phase_runner
+
+  defp answerer_agent?(entry), do: match?(%{"kind" => "agent", "worker" => "answerer"}, entry)
 
   defp follow_up_pending?(runner) do
     Enum.any?(
@@ -218,6 +232,17 @@ defmodule Foreman.Runner.Records do
       do: {:ok, %{}},
       else: stage_facts(state, log, opts, repo, ticket, dir)
   end
+
+  defp question_state(state, log, opts) when state in [:designing, :building, :correcting] do
+    if not opts[:observe_only] and
+         Enum.any?(log.phase_runner, &answerer_agent?/1) do
+      {:asked, %{return_to: state}}
+    else
+      {state, %{}}
+    end
+  end
+
+  defp question_state(state, _log, _opts), do: {state, %{}}
 
   defp stage_facts(:reviewing, log, opts, repo, ticket, dir) do
     if not opts[:observe_only] and not Keyword.has_key?(opts, :effects) and
