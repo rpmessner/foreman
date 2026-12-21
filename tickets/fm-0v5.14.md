@@ -2,7 +2,7 @@
 id: fm-0v5.14
 title: "Bump the blueprint pin for the narrowed recovery row"
 type: task
-status: open
+status: closed
 priority: 0
 parent: fm-0v5
 blocked_by: []
@@ -11,9 +11,9 @@ supersedes: []
 discovered_from: null
 labels: []
 created: 2026-12-20
-closed: null
-close_reason: null
-stage: "review"
+closed: 2026-12-20
+close_reason: "PR 12 merged as 1556ac5 at approved head 0e2ed04. mix precommit on main: 112 tests, 0 failures, model check holds. Pin is skills e747149, digest 0b340d3d; only row 37 changed."
+stage: "end"
 ---
 
 ## For you
