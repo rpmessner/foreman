@@ -78,7 +78,7 @@ defmodule Foreman.Runner.Commands do
 
   def line(opts, cwd, command, effect), do: command(opts, cwd, command, effect)
 
-  def tally(opts, cwd, paths), do: loop_record(opts, cwd, ["tally" | paths], :read_only)
+  def tally(opts, cwd, paths), do: loop_record(opts, cwd, ["tally", "--json" | paths], :read_only)
 
   def watch(opts, cwd, ticket, fields) do
     loop_record(

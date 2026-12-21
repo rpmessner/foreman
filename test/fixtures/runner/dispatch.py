@@ -64,8 +64,10 @@ if name == "loop_record.py" and args[:1] == ["tally"]:
     sys.exit(0)
 if name == "launch.py" and args[:1] == ["prepare"]:
     build_name = args[args.index("--name") + 1]
-    if not re.fullmatch(r"[a-z0-9]+(-[a-z0-9]+)*", build_name):
-        print("launch: expected a kebab-case build name", file=sys.stderr)
+    ticket = args[1]
+    if not re.fullmatch(re.escape(ticket) + r"-[a-z0-9]+(?:-[a-z0-9]+)*", build_name):
+        print("launch: expected build name <ticket id>-<slug> with a lowercase kebab-case slug, "
+              f"for example {ticket}-build", file=sys.stderr)
         sys.exit(2)
 if key not in answers:
     sys.exit("unexpected argv: " + key)
