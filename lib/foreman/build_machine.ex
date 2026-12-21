@@ -1,10 +1,10 @@
-# Generated from skills e74714941c9915f64af6933a58939f9c992dc14b. Do not edit; run mix foreman.factory.generate.
-# Blueprint SHA-256: 0b340d3d4ed3edcda2f8ea15ee25ff0330f745a4071f462c9e0d55d7bb4a624f
+# Generated from skills 7257323592d19c166c84a448be9e0b176471813b. Do not edit; run mix foreman.factory.generate.
+# Blueprint SHA-256: 38529f9bad57fefe271a927eeea88c5180e7a354eaa11948c9d9872f13a2af3e
 defmodule Foreman.BuildMachine do
   @moduledoc "Generated per-build transition table."
   use Foreman.Fsm
-  def pin, do: "e74714941c9915f64af6933a58939f9c992dc14b"
-  def digest, do: "0b340d3d4ed3edcda2f8ea15ee25ff0330f745a4071f462c9e0d55d7bb4a624f"
+  def pin, do: "7257323592d19c166c84a448be9e0b176471813b"
+  def digest, do: "38529f9bad57fefe271a927eeea88c5180e7a354eaa11948c9d9872f13a2af3e"
 
   initial(:waiting)
   state(:waiting)
@@ -104,7 +104,6 @@ defmodule Foreman.BuildMachine do
     :start_reviewer_with_log,
     :approved,
     :run_guarded_merge,
-    :regate,
     :sync_main,
     :install,
     :retire_close,
@@ -329,7 +328,7 @@ defmodule Foreman.BuildMachine do
     from: :merging,
     to: :merging,
     guard: [:clear, :regate_passes],
-    do: [regate: nil, approved: nil],
+    do: [approved: nil],
     notes: [actor: :runner]
   )
 

@@ -366,8 +366,6 @@ defmodule Foreman.Runner.Drive do
   def run({:run_guarded_merge, _}, ctx, opts),
     do: Integration.merge(opts, ctx, ctx.data.merge_line)
 
-  def run({:regate, _}, %{data: %{regate: "pass"}}, _opts), do: {:ok, []}
-
   def run({:sync_main, _}, ctx, opts), do: script(opts, ctx, "sync-main.py", ["."]) |> done()
 
   def run({:install, _}, ctx, opts) do
