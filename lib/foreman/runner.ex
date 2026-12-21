@@ -14,8 +14,8 @@ defmodule Foreman.Runner do
     )
   end
 
-  @doc "Queue a read; the message text is never evidence."
-  def wake(runner, line) when is_binary(line), do: send(child(runner, Poller), :wake)
+  @doc "Queue a read with an optional build question; other messages only wake."
+  def wake(runner, line) when is_binary(line), do: send(child(runner, Poller), {:line, line})
 
   @doc "Trigger the same read as a scheduled poll, without changing the timer."
   def poll(runner), do: send(child(runner, Poller), :wake)
@@ -39,7 +39,7 @@ defmodule Foreman.Runner.Poller do
   @moduledoc false
   use GenServer
   alias Foreman.Runner
-  alias Foreman.Runner.{Commands, Digest, Repo}
+  alias Foreman.Runner.{Commands, Digest, Lines, Question, Repo}
 
   def start_link(args), do: GenServer.start_link(__MODULE__, args)
 
@@ -56,7 +56,7 @@ defmodule Foreman.Runner.Poller do
 
   @impl true
   def handle_call(:repos, _from, state), do: {:reply, state.repos, state}
-  def handle_call(:wake, _from, state), do: {:reply, :ok, read(state)}
+  def handle_call({:line, line}, _from, state), do: {:reply, :ok, read(state, line)}
 
   @impl true
   def handle_info(:tick, state) do
@@ -71,6 +71,7 @@ defmodule Foreman.Runner.Poller do
   end
 
   def handle_info(:wake, state), do: {:noreply, read(state)}
+  def handle_info({:line, line}, state), do: {:noreply, read(state, line)}
   def handle_info({ref, _}, %{input: %Task{ref: ref}} = state), do: {:noreply, state}
 
   def handle_info({:DOWN, ref, :process, _, _}, %{input: %Task{ref: ref}} = state),
@@ -81,18 +82,19 @@ defmodule Foreman.Runner.Poller do
       poller = self()
 
       Task.async(fn ->
-        Enum.each(IO.stream(input, :line), fn _line ->
-          GenServer.call(poller, :wake, :infinity)
+        Enum.each(IO.stream(input, :line), fn line ->
+          GenServer.call(poller, {:line, line}, :infinity)
         end)
       end)
     end
   end
 
-  defp read(state) do
+  defp read(state, line \\ nil) do
     Digest.matches?(state.opts)
 
     case Commands.repos(state.opts) do
       {:ok, paths} ->
+        question = route_question(state.opts, paths, line)
         supervisor = Runner.child(state.parent, DynamicSupervisor)
 
         Enum.each(Map.drop(state.repos, paths), fn {_path, pid} ->
@@ -103,14 +105,26 @@ defmodule Foreman.Runner.Poller do
           Map.new(paths, fn path ->
             pid = repo_pid(supervisor, path, state)
 
-            Repo.read(pid)
+            case question do
+              {:question, ^path, ticket, text} -> Repo.read(pid, {ticket, text})
+              _ -> Repo.read(pid)
+            end
+
             {path, pid}
           end)
 
         %{state | repos: repos}
 
       {:error, _reason} ->
+        route_question(state.opts, :unavailable, line)
         state
+    end
+  end
+
+  defp route_question(opts, paths, line) do
+    case Question.route(paths, line) do
+      {:ignored, ticket, reason} -> Lines.question_ignored(opts, nil, ticket, reason)
+      result -> result
     end
   end
 
