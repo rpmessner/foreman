@@ -93,6 +93,28 @@ defmodule Foreman.FactoryGeneratorTest do
     assert opts[:notes][:generated_from] == "spec row 35"
   end
 
+  test "report guards are complementary and skip only for a known non-visible no-review build" do
+    for routing <- [true, false, nil, 0], visible <- [true, false, nil] do
+      data = %{needs_review: routing, visible: visible}
+      skip? = routing === false and visible === false
+
+      assert {BuildMachine.review_required_or_visible(data, nil),
+              BuildMachine.review_not_required_and_non_visible(data, nil)} == {!skip?, skip?}
+
+      expected =
+        if skip?,
+          do: {:writing_pr, [start_pr_writer: nil]},
+          else: {:reviewing, [log_review: nil, start_reviewer: nil]}
+
+      assert BuildMachine.step(:building, :reported, data) == expected
+    end
+  end
+
+  test "a passing regate retries approval without a regate effect" do
+    assert BuildMachine.step(:merging, :merge_failed, %{clear: true, regate: "pass"}) ==
+             {:merging, [approved: nil]}
+  end
+
   test "agent recovery resumes at the interrupted state" do
     assert BuildMachine.step(:held, :recovery_resume, %{return_to: :reviewing, target: :reviewing}) ==
              {:reviewing, [docket_release: nil, log_recovery: nil]}

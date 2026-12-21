@@ -3,7 +3,7 @@ defmodule Foreman.Runner.Build do
   use GenServer, restart: :temporary
 
   alias Foreman.BuildMachine
-  alias Foreman.Runner.{Drive, Effects, Integration, Lines, Records, Watch}
+  alias Foreman.Runner.{Drive, Effects, Integration, Lines, Question, Records, Watch}
 
   @stages %{
     waiting: "start",
@@ -29,8 +29,8 @@ defmodule Foreman.Runner.Build do
 
   def start_link(args), do: GenServer.start_link(__MODULE__, args)
 
-  def observe(pid, record, driving?),
-    do: GenServer.call(pid, {:observe, record, driving?}, :infinity)
+  def observe(pid, record, driving?, question \\ nil),
+    do: GenServer.call(pid, {:observe, record, driving?, question}, :infinity)
 
   def watch(pid, mode, initial?, docket_ticket),
     do: GenServer.call(pid, {:watch, mode, initial?, docket_ticket}, :infinity)
@@ -55,7 +55,7 @@ defmodule Foreman.Runner.Build do
 
   @impl true
   def handle_call(
-        {:observe, {:ok, %{state: :done, stage: %{"from" => "close-out"}} = record}, true},
+        {:observe, {:ok, %{state: :done, stage: %{"from" => "close-out"}} = record}, true, nil},
         _from,
         %{view: %{state: :closing}} = state
       ) do
@@ -64,7 +64,7 @@ defmodule Foreman.Runner.Build do
     {:reply, event, state}
   end
 
-  def handle_call({:observe, record, driving?}, _from, state) do
+  def handle_call({:observe, record, driving?, question}, _from, state) do
     state = reconcile(state, record)
 
     state =
@@ -72,7 +72,7 @@ defmodule Foreman.Runner.Build do
         do: %{state | view: %{state: :closing}},
         else: state
 
-    event = if driving? and match?({:ok, _}, record), do: next_event(state)
+    event = observed_event(state, record, driving?, question)
     {:reply, event, state}
   end
 
@@ -149,7 +149,13 @@ defmodule Foreman.Runner.Build do
                 else: Atom.to_string(event)
 
             log_transition(state, event, next, reason)
-            {:reply, :ok, %{state | view: %{state: next}, pending: pending}}
+
+            view =
+              if event == :question,
+                do: %{state: next, return_to: state.view.state},
+                else: %{state: next}
+
+            {:reply, :ok, %{state | view: view, pending: pending}}
 
           {:error, reason} ->
             # An effect may have acted already. Never blindly replay the row.
@@ -212,12 +218,20 @@ defmodule Foreman.Runner.Build do
   defp reconcile(
          %{view: %{state: :publishing}} = state,
          {:ok, %{state: :awaiting_approve} = record}
-       ),
-       do: %{state | record: record}
+       ) do
+    if state.record.stage["to"] == "build" do
+      for %{"from" => "build", "to" => "publish"} = row <-
+            Enum.drop(record.stages, length(state.record.stages)) do
+        Lines.stage(state.opts, state.repo, state.ticket, "build", "publish", row["reason"])
+      end
+    end
+
+    %{state | record: record}
+  end
 
   defp reconcile(state, {:ok, record}) do
     log_observed_stages(state, record)
-    %{state | view: %{state: record.state}, record: record}
+    %{state | view: Map.take(record, [:state, :return_to]), record: record}
   end
 
   defp record_hold(state, record, hold) do
@@ -228,18 +242,43 @@ defmodule Foreman.Runner.Build do
     %{state | view: view, record: record}
   end
 
-  defp next_event(%{record: %{questions: questions}} = state) do
-    if Enum.any?(questions, &(&1["status"] in ["open", "needs_evidence"])),
-      do: nil,
-      else: event_for(state)
+  defp observed_event(state, {:ok, _}, true, nil), do: next_event(state)
+
+  defp observed_event(%{view: %{state: from}} = state, {:ok, record}, true, question)
+       when is_binary(question) do
+    cond do
+      from not in [:designing, :building, :correcting] ->
+        {:ignored_question, "build is in #{from}"}
+
+      open_question?(state) ->
+        {:ignored_question, "ticket already has an open Docket question"}
+
+      true ->
+        case Question.read_text(question, get_in(record, [:fields, "Worktree"]), state.ticket) do
+          {:ok, text} -> {:question, %{question: text}}
+          {:error, reason} -> {:ignored_question, reason}
+        end
+    end
   end
 
-  defp next_event(state), do: event_for(state)
+  defp observed_event(_state, _record, true, question) when is_binary(question),
+    do: {:ignored_question, "build records could not be read"}
+
+  defp observed_event(_state, _record, _driving?, _question), do: nil
+
+  defp next_event(%{view: %{state: :asked}} = state), do: event_for(state)
+  defp next_event(state), do: if(not open_question?(state), do: event_for(state))
+
+  defp open_question?(state) do
+    Enum.any?(state.record[:questions] || [], &(&1["status"] in ["open", "needs_evidence"]))
+  end
 
   defp event_for(%{view: %{state: :waiting}}), do: :go_ready
 
-  defp event_for(%{view: %{state: state}, record: %{report?: true}})
-       when state in [:building, :correcting], do: :reported
+  defp event_for(%{view: %{state: :building}, record: %{report?: true}} = state),
+    do: Drive.reported(state.opts, state.repo, state.ticket)
+
+  defp event_for(%{view: %{state: :correcting}, record: %{report?: true}}), do: :reported
 
   defp event_for(%{view: %{state: from}} = state) do
     if not Keyword.has_key?(state.opts, :effects) do
@@ -332,6 +371,9 @@ defmodule Foreman.Runner.Build do
     Lines.stage(state.opts, state.repo, state.ticket, "start", "select", reason)
     Lines.stage(state.opts, state.repo, state.ticket, "select", "prepare", reason)
   end
+
+  # The writer starts before the publish gates; dispatch records publish after they pass.
+  defp log_transition(%{view: %{state: :building}}, :reported, :writing_pr, _reason), do: :ok
 
   defp log_transition(state, _event, next, reason), do: log_stage(state, next, reason)
 

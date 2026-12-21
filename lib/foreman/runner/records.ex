@@ -71,10 +71,11 @@ defmodule Foreman.Runner.Records do
     with {:ok, %{type: :regular}} <- File.lstat(path),
          {:ok, text} <- File.read(path),
          {:ok, log} <- parse_log(text),
-         {:ok, state} <- stage_state(log),
+         {:ok, stage_state} <- stage_state(log),
+         {state, question} <- internal_state(stage_state, log, opts),
          {:ok, extra} <- stage_facts(state, log, opts, repo, ticket, dir) do
       {:ok,
-       Map.merge(extra, %{
+       Map.merge(Map.merge(extra, question), %{
          state: state,
          follow_up_pending?: state == :done and follow_up_pending?(log.runner),
          fields: Foreman.Runner.Packet.fields_in(text),
@@ -169,6 +170,31 @@ defmodule Foreman.Runner.Records do
       ok -> ok
     end
   end
+
+  defp internal_state(:building, log, opts) do
+    if not opts[:observe_only] and
+         Enum.any?(
+           log.phase_runner,
+           &match?(%{"kind" => "agent", "worker" => "writer", "inputs" => ["publish" | _]}, &1)
+         ) do
+      {:writing_pr, %{}}
+    else
+      question_state(:building, log, opts)
+    end
+  end
+
+  defp internal_state(state, log, opts), do: question_state(state, log, opts)
+
+  defp question_state(state, log, opts) when state in [:designing, :building, :correcting] do
+    if not opts[:observe_only] and
+         Enum.any?(log.phase_runner, &match?(%{"kind" => "agent", "worker" => "answerer"}, &1)) do
+      {:asked, %{return_to: state}}
+    else
+      {state, %{}}
+    end
+  end
+
+  defp question_state(state, _log, _opts), do: {state, %{}}
 
   defp stage_facts(:reviewing, log, opts, repo, ticket, dir) do
     if not opts[:observe_only] and not Keyword.has_key?(opts, :effects) and

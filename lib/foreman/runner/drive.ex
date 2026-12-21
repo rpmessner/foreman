@@ -2,8 +2,8 @@ defmodule Foreman.Runner.Drive do
   @moduledoc false
   @behaviour Foreman.Runner.Effects
 
-  alias Foreman.RepoMachine
-  alias Foreman.Runner.{AgentResult, Commands, Effects, Integration, Packet, RepoFacts}
+  alias Foreman.{BuildGuards, RepoMachine}
+  alias Foreman.Runner.{AgentResult, Commands, Effects, Integration, Packet, Question, RepoFacts}
 
   def observe(_opts, %{from: :briefing, record: %{fields: %{"Launch" => _}}}) do
     {:launch_failed,
@@ -33,6 +33,16 @@ defmodule Foreman.Runner.Drive do
     end
   end
 
+  def observe(opts, %{from: :asked} = ctx) do
+    active = put_in(ctx.record.runner, ctx.record.phase_runner)
+
+    case agent_result(opts, active, "answerer") do
+      {:result, _result} -> {:no_row, %{reason: Question.unavailable()}}
+      {:failure, event, reason} -> {event, %{reason: reason}}
+      _ -> nil
+    end
+  end
+
   def observe(opts, %{from: :reviewing} = ctx) do
     review = put_in(ctx.record.runner, ctx.record.phase_runner)
 
@@ -46,10 +56,16 @@ defmodule Foreman.Runner.Drive do
   def observe(opts, %{from: :writing_pr} = ctx) do
     case writer_result(opts, ctx, "publish") do
       {:result, result} ->
-        if recorded?(ctx, "writer", result, "pr-written") do
-          {:result_unknown, %{reason: "result unknown: check publication for #{ctx.ticket}"}}
-        else
-          {:pr_written, %{result: result}}
+        cond do
+          recorded?(ctx, "writer", result, "pr-written") ->
+            {:result_unknown, %{reason: "result unknown: check publication for #{ctx.ticket}"}}
+
+          ctx.record.stage["to"] == "build" and not may_still_skip_review?(opts, ctx) ->
+            {:no_row,
+             %{reason: "review routing or visibility no longer allows publishing without review"}}
+
+          true ->
+            {:pr_written, %{result: result}}
         end
 
       {:failure, event, reason} ->
@@ -203,6 +219,27 @@ defmodule Foreman.Runner.Drive do
     )
   end
 
+  def reported(opts, repo, ticket) do
+    needs_review = RepoFacts.needs_review(opts, repo)
+
+    # Unlike `docket ls`, `show` includes the parsed visibility of the ticket.
+    visual =
+      with false <- needs_review,
+           {:ok, %{"id" => ^ticket} = shown} <-
+             Commands.docket(opts, repo, ["show", ticket, "--json"]) do
+        visibility(shown)
+      else
+        _ -> %{}
+      end
+
+    {:reported, Map.put(visual, :needs_review, needs_review)}
+  end
+
+  defp may_still_skip_review?(opts, ctx) do
+    {:reported, data} = reported(opts, ctx.repo, ctx.ticket)
+    BuildGuards.check(:review_not_required_and_non_visible, data, nil)
+  end
+
   defp visibility(%{"visual" => "no"}), do: %{visible: false}
   defp visibility(%{"visual" => "specified"}), do: %{visible: true, specified: true}
   defp visibility(%{"visual" => "yes"}), do: %{visible: true}
@@ -295,6 +332,25 @@ defmodule Foreman.Runner.Drive do
     end
   end
 
+  def run({:start_answerer, _}, ctx, opts) do
+    with {:ok, question, inputs} <- Question.packet(opts, ctx) do
+      quoted = question |> String.split("\n") |> Enum.map_join("\n", &("> " <> &1))
+      ctx = Map.put(ctx, :packet_evidence, "## Build question (evidence)\n\n#{quoted}")
+
+      start_worker(
+        opts,
+        ctx,
+        "answerer",
+        next_round(ctx, "answerer"),
+        ctx.record.fields["Base SHA"],
+        inputs
+      )
+    end
+  end
+
+  def run({:relay_answer, _}, _ctx, _opts),
+    do: {:error, {:answerer_unavailable, Question.unavailable()}}
+
   def run({:log_review, _}, ctx, opts),
     do: launch(opts, ctx, ["review-start", ctx.ticket]) |> done()
 
@@ -321,20 +377,14 @@ defmodule Foreman.Runner.Drive do
     end
   end
 
-  def run({:start_pr_writer, _}, ctx, opts) do
-    dir = Packet.dir(ctx)
-    report = Path.basename(get_in(ctx.record, [:fields, "Report"]) || "report.md")
-
-    inputs = [
-      "publish",
-      Packet.loop(ctx),
-      ctx.data.result.path,
-      Path.join(dir, report),
-      Path.join(dir, "gates.json")
-    ]
-
-    start_worker(opts, ctx, "writer", next_round(ctx, "writer"), ctx.data.head, inputs)
+  def run({:start_pr_writer, _}, %{from: :building} = ctx, opts) do
+    with {:ok, head} <- head(opts, ctx) do
+      start_publish_writer(opts, ctx, head, [])
+    end
   end
+
+  def run({:start_pr_writer, _}, ctx, opts),
+    do: start_publish_writer(opts, ctx, ctx.data.head, [ctx.data.result.path])
 
   def run({:publish_with_brief_gates, _}, ctx, opts) do
     result = ctx.data.result
@@ -374,8 +424,6 @@ defmodule Foreman.Runner.Drive do
 
   def run({:run_guarded_merge, _}, ctx, opts),
     do: Integration.merge(opts, ctx, ctx.data.merge_line)
-
-  def run({:regate, _}, %{data: %{regate: "pass"}}, _opts), do: {:ok, []}
 
   def run({:sync_main, _}, ctx, opts), do: script(opts, ctx, "sync-main.py", ["."]) |> done()
 
@@ -474,6 +522,17 @@ defmodule Foreman.Runner.Drive do
     else
       error -> failure(error, error)
     end
+  end
+
+  defp start_publish_writer(opts, ctx, head, review_inputs) do
+    dir = Packet.dir(ctx)
+    report = Path.basename(get_in(ctx.record, [:fields, "Report"]) || "report.md")
+
+    inputs =
+      ["publish", Packet.loop(ctx)] ++
+        review_inputs ++ [Path.join(dir, report), Path.join(dir, "gates.json")]
+
+    start_worker(opts, ctx, "writer", next_round(ctx, "writer"), head, inputs)
   end
 
   defp start_reviewer(opts, ctx) do
