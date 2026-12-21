@@ -76,6 +76,9 @@ defmodule Foreman.Runner.Records do
       {:ok,
        Map.merge(extra, %{
          state: state,
+         follow_up_pending?: state == :done and follow_up_pending?(log.runner),
+         fields: Foreman.Runner.Packet.fields_in(text),
+         phase_runner: log.phase_runner,
          stage: log.stage,
          stages: Enum.reverse(log.stages),
          hold: log.hold,
@@ -90,7 +93,7 @@ defmodule Foreman.Runner.Records do
   end
 
   defp parse_log(text) do
-    initial = %{stage: nil, stages: [], hold: nil, runner: [], report: nil}
+    initial = %{stage: nil, stages: [], hold: nil, runner: [], phase_runner: [], report: nil}
 
     text
     |> String.split("\n")
@@ -107,7 +110,7 @@ defmodule Foreman.Runner.Records do
   defp parse_line("- Runner: " <> line, log) do
     case JSON.decode(line) do
       {:ok, %{"kind" => kind} = entry} when kind in ["watch", "agent", "result"] ->
-        {:ok, %{log | runner: [entry | log.runner]}}
+        {:ok, %{log | runner: [entry | log.runner], phase_runner: [entry | log.phase_runner]}}
 
       _ ->
         {:error, "invalid Runner line in loop.md"}
@@ -120,7 +123,15 @@ defmodule Foreman.Runner.Records do
       when is_binary(from) and is_binary(to) ->
         if log.stage == nil or log.stage["to"] == from or
              (log.stage["to"] == "end" and from == "start"),
-           do: {:ok, %{log | stage: stage, stages: [stage | log.stages]}},
+           do:
+             {:ok,
+              %{
+                log
+                | stage: stage,
+                  stages: [stage | log.stages],
+                  phase_runner: [],
+                  runner: if(from == "start", do: [], else: log.runner)
+              }},
            else: {:error, "discontinuous stage log in loop.md"}
 
       {:ok, %{"kind" => "event", "event" => "hold"} = hold} ->
@@ -129,7 +140,7 @@ defmodule Foreman.Runner.Records do
       {:ok, %{"kind" => "event", "event" => "recovery", "outcome" => "resume"}} ->
         {:ok, %{log | hold: nil}}
 
-      {:ok, %{"kind" => "event"}} ->
+      {:ok, %{"kind" => kind}} when kind in ["event", "check"] ->
         {:ok, log}
 
       _ ->
@@ -138,6 +149,17 @@ defmodule Foreman.Runner.Records do
   end
 
   defp parse_line(_, log), do: {:ok, log}
+
+  defp follow_up_pending?(runner) do
+    Enum.any?(
+      runner,
+      &match?(%{"kind" => "result", "worker" => "writer", "outcome" => "evidence-written"}, &1)
+    ) and
+      not Enum.any?(
+        runner,
+        &match?(%{"kind" => "result", "worker" => "follow-up", "outcome" => "complete"}, &1)
+      )
+  end
 
   defp stage_state(%{stage: nil}), do: {:error, "no stage in loop.md"}
 
@@ -149,6 +171,25 @@ defmodule Foreman.Runner.Records do
   end
 
   defp stage_facts(:reviewing, log, opts, repo, ticket, dir) do
+    if not opts[:observe_only] and not Keyword.has_key?(opts, :effects) and
+         Enum.any?(log.phase_runner, &match?(%{"kind" => "agent", "worker" => "reviewer"}, &1)) do
+      {:ok, %{report: report(dir, log.report), head: stage_head(log.stage)}}
+    else
+      reviewed_records(log, opts, repo, ticket, dir)
+    end
+  end
+
+  defp stage_facts(:awaiting_approve, log, opts, repo, _ticket, _dir) do
+    awaiting_approval(log, opts, repo)
+  end
+
+  defp stage_facts(state, log, opts, repo, ticket, dir) when state in [:building, :correcting] do
+    stopped_builder_report(log, opts, repo, ticket, dir)
+  end
+
+  defp stage_facts(_, _log, _opts, _repo, _ticket, _dir), do: {:ok, %{}}
+
+  defp reviewed_records(log, opts, repo, ticket, dir) do
     with {:ok, %{"terminals" => reviewers}} when is_list(reviewers) <-
            Commands.terminals(opts, repo, ticket, ["runner.worker=reviewer"]) do
       active = Enum.filter(reviewers, &active?/1)
@@ -166,7 +207,7 @@ defmodule Foreman.Runner.Records do
     end
   end
 
-  defp stage_facts(:awaiting_approve, log, opts, repo, _ticket, _dir) do
+  defp awaiting_approval(log, opts, repo) do
     case Regex.run(@pull, log.stage["evidence"] || "") do
       [url] ->
         if Keyword.fetch!(opts, :observe_only) do
@@ -186,7 +227,7 @@ defmodule Foreman.Runner.Records do
     end
   end
 
-  defp stage_facts(state, log, opts, repo, ticket, dir) when state in [:building, :correcting] do
+  defp stopped_builder_report(log, opts, repo, ticket, dir) do
     case report(dir, log.report) do
       nil ->
         {:ok, %{report?: false}}
@@ -203,8 +244,6 @@ defmodule Foreman.Runner.Records do
         end
     end
   end
-
-  defp stage_facts(_, _log, _opts, _repo, _ticket, _dir), do: {:ok, %{}}
 
   defp verdict(opts, repo, dir, round) when is_integer(round) and round > 0 do
     path = Path.join(dir, if(round == 1, do: "review.md", else: "review-r#{round}.md"))
