@@ -34,7 +34,7 @@ defmodule Foreman.RunnerTest do
     dispatch = Path.join(root, "dispatch")
     File.mkdir_p!(dispatch)
 
-    for script <- ["ready-repos.py", "go-state.py", "loop_record.py"],
+    for script <- ["ready-repos.py", "go-state.py", "loop_record.py", "launch.py", "closeout.py"],
         do: File.cp!(@fixture, Path.join(dispatch, script))
 
     hooks = Path.join(root, "hooks")
@@ -587,7 +587,11 @@ defmodule Foreman.RunnerTest do
   test "an unavailable effect holds the build without committing the transition", ctx do
     mode(ctx.repo, "drive")
     select(ctx.repo, "demo-1")
-    runner = start_supervised!({Runner, Keyword.delete(ctx.opts, :effects)})
+
+    runner =
+      start_supervised!(
+        {Runner, Keyword.put(ctx.opts, :effects, {Runner.Effects.Unavailable, nil})}
+      )
 
     assert %{state: :held, cause: "missing-rule", error: {:not_implemented, :launch_prepare}} =
              Runner.snapshot(runner)[ctx.repo].builds["demo-1"]
@@ -597,6 +601,1086 @@ defmodule Foreman.RunnerTest do
     refute File.exists?(Path.join([ctx.repo, "builds", "demo-1", "loop.md"]))
     assert poll(runner)[ctx.repo].builds["demo-1"].state == :held
     refute_received {:line, _}
+  end
+
+  for {type, namespace} <- [{"bug", "fix"}, {"chore", "chore"}, {"task", "feat"}] do
+    @tag ticket_type: type, namespace: namespace
+    test "a dotted #{type} ticket keeps its branch ID and uses a launcher-safe name", ctx do
+      prepare_dotted_ticket(ctx, ctx.ticket_type, ctx.namespace)
+    end
+  end
+
+  defp prepare_dotted_ticket(ctx, type, namespace) do
+    mode(ctx.repo, "drive")
+    select(ctx.repo, "demo-1.7")
+    respond(ctx.repo, %{"docket ls --json" => [%{id: "demo-1.7", type: type, status: "open"}]})
+    dir = Path.join([ctx.repo, "builds", "demo-1.7"])
+    File.mkdir_p!(dir)
+    loop = Path.join(dir, "loop.md")
+    packet = Path.join(dir, "evidence/runner-briefer-1.md")
+
+    stage = fn from, to ->
+      "- Stage log: " <>
+        JSON.encode!(%{kind: "stage", graph: "allowed", from: from, to: to, foreman: "t75"}) <>
+        "\n"
+    end
+
+    prepared =
+      "- Coordinator: t75\n- Base SHA: #{@head}\n" <>
+        stage.("start", "select") <> stage.("select", "prepare")
+
+    respond(ctx.repo, %{
+      "launch.py prepare demo-1.7 --name demo-1-7 --branch #{namespace}/demo-1.7" => %{
+        "$write" => [loop, prepared],
+        "body" => dir
+      },
+      "launch.py worker briefer demo-1.7 --round 1 --packet #{packet}" => %{
+        address: "t9",
+        worker: "briefer",
+        harness: "pi",
+        model: "provider/model",
+        round: 1,
+        timeout_seconds: 900
+      }
+    })
+
+    opts = ctx.opts |> Keyword.delete(:effects) |> Keyword.put(:terminal, "t75")
+    runner = start_supervised!({Runner, opts})
+    assert Runner.snapshot(runner)[ctx.repo].builds["demo-1.7"].state == :briefing
+    assert_received {:line, line}
+    assert line =~ "AGENT briefer t9"
+    assert File.read!(loop) =~ ~s("kind": "agent")
+    assert File.read!(packet) =~ "result"
+  end
+
+  test "an ended briefer without fills holds rather than launching", ctx do
+    mode(ctx.repo, "drive")
+    path = loop(ctx.repo, "demo-1", "prepare", "prepared")
+
+    receipt = %{
+      kind: "agent",
+      at: DateTime.utc_now(),
+      worker: "briefer",
+      harness: "pi",
+      model: "provider/model",
+      terminal: "t9",
+      round: 1,
+      head: @head,
+      inputs: []
+    }
+
+    File.write!(path, "- Runner: " <> JSON.encode!(receipt) <> "\n", [:append])
+    respond(ctx.repo, %{"hc get t9 --json" => %{address: "t9", state: "finished", exit_code: 0}})
+    opts = ctx.opts |> Keyword.delete(:effects) |> Keyword.put(:terminal, "t75")
+    runner = start_supervised!({Runner, opts})
+
+    assert %{state: :held, cause: "agent-failed"} =
+             Runner.snapshot(runner)[ctx.repo].builds["demo-1"]
+
+    refute Enum.any?(calls(ctx.repo), &String.starts_with?(&1, "launch.py start "))
+  end
+
+  test "a restarted runner does not repeat a launch whose native start was unconfirmed", ctx do
+    mode(ctx.repo, "drive")
+    path = loop(ctx.repo, "demo-1", "prepare", "prepared")
+
+    receipt = %{
+      kind: "agent",
+      at: DateTime.utc_now(),
+      worker: "briefer",
+      harness: "pi",
+      model: "provider/model",
+      terminal: "t9",
+      round: 1,
+      head: @head,
+      inputs: []
+    }
+
+    File.write!(
+      path,
+      "- Coordinator: t75\n- Brief: builds/demo-1/brief.md\n- Launch: attempted\n- Startup: state=live status=idle turn=0\n- Runner: " <>
+        JSON.encode!(receipt) <> "\n",
+      [:append]
+    )
+
+    doc(ctx.repo, "demo-1", "brief.md", "## Done when\nGate: `mix precommit`\n")
+
+    doc(
+      ctx.repo,
+      "demo-1",
+      "evidence/runner-briefer-1-result.md",
+      "## Done when\nGate: `mix precommit`\n"
+    )
+
+    respond(ctx.repo, %{
+      "hc get t9 --json" => %{address: "t9", state: "finished", exit_code: 0},
+      "launch.py start demo-1" => %{"$raw" => "t8\n"}
+    })
+
+    opts = ctx.opts |> Keyword.delete(:effects) |> Keyword.put(:terminal, "t75")
+    runner = start_supervised!({Runner, opts})
+
+    assert %{state: :held, cause: "launch-failed"} =
+             Runner.snapshot(runner)[ctx.repo].builds["demo-1"]
+
+    refute "launch.py start demo-1" in calls(ctx.repo)
+  end
+
+  test "a finished reviewer without a verdict holds that build", ctx do
+    mode(ctx.repo, "drive")
+    path = loop(ctx.repo, "demo-1", "review", "head #{@head}")
+
+    receipt = %{
+      kind: "agent",
+      at: DateTime.utc_now(),
+      worker: "reviewer",
+      harness: "pi",
+      model: "provider/model",
+      terminal: "t9",
+      round: 1,
+      head: @head,
+      inputs: []
+    }
+
+    File.write!(path, "- Runner: " <> JSON.encode!(receipt) <> "\n", [:append])
+
+    respond(ctx.repo, %{
+      "hc get t9 --json" => %{address: "t9", state: "finished", exit_code: 0},
+      "hc ls --json --label ticket=demo-1 --label runner.worker=reviewer" => terminals([])
+    })
+
+    opts = ctx.opts |> Keyword.delete(:effects) |> Keyword.put(:terminal, "t75")
+    runner = start_supervised!({Runner, opts})
+
+    assert %{state: :held, cause: "agent-failed"} =
+             Runner.snapshot(runner)[ctx.repo].builds["demo-1"]
+  end
+
+  test "exactly one fresh reviewer follows a stale verdict", ctx do
+    mode(ctx.repo, "drive")
+    head = scratch_head(ctx.repo)
+    path = loop(ctx.repo, "demo-1", "review", "head #{@head}")
+    dir = Path.dirname(path)
+    File.write!(path, "- Branch: feat/demo-1\n- Base SHA: #{head}\n", [:append])
+    meta = %{worker: "reviewer", model: "provider/model", harness: "pi"}
+
+    receipt =
+      Map.merge(meta, %{
+        kind: "agent",
+        at: DateTime.utc_now(),
+        terminal: "t9",
+        round: 1,
+        head: @head,
+        inputs: []
+      })
+
+    File.write!(path, "- Runner: " <> JSON.encode!(receipt) <> "\n", [:append])
+    doc(ctx.repo, "demo-1", "review.md", "stale verdict 1\n")
+    File.cp!(@fixture, Path.join(ctx.opts[:dispatch], "validate_result.py"))
+
+    first = %{
+      ticket: "demo-1",
+      verdict: "pass",
+      round: 1,
+      base: head,
+      head: @head,
+      reviewer: Map.put(meta, :terminal, "t9")
+    }
+
+    second = %{first | round: 2, reviewer: Map.put(meta, :terminal, "t10")}
+
+    start =
+      "launch.py worker reviewer demo-1 --round 2 --packet #{dir}/evidence/runner-reviewer-2.md"
+
+    respond(ctx.repo, %{
+      "hc get t9 --json" => %{address: "t9", state: "finished", exit_code: 0},
+      "hc get t10 --json" => %{address: "t10", state: "finished", exit_code: 0},
+      "validate_result.py verdict #{dir}/review.md" => first,
+      "validate_result.py verdict #{dir}/review-r2.md" => second,
+      start => Map.merge(meta, %{address: "t10", round: 2, timeout_seconds: 1800})
+    })
+
+    opts = ctx.opts |> Keyword.delete(:effects) |> Keyword.put(:terminal, "t75")
+    runner = start_supervised!({Runner, opts})
+    assert Runner.snapshot(runner)[ctx.repo].builds["demo-1"].state == :reviewing
+    assert start in calls(ctx.repo)
+    doc(ctx.repo, "demo-1", "review-r2.md", "stale verdict 2\n")
+    assert %{state: :held, cause: "agent-failed"} = poll(runner)[ctx.repo].builds["demo-1"]
+
+    assert [^start] =
+             Enum.filter(calls(ctx.repo), &String.starts_with?(&1, "launch.py worker reviewer "))
+  end
+
+  test "findings start a correction and its report starts reviewer round two", ctx do
+    {path, _head, result} = review_fixture(ctx, "findings")
+    dir = Path.dirname(path)
+    command = "launch.py round demo-1 --from #{dir}/evidence/runner-reviewer-1-round.md"
+    start = review_start(dir, 2)
+
+    respond(ctx.repo, %{
+      "validate_result.py verdict #{dir}/review.md" => Map.put(result, :findings, [finding()]),
+      command =>
+        append_reply(path, stage_line("review", "correct") <> "- Report: report-r2.md\n"),
+      "launch.py review-start demo-1" => append_reply(path, stage_line("correct", "review")),
+      start => worker_reply("reviewer", 2, "t10")
+    })
+
+    runner = start_supervised!({Runner, drive_opts(ctx)})
+    assert view(runner, ctx).state == :correcting
+    assert File.read!(Path.join(dir, "evidence/runner-reviewer-1-round.md")) =~ "## This round"
+    doc(ctx.repo, "demo-1", "report-r2.md", "Fixed.\n")
+    assert poll(runner)[ctx.repo].builds["demo-1"].state == :reviewing
+
+    assert Enum.filter(
+             calls(ctx.repo),
+             &(&1 in [command, "launch.py review-start demo-1", start])
+           ) == [command, "launch.py review-start demo-1", start]
+  end
+
+  for reason <- ["checks-failed", "conflicts"] do
+    @tag send_back_reason: reason
+    test "#{reason} uses the sent-back round instead of a correction", ctx do
+      {path, _head, result} = review_fixture(ctx, "sent-back")
+      dir = Path.dirname(path)
+
+      command =
+        "launch.py round demo-1 --from #{dir}/evidence/runner-reviewer-1-round.md --sent-back"
+
+      respond(ctx.repo, %{
+        "validate_result.py verdict #{dir}/review.md" =>
+          Map.put(result, :reasons, [ctx.send_back_reason]),
+        command => append_reply(path, stage_line("review", "build"))
+      })
+
+      runner = start_supervised!({Runner, drive_opts(ctx)})
+      assert view(runner, ctx).state == :building
+
+      assert [^command] =
+               Enum.filter(calls(ctx.repo), &String.starts_with?(&1, "launch.py round "))
+    end
+  end
+
+  for field <- [:yaml, :ticket, :round, :base, :terminal] do
+    @tag wrong_verdict: field
+    test "a reviewer verdict with invalid #{field} holds without publishing", ctx do
+      {path, head, _result} = review_fixture(ctx, "pass")
+      dir = Path.dirname(path)
+
+      validator =
+        Path.join([
+          System.fetch_env!("FOREMAN_SKILLS_CHECKOUT"),
+          "skills/dispatch/scripts/validate_result.py"
+        ])
+
+      File.rm!(Path.join(ctx.opts[:dispatch], "validate_result.py"))
+      File.ln_s!(validator, Path.join(ctx.opts[:dispatch], "validate_result.py"))
+      wrong = ctx.wrong_verdict
+
+      fields = [
+        ticket: if(wrong == :ticket, do: "demo-else", else: "demo-1"),
+        round: if(wrong == :round, do: 2, else: 1),
+        base: if(wrong == :base, do: @head, else: head),
+        terminal: if(wrong == :terminal, do: "t98", else: "t9")
+      ]
+
+      text =
+        if wrong == :yaml,
+          do: "---\nverdict: pass\n  : bad indentation\n---\n",
+          else: review_text(head, fields)
+
+      File.write!(Path.join(dir, "review.md"), text)
+      runner = start_supervised!({Runner, drive_opts(ctx)})
+      assert %{state: :held, cause: "agent-failed"} = view(runner, ctx)
+      assert Enum.any?(calls(ctx.repo), &String.contains?(&1, ~s("outcome":"invalid")))
+
+      refute Enum.any?(
+               calls(ctx.repo),
+               &String.starts_with?(&1, ["closeout.py publish ", "launch.py worker writer "])
+             )
+    end
+  end
+
+  test "past the stuck-review threshold the launcher still owns model selection", ctx do
+    {path, head, result} = review_fixture(ctx, "findings", 4)
+    dir = Path.dirname(path)
+    File.write!(path, "- Fix rounds: 3\n", [:append])
+    command = "launch.py round demo-1 --from #{dir}/evidence/runner-reviewer-4-round.md"
+
+    respond(ctx.repo, %{
+      "validate_result.py verdict #{dir}/review-r4.md" => %{
+        Map.put(result, :findings, [finding()])
+        | head: head
+      },
+      command => append_reply(path, stage_line("review", "correct"))
+    })
+
+    runner = start_supervised!({Runner, drive_opts(ctx)})
+    assert view(runner, ctx).state == :correcting
+    assert [^command] = Enum.filter(calls(ctx.repo), &String.starts_with?(&1, "launch.py round "))
+  end
+
+  @tag capture_log: true
+  test "restart reattaches the same live reviewer and consumes its eventual verdict", ctx do
+    {path, _head, result} = review_fixture(ctx, "findings")
+    dir = Path.dirname(path)
+    # The reviewer is live: no file yet, and both reads must observe the same agent.
+    File.rm!(Path.join(dir, "review.md"))
+    worker_file = Path.join([ctx.root, "factory", "workers", "reviewer", "worker.md"])
+    File.mkdir_p!(Path.dirname(worker_file))
+    File.write!(worker_file, "---\nx-house:\n  timeoutSeconds: 1800\n---\n")
+    live = %{address: "t9", state: "live", status: %{state: "working"}, turn: 1}
+    respond(ctx.repo, %{"hc get t9 --json" => live})
+    opts = drive_opts(ctx)
+    before = File.read!(path)
+    runner = start_supervised!({Runner, opts}, restart: :temporary)
+    assert view(runner, ctx).state == :reviewing
+    monitor = Process.monitor(runner)
+    Process.exit(runner, :kill)
+    assert_receive {:DOWN, ^monitor, :process, ^runner, :killed}
+    runner = start_supervised!({Runner, opts})
+    assert view(runner, ctx).state == :reviewing
+    assert File.read!(path) == before
+    assert Enum.count(calls(ctx.repo), &(&1 == "hc get t9 --json")) == 2
+
+    refute Enum.any?(
+             calls(ctx.repo),
+             &String.starts_with?(&1, [
+               "launch.py worker reviewer ",
+               "validate_result.py verdict "
+             ])
+           )
+
+    command = "launch.py round demo-1 --from #{dir}/evidence/runner-reviewer-1-round.md"
+    doc(ctx.repo, "demo-1", "review.md", "A completed findings verdict\n")
+
+    respond(ctx.repo, %{
+      "hc get t9 --json" => %{live | status: %{state: "done"}},
+      "validate_result.py verdict #{dir}/review.md" => Map.put(result, :findings, [finding()]),
+      command => append_reply(path, stage_line("review", "correct"))
+    })
+
+    assert poll(runner)[ctx.repo].builds["demo-1"].state == :correcting
+    assert Enum.count(calls(ctx.repo), &(&1 == command)) == 1
+    refute Enum.any?(calls(ctx.repo), &String.starts_with?(&1, "launch.py worker reviewer "))
+  end
+
+  test "PR writer result reaches closeout publish with the brief gate", ctx do
+    mode(ctx.repo, "drive")
+    head = scratch_head(ctx.repo)
+    path = loop(ctx.repo, "demo-1", "publish", "head #{head}")
+    File.write!(path, "- Branch: feat/demo-1\n", [:append])
+
+    receipt = %{
+      kind: "agent",
+      at: DateTime.utc_now(),
+      worker: "writer",
+      harness: "pi",
+      model: "provider/model",
+      terminal: "t9",
+      round: 1,
+      head: head,
+      inputs: ["publish"]
+    }
+
+    File.write!(path, "- Runner: " <> JSON.encode!(receipt) <> "\n", [:append])
+    File.write!(path, "- Brief: builds/demo-1/brief.md\n", [:append])
+    doc(ctx.repo, "demo-1", "brief.md", "## Done when\nGate: `mix precommit`\n")
+    body = "## Summary\nDemo\n\n## Evidence\nTested\n\n## Merge Danger\nNone\n"
+    doc(ctx.repo, "demo-1", "evidence/runner-writer-1-result.md", "Title: Demo\n\n" <> body)
+
+    respond(ctx.repo, %{
+      "hc get t9 --json" => %{address: "t9", state: "finished", exit_code: 0},
+      "closeout.py publish demo-1 --title Demo --gate mix precommit" => %{"$raw" => @pull <> "\n"}
+    })
+
+    opts = ctx.opts |> Keyword.delete(:effects) |> Keyword.put(:terminal, "t75")
+    runner = start_supervised!({Runner, opts})
+    assert Runner.snapshot(runner)[ctx.repo].builds["demo-1"].state == :publishing
+    assert "closeout.py publish demo-1 --title Demo --gate mix precommit" in calls(ctx.repo)
+    assert File.read!(Path.join([ctx.repo, "builds", "demo-1", "pr.md"])) == body
+  end
+
+  for {step, event} <- [{"gates", "gate_failed"}, {"merge", "conflict"}] do
+    @tag publish_step: step, publish_event: event
+    test "publish failing at #{step} goes back to review", ctx do
+      {path, command} =
+        publish_fixture(
+          ctx,
+          failed_reply(1, "failed at #{ctx.publish_step} feat/demo-1: dispatch failed\n")
+        )
+
+      start = review_start(Path.dirname(path), 1)
+
+      respond(ctx.repo, %{
+        "launch.py review-start demo-1" => append_reply(path, stage_line("publish", "review")),
+        start => worker_reply("reviewer", 1, "t10")
+      })
+
+      runner = start_supervised!({Runner, drive_opts(ctx)})
+      assert view(runner, ctx).state == :publishing
+      assert poll(runner)[ctx.repo].builds["demo-1"].state == :reviewing
+      transition = "publish → review (#{ctx.publish_event})"
+      assert Enum.any?(drain_lines(), fn {:line, line} -> String.ends_with?(line, transition) end)
+
+      assert Enum.filter(
+               calls(ctx.repo),
+               &(&1 in [command, "launch.py review-start demo-1", start])
+             ) == [command, "launch.py review-start demo-1", start]
+    end
+  end
+
+  test "unclassified publish failure holds as result unknown without retrying across restart",
+       ctx do
+    {_path, command} =
+      publish_fixture(ctx, failed_reply(1, "failed at push feat/demo-1: connection lost\n"))
+
+    opts = drive_opts(ctx)
+    runner = start_supervised!({Runner, opts})
+    assert %{state: :held, cause: "result-unknown"} = view(runner, ctx)
+    assert poll(runner)[ctx.repo].builds["demo-1"].cause == "result-unknown"
+    :ok = stop_supervised!(Runner)
+    runner = start_supervised!({Runner, opts})
+    assert %{state: :held, cause: "result-unknown"} = view(runner, ctx)
+
+    assert Enum.filter(calls(ctx.repo), &String.starts_with?(&1, "closeout.py publish ")) == [
+             command
+           ]
+  end
+
+  for {label, status, diagnostic, final} <- [
+        # Captured from skills test_closeout.py:2409–2437; normalized ticket, SHA and temp paths.
+        {"gate failure", 1,
+         "failed at regate demo-1: Command '('sh', '-ec', 'touch dirt; echo failed >&2; exit 7')' returned non-zero exit status 7.\nlog: /tmp/demo/builds/demo-1/gate-fail-1.log\nfailed\ntrial failed; resolve and publish again\ncompleted: check_regate\nremaining: regate\n",
+         :reviewing},
+        {"conflict", 1,
+         "failed at regate demo-1: Command '('git', 'merge', '--no-ff', '--no-edit', '#{@head}')' returned non-zero exit status 1.\nAuto-merging code\nCONFLICT (content): Merge conflict in code\nAutomatic merge failed; fix conflicts and then commit the result.\ntrial failed; resolve and publish again\ncompleted: check_regate\nremaining: regate\n",
+         :reviewing},
+        {"refusal", 2,
+         "refused at check_regate demo-1: invalid gates or changed head; review and publish again, then get fresh approval\ncompleted: none\nremaining: check_regate, regate\n",
+         :held},
+        {"unclassified failure", 1,
+         "failed at regate demo-1: Command '('git', 'worktree', 'add', '--detach', PosixPath('/tmp/trial'), '#{@head}')' returned non-zero exit status 1.\nHEAD is now at aaaaaaa docs(demo-1): publish change documents\nPreparing worktree (detached HEAD aaaaaaa)\ntrial failed; resolve and publish again\ncompleted: check_regate\nremaining: regate\n",
+         :held}
+      ] do
+    @tag regate_exit: status, regate_stderr: diagnostic, regate_final: final
+    test "a regate #{label} never runs a second merge", ctx do
+      {path, merge, approved} = integration_fixture(ctx)
+      start = review_start(Path.dirname(path), 1)
+      regate = "closeout.py regate demo-1 --gate mix precommit"
+
+      respond(ctx.repo, %{
+        merge => failed_reply(1, "merge refused by forge\n"),
+        regate => failed_reply(ctx.regate_exit, ctx.regate_stderr),
+        "launch.py review-start demo-1" => append_reply(path, stage_line("integrate", "review")),
+        start => worker_reply("reviewer", 1, "t10")
+      })
+
+      runner = start_supervised!({Runner, drive_opts(ctx) |> with_stub_merge(ctx.root)})
+      assert view(runner, ctx).state == :merging
+      # A mistaken retry would now succeed at the stub and be visible in the call log.
+      respond(ctx.repo, %{merge => %{"$raw" => "merged\n"}})
+      assert poll(runner)[ctx.repo].builds["demo-1"].state == ctx.regate_final
+      calls = calls(ctx.repo)
+      assert Enum.filter(calls, &(&1 in [approved, merge, regate])) == [approved, merge, regate]
+      assert "launch.py review-start demo-1" in calls == (ctx.regate_final == :reviewing)
+      assert start in calls == (ctx.regate_final == :reviewing)
+    end
+  end
+
+  for count <- [0, 2] do
+    @tag merge_line_count: count
+    test "approved printing #{count} merge lines holds without running merge", ctx do
+      {_path, merge, approved} = integration_fixture(ctx)
+      output = "approved #{@pull}\n" <> String.duplicate(merge <> "\n", ctx.merge_line_count)
+      respond(ctx.repo, %{approved => %{"$raw" => output}, merge => %{"$raw" => "merged\n"}})
+      runner = start_supervised!({Runner, drive_opts(ctx) |> with_stub_merge(ctx.root)})
+      assert %{state: :held, error: :no_exact_pinned_merge_line} = view(runner, ctx)
+      assert approved in calls(ctx.repo)
+      refute merge in calls(ctx.repo)
+    end
+  end
+
+  for change <- [:new_head, :revoked] do
+    @tag approval_change: change
+    test "#{change} between approved and merge prevents the merge", ctx do
+      {path, merge, approved} = integration_fixture(ctx)
+      pull = "docket pull show #{@pull} --json"
+      live = %{approved_answer() | head: read_answers(ctx.repo)[pull]["head"]}
+
+      changed =
+        case ctx.approval_change do
+          :new_head ->
+            %{live | head: String.duplicate("b", 40)}
+
+          :revoked ->
+            %{
+              "$exit" => 1,
+              "body" => %{live | approved: false, approved_at: nil, reason: "missing"}
+            }
+        end
+
+      respond(ctx.repo, %{
+        approved => %{
+          "$raw" => "approved #{@pull}\n#{merge}\n",
+          "$append" => [path, stage_line("merge-approval", "integrate")],
+          "$merge_answers" => %{pull => changed}
+        },
+        merge => %{"$raw" => "merged\n"}
+      })
+
+      runner = start_supervised!({Runner, drive_opts(ctx) |> with_stub_merge(ctx.root)})
+      assert %{state: :held, error: :approval_no_longer_matches} = view(runner, ctx)
+
+      assert Enum.filter(calls(ctx.repo), &(&1 in [pull, approved, merge])) == [
+               pull,
+               approved,
+               pull
+             ]
+    end
+  end
+
+  test "approval never runs a merge line pinned to another head", ctx do
+    mode(ctx.repo, "drive")
+    loop(ctx.repo, "demo-1", "merge-approval", "#{@pull} at #{@head}")
+    other_head = String.duplicate("b", 40)
+
+    respond(ctx.repo, %{
+      "docket pull show #{@pull} --json" => %{
+        pull_answer()
+        | approved: true,
+          approved_at: "2026-12-19T21:53:00Z",
+          reason: "owner_approved"
+      },
+      "closeout.py approved demo-1" => %{
+        "$raw" =>
+          "approved #{@pull}\ngh pr merge 12 --merge --repo example/scratch --match-head-commit #{other_head}\n"
+      }
+    })
+
+    opts = ctx.opts |> Keyword.delete(:effects) |> Keyword.put(:terminal, "t75")
+    runner = start_supervised!({Runner, opts})
+    assert Runner.snapshot(runner)[ctx.repo].builds["demo-1"].state == :held
+    assert "closeout.py approved demo-1" in calls(ctx.repo)
+    refute Enum.any?(calls(ctx.repo), &String.starts_with?(&1, "gh pr merge"))
+  end
+
+  test "a failed merge regates once before retrying the guarded line", ctx do
+    mode(ctx.repo, "drive")
+    path = loop(ctx.repo, "demo-1", "merge-approval", "#{@pull} at #{@head}")
+    File.write!(path, "- Brief: builds/demo-1/brief.md\n", [:append])
+    doc(ctx.repo, "demo-1", "brief.md", "## Done when\nGate: `mix precommit`\n")
+    merge = "gh pr merge 12 --merge --repo example/scratch --match-head-commit #{@head}"
+    approved = "closeout.py approved demo-1"
+    regate = "closeout.py regate demo-1 --gate mix precommit"
+
+    respond(ctx.repo, %{
+      "docket pull show #{@pull} --json" => %{
+        pull_answer()
+        | approved: true,
+          approved_at: "2026-12-19T21:53:00Z",
+          reason: "owner_approved"
+      },
+      approved => %{"$raw" => "approved #{@pull}\n#{merge}\n"},
+      merge => %{"$raw" => "", "$exit" => 1},
+      regate => %{"$raw" => "regate demo-1: ok\n"}
+    })
+
+    opts =
+      ctx.opts
+      |> Keyword.delete(:effects)
+      |> Keyword.put(:terminal, "t75")
+      |> with_stub_merge(ctx.root)
+
+    runner = start_supervised!({Runner, opts})
+    assert Runner.snapshot(runner)[ctx.repo].builds["demo-1"].state == :merging
+    respond(ctx.repo, %{merge => %{"$raw" => "merged\n"}})
+    assert poll(runner)[ctx.repo].builds["demo-1"].state == :merging
+
+    assert Enum.filter(calls(ctx.repo), &(&1 in [approved, merge, regate])) == [
+             approved,
+             merge,
+             regate,
+             approved,
+             merge
+           ]
+  end
+
+  test "evidence writer supplies retire before a fresh follow-up", ctx do
+    mode(ctx.repo, "drive")
+    path = loop(ctx.repo, "demo-1", "close-out", "merged")
+
+    receipt = %{
+      kind: "agent",
+      at: DateTime.utc_now(),
+      worker: "writer",
+      harness: "pi",
+      model: "provider/model",
+      terminal: "t9",
+      round: 1,
+      head: @head,
+      inputs: ["close-out"]
+    }
+
+    File.write!(path, "- Runner: " <> JSON.encode!(receipt) <> "\n", [:append])
+    dir = Path.dirname(path)
+
+    doc(
+      ctx.repo,
+      "demo-1",
+      "evidence/runner-writer-1-result.md",
+      "Verified the gates and merge.\n"
+    )
+
+    respond(ctx.repo, %{
+      "hc get t9 --json" => %{address: "t9", state: "finished", exit_code: 0},
+      "closeout.py retire demo-1 --close Verified the gates and merge." => %{
+        "$raw" => "ticket demo-1: closed\n"
+      },
+      "launch.py worker follow-up demo-1 --round 1 --packet #{dir}/evidence/runner-follow-up-1.md" =>
+        %{
+          address: "t10",
+          worker: "follow-up",
+          harness: "pi",
+          model: "provider/model",
+          round: 1,
+          timeout_seconds: 1200
+        }
+    })
+
+    opts = ctx.opts |> Keyword.delete(:effects) |> Keyword.put(:terminal, "t75")
+    runner = start_supervised!({Runner, opts})
+    assert Runner.snapshot(runner)[ctx.repo].builds["demo-1"].state == :closing
+
+    assert ["closeout.py retire " <> _, "launch.py worker follow-up " <> _] =
+             Enum.filter(
+               calls(ctx.repo),
+               &String.starts_with?(&1, ["closeout.py retire ", "launch.py worker follow-up "])
+             )
+  end
+
+  @tag timeout: 120_000
+  test "script-backed scratch build goes from select to end once", ctx do
+    mode(ctx.repo, "drive")
+    select(ctx.repo, "demo-1")
+    dir = Path.join([ctx.repo, "builds", "demo-1"])
+    loop = Path.join(dir, "loop.md")
+    head = scratch_head(ctx.repo)
+
+    opts =
+      ctx.opts
+      |> Keyword.delete(:effects)
+      |> Keyword.put(:terminal, "t75")
+      |> with_stub_merge(ctx.root)
+
+    stage = fn from, to, evidence ->
+      "- Stage log: " <>
+        JSON.encode!(%{
+          kind: "stage",
+          graph: "allowed",
+          from: from,
+          to: to,
+          foreman: "t75",
+          reason: to,
+          evidence: evidence,
+          at: "2026-12-19T21:52:00Z"
+        }) <> "\n"
+    end
+
+    append = fn text, stdout -> %{"$append" => [loop, text], "$raw" => stdout} end
+
+    worker = fn name, round, address ->
+      {"launch.py worker #{name} demo-1 --round #{round} --packet #{dir}/evidence/runner-#{name}-#{round}.md",
+       %{
+         address: address,
+         worker: name,
+         harness: "pi",
+         model: "provider/model",
+         round: round,
+         timeout_seconds: 900
+       }}
+    end
+
+    ended = fn address ->
+      {"hc get #{address} --json", %{address: address, state: "finished", exit_code: 0}}
+    end
+
+    brief = Path.join(dir, "brief.md")
+    report = Path.join(dir, "report.md")
+    review = Path.join(dir, "review.md")
+    body = "## Summary\nDemo\n\n## Evidence\nTested\n\n## Merge Danger\nNone\n"
+
+    prepared =
+      "- Coordinator: t75\n- Base SHA: #{head}\n- Branch: feat/demo-1\n- Brief: #{brief}\n- Report: #{report}\n" <>
+        stage.("start", "select", "prepared") <> stage.("select", "prepare", "prepared")
+
+    app = %{id: "demo-1", status: "in_progress", visual: "no"}
+    approval = %{pull_answer() | head: head}
+    merge = "gh pr merge 12 --merge --repo example/scratch --match-head-commit #{head}"
+
+    publish_stage =
+      "loop_record.py stage demo-1 --to publish --reason review passed; writing the PR --evidence head #{head} --foreman t75 --head #{head} --review-result pass --review-evidence #{review}"
+
+    prepare = "launch.py prepare demo-1 --name demo-1 --branch feat/demo-1"
+
+    expected = [
+      prepare,
+      elem(worker.("briefer", 1, "t9"), 0),
+      "launch.py fill demo-1 --from #{dir}/evidence/runner-briefer-1-result.md",
+      "launch.py start demo-1",
+      "launch.py review-start demo-1",
+      elem(worker.("reviewer", 1, "t10"), 0),
+      publish_stage,
+      elem(worker.("writer", 1, "t11"), 0),
+      "closeout.py publish demo-1 --title Demo --gate mix precommit",
+      "closeout.py approved demo-1",
+      merge,
+      "sync-main.py .",
+      "closeout.py install demo-1",
+      elem(worker.("writer", 2, "t12"), 0),
+      "closeout.py retire demo-1 --close Verified.",
+      elem(worker.("follow-up", 1, "t13"), 0)
+    ]
+
+    doc(ctx.repo, "demo-1", "brief.md", "## Done when\n<<FILL: Done when>>\n")
+    File.cp!(@fixture, Path.join(ctx.opts[:dispatch], "sync-main.py"))
+    File.cp!(@fixture, Path.join(ctx.opts[:dispatch], "validate_result.py"))
+
+    respond(
+      ctx.repo,
+      Map.new([
+        worker.("briefer", 1, "t9"),
+        worker.("reviewer", 1, "t10"),
+        worker.("writer", 1, "t11"),
+        worker.("writer", 2, "t12"),
+        worker.("follow-up", 1, "t13"),
+        ended.("t9"),
+        ended.("t10"),
+        ended.("t11"),
+        ended.("t12"),
+        ended.("t13"),
+        {prepare, %{"$write" => [loop, prepared], "body" => dir}},
+        {Enum.at(expected, 2),
+         %{"$write" => [brief, "## Done when\nGate: `mix precommit`\n"], "body" => brief}},
+        {"launch.py start demo-1", append.(stage.("prepare", "build", "terminal t8"), "t8\n")},
+        {"launch.py review-start demo-1", append.(stage.("build", "review", "head #{head}"), "")},
+        {publish_stage, append.(stage.("review", "publish", "head #{head}"), "")},
+        {"closeout.py publish demo-1 --title Demo --gate mix precommit",
+         append.(stage.("publish", "merge-approval", "#{@pull} at #{head}"), @pull <> "\n")},
+        {"closeout.py approved demo-1",
+         append.(
+           stage.("merge-approval", "integrate", "#{@pull} at #{head}"),
+           "approved #{@pull}\n#{merge}\n"
+         )},
+        {merge, %{"$raw" => "merged\n"}},
+        {"sync-main.py .", %{"$raw" => "synced\n"}},
+        {"closeout.py install demo-1", %{"$raw" => "nothing to install\n"}},
+        {"closeout.py retire demo-1 --close Verified.",
+         append.(
+           stage.("integrate", "close-out", @pull) <> stage.("close-out", "end", "retired"),
+           "ticket demo-1: closed\n"
+         )},
+        {"docket ls --json", [app]},
+        {"docket pull show #{@pull} --json", approval},
+        {"hc ls --json --label ticket=demo-1", terminals([])},
+        {"hc ls --json --label ticket=demo-1 --label runner.worker=reviewer", terminals([])},
+        {"validate_result.py verdict #{review}",
+         %{
+           ticket: "demo-1",
+           verdict: "pass",
+           round: 1,
+           base: head,
+           head: head,
+           reviewer: %{
+             worker: "reviewer",
+             terminal: "t10",
+             harness: "pi",
+             model: "provider/model"
+           }
+         }}
+      ])
+    )
+
+    runner = start_supervised!({Runner, opts})
+    view = fn -> poll(runner)[ctx.repo].builds["demo-1"] end
+    assert Runner.snapshot(runner)[ctx.repo].builds["demo-1"].state == :briefing
+
+    doc(
+      ctx.repo,
+      "demo-1",
+      "evidence/runner-briefer-1-result.md",
+      "## Done when\nGate: `mix precommit`\n"
+    )
+
+    assert view.().state == :launching
+    assert view.().state == :building
+    doc(ctx.repo, "demo-1", "report.md", "Demo report\n")
+    assert view.().state == :reviewing
+
+    doc(
+      ctx.repo,
+      "demo-1",
+      "review.md",
+      "---\nverdict: pass\nticket: demo-1\nround: 1\nbase: #{head}\nhead: #{head}\n---\n"
+    )
+
+    assert view.().state == :writing_pr
+    doc(ctx.repo, "demo-1", "evidence/runner-writer-1-result.md", "Title: Demo\n\n" <> body)
+    assert view.().state == :publishing
+    assert view.().state == :awaiting_approve
+    assert view.().state == :awaiting_approve
+    refute merge in calls(ctx.repo)
+    before = Enum.filter(calls(ctx.repo), &(&1 in expected))
+    :ok = stop_supervised!(Runner)
+    runner = start_supervised!({Runner, opts})
+    assert Runner.snapshot(runner)[ctx.repo].builds["demo-1"].state == :awaiting_approve
+    assert Enum.filter(calls(ctx.repo), &(&1 in expected)) == before
+    view = fn -> poll(runner)[ctx.repo].builds["demo-1"] end
+
+    respond(ctx.repo, %{
+      "docket pull show #{@pull} --json" => %{
+        approval
+        | approved: true,
+          approved_at: "2026-12-19T21:53:00Z",
+          reason: "owner_approved"
+      }
+    })
+
+    assert view.().state == :merging
+    assert view.().state == :closing
+    doc(ctx.repo, "demo-1", "evidence/runner-writer-2-result.md", "Verified.\n")
+    assert view.().state == :closing
+
+    doc(
+      ctx.repo,
+      "demo-1",
+      "evidence/runner-follow-up-1-result.md",
+      "No new work. README unchanged.\n"
+    )
+
+    assert view.().state == :done
+    assert view.().state == :done
+    assert Enum.filter(calls(ctx.repo), &(&1 in expected)) == expected
+
+    assert Enum.count(
+             String.split(File.read!(loop), "\n"),
+             &String.starts_with?(&1, "- Runner: ")
+           ) == 10
+
+    transitions =
+      for {:line, line} <- drain_lines(),
+          String.contains?(line, " → "),
+          do: line |> String.split("demo-1 ") |> List.last() |> String.split(" (") |> hd()
+
+    assert transitions == [
+             "start → select",
+             "select → prepare",
+             "prepare → build",
+             "build → review",
+             "review → publish",
+             "publish → merge-approval",
+             "merge-approval → integrate",
+             "integrate → close-out",
+             "close-out → end"
+           ]
+
+    assert Enum.all?(
+             for(
+               "- Stage log: " <> json <- String.split(File.read!(loop), "\n"),
+               do: JSON.decode!(json)
+             ),
+             &(&1["foreman"] == "t75")
+           )
+  end
+
+  defp drain_lines(acc \\ []) do
+    receive do
+      {:line, _} = line -> drain_lines([line | acc])
+    after
+      0 -> Enum.reverse(acc)
+    end
+  end
+
+  defp publish_fixture(ctx, reply) do
+    mode(ctx.repo, "drive")
+    head = scratch_head(ctx.repo)
+    path = loop(ctx.repo, "demo-1", "publish", "head #{head}")
+
+    File.write!(
+      path,
+      "- Branch: feat/demo-1\n- Base SHA: #{head}\n- Brief: builds/demo-1/brief.md\n",
+      [:append]
+    )
+
+    receipt = %{
+      kind: "agent",
+      at: DateTime.utc_now(),
+      worker: "writer",
+      head: head,
+      round: 1,
+      terminal: "t9",
+      inputs: ["publish"]
+    }
+
+    File.write!(path, "- Runner: " <> JSON.encode!(receipt) <> "\n", [:append])
+    doc(ctx.repo, "demo-1", "brief.md", "## Done when\nGate: `mix precommit`\n")
+
+    doc(
+      ctx.repo,
+      "demo-1",
+      "evidence/runner-writer-1-result.md",
+      "Title: Demo\n\n## Summary\nDemo\n"
+    )
+
+    command = "closeout.py publish demo-1 --title Demo --gate mix precommit"
+
+    respond(ctx.repo, %{
+      command => reply,
+      "hc get t9 --json" => %{address: "t9", state: "finished", exit_code: 0}
+    })
+
+    {path, command}
+  end
+
+  defp integration_fixture(ctx) do
+    mode(ctx.repo, "drive")
+    head = scratch_head(ctx.repo)
+    path = loop(ctx.repo, "demo-1", "merge-approval", "#{@pull} at #{head}")
+
+    File.write!(
+      path,
+      "- Branch: feat/demo-1\n- Base SHA: #{head}\n- Brief: builds/demo-1/brief.md\n",
+      [:append]
+    )
+
+    doc(ctx.repo, "demo-1", "brief.md", "## Done when\nGate: `mix precommit`\n")
+    approved = "closeout.py approved demo-1"
+    merge = "gh pr merge 12 --merge --repo example/scratch --match-head-commit #{head}"
+
+    respond(ctx.repo, %{
+      "docket pull show #{@pull} --json" => %{approved_answer() | head: head},
+      approved => %{
+        "$raw" => "approved #{@pull}\n#{merge}\n",
+        "$append" => [path, stage_line("merge-approval", "integrate")]
+      }
+    })
+
+    {path, merge, approved}
+  end
+
+  defp approved_answer,
+    do: %{
+      pull_answer()
+      | approved: true,
+        approved_at: "2026-12-19T21:53:00Z",
+        reason: "owner_approved"
+    }
+
+  defp failed_reply(status, stderr), do: %{"$raw" => "", "$stderr" => stderr, "$exit" => status}
+
+  defp review_fixture(ctx, verdict, round \\ 1) do
+    mode(ctx.repo, "drive")
+    head = scratch_head(ctx.repo)
+    path = loop(ctx.repo, "demo-1", "review", "head #{head}")
+    File.write!(path, "- Branch: feat/demo-1\n- Base SHA: #{head}\n", [:append])
+    meta = %{worker: "reviewer", model: "provider/model", harness: "pi", terminal: "t9"}
+
+    receipt =
+      Map.merge(meta, %{
+        kind: "agent",
+        at: DateTime.utc_now(),
+        head: head,
+        round: round,
+        inputs: []
+      })
+
+    File.write!(path, "- Runner: " <> JSON.encode!(receipt) <> "\n", [:append])
+    file = if round == 1, do: "review.md", else: "review-r#{round}.md"
+    doc(ctx.repo, "demo-1", file, "Recorded verdict\n")
+    File.mkdir_p!(Path.join(Path.dirname(path), "evidence"))
+    File.cp!(@fixture, Path.join(ctx.opts[:dispatch], "validate_result.py"))
+    respond(ctx.repo, %{"hc get t9 --json" => %{address: "t9", state: "finished", exit_code: 0}})
+
+    {path, head,
+     %{ticket: "demo-1", verdict: verdict, round: round, base: head, head: head, reviewer: meta}}
+  end
+
+  defp review_text(head, fields) do
+    """
+    ---
+    verdict: pass
+    ticket: #{fields[:ticket]}
+    round: #{fields[:round]}
+    base: #{fields[:base]}
+    head: #{head}
+    reviewer:
+      worker: reviewer
+      harness: pi
+      model: provider/model
+      terminal: #{fields[:terminal]}
+    ---
+    """
+  end
+
+  defp finding,
+    do: %{severity: "important", axis: "spec", where: "demo", what: "missing", fix: "add it"}
+
+  defp review_start(dir, round),
+    do:
+      "launch.py worker reviewer demo-1 --round #{round} --packet #{dir}/evidence/runner-reviewer-#{round}.md"
+
+  defp worker_reply(worker, round, address),
+    do: %{
+      worker: worker,
+      round: round,
+      address: address,
+      harness: "pi",
+      model: "provider/model",
+      timeout_seconds: 1800
+    }
+
+  defp stage_line(from, to),
+    do:
+      "- Stage log: " <>
+        JSON.encode!(%{kind: "stage", graph: "allowed", from: from, to: to, foreman: "t75"}) <>
+        "\n"
+
+  defp append_reply(path, text), do: %{"$append" => [path, text], "$raw" => ""}
+
+  defp view(runner, ctx), do: Runner.snapshot(runner)[ctx.repo].builds["demo-1"]
+  defp drive_opts(ctx), do: ctx.opts |> Keyword.delete(:effects) |> Keyword.put(:terminal, "t75")
+
+  defp with_stub_merge(opts, root) do
+    bindir = Path.join(root, "bin")
+    File.mkdir!(bindir)
+    File.cp!(@fixture, Path.join(bindir, "gh"))
+    File.chmod!(Path.join(bindir, "gh"), 0o755)
+
+    command =
+      Keyword.put(opts[:command], :env, %{"PATH" => bindir <> ":" <> System.fetch_env!("PATH")})
+
+    Keyword.put(opts, :command, command)
+  end
+
+  defp scratch_head(repo) do
+    git = fn args ->
+      assert {out, 0} = System.cmd("git", args, cd: repo)
+      String.trim(out)
+    end
+
+    git.(["init", "-qb", "feat/demo-1"])
+
+    git.([
+      "-c",
+      "user.name=Fixture",
+      "-c",
+      "user.email=fixture@example.test",
+      "commit",
+      "--allow-empty",
+      "-qm",
+      "demo"
+    ])
+
+    git.(["rev-parse", "HEAD"])
   end
 
   defp append_stage(path, from, to, reason) do
@@ -786,9 +1870,9 @@ defmodule Foreman.RunnerTest do
   end
 
   defp doc(repo, ticket, name, contents) do
-    dir = Path.join([repo, "builds", ticket])
-    File.mkdir_p!(dir)
-    File.write!(Path.join(dir, name), contents)
+    path = Path.join([repo, "builds", ticket, name])
+    File.mkdir_p!(Path.dirname(path))
+    File.write!(path, contents)
   end
 
   defp verdict(repo, ticket) do

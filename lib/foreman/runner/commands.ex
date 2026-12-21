@@ -59,6 +59,17 @@ defmodule Foreman.Runner.Commands do
     json(opts, cwd, ["python3", Path.join(directory, script) | args], effect)
   end
 
+  def script(opts, cwd, script, args, effect) do
+    path = Path.join(Keyword.fetch!(opts, :dispatch), script)
+    timeout = Map.get(Keyword.get(opts, :script_timeouts, %{}), script)
+    opts = if timeout, do: Keyword.put(opts, :command_timeout, timeout), else: opts
+    run(opts, cwd, ["python3", path | args], effect)
+  end
+
+  def argv(opts, cwd, args, effect), do: run(opts, cwd, args, effect)
+
+  def line(opts, cwd, command, effect), do: command(opts, cwd, command, effect)
+
   def tally(opts, cwd, paths), do: loop_record(opts, cwd, ["tally" | paths], :read_only)
 
   def watch(opts, cwd, ticket, fields) do
@@ -79,6 +90,9 @@ defmodule Foreman.Runner.Commands do
     args = ["ls", "--json" | Enum.flat_map(["ticket=#{ticket}" | labels], &["--label", &1])]
     json(opts, cwd, Keyword.get(opts, :hc, ["hc"]) ++ args)
   end
+
+  def terminal(opts, cwd, address),
+    do: json(opts, cwd, Keyword.get(opts, :hc, ["hc"]) ++ ["get", address, "--json"])
 
   def pull(opts, cwd, url) do
     case docket(opts, cwd, ["pull", "show", url, "--json"]) do
@@ -111,9 +125,10 @@ defmodule Foreman.Runner.Commands do
     with {:ok, %{stdout: stdout}} <- run(opts, cwd, argv, effect), do: JSON.decode(stdout)
   end
 
-  defp run(opts, cwd, argv, effect) do
-    command = Enum.map_join(argv, " ", &quote_arg/1)
+  defp run(opts, cwd, argv, effect),
+    do: command(opts, cwd, Enum.map_join(argv, " ", &quote_arg/1), effect)
 
+  defp command(opts, cwd, command, effect) do
     options =
       opts
       |> Keyword.get(:command, [])

@@ -87,11 +87,13 @@ defmodule Foreman.Runner.Repo.Reader do
     {:reply, %{builds: builds, mode: state.mode}, state}
   end
 
-  defp claim(state, mode, pid, ticket, event) do
+  defp claim(state, mode, pid, ticket, claim) do
+    {event, data} = if is_atom(claim), do: {claim, %{}}, else: claim
+
     data =
       if event == :go_ready,
         do: RepoFacts.select_data(ticket, RepoFacts.queue(state.opts, state.path)),
-        else: %{}
+        else: data
 
     held = RepoFacts.held?(state.opts, state.path, ticket)
     fresh = RepoFacts.read(state.opts, state.path)
@@ -105,7 +107,7 @@ defmodule Foreman.Runner.Repo.Reader do
 
       Build.step(pid, event, Map.put(data, :clear, true))
     else
-      _ when event == :retired -> Build.observe_end(pid)
+      _ when event == :retired and not is_map_key(data, :follow_up) -> Build.observe_end(pid)
       _ -> :ok
     end
 
@@ -117,11 +119,14 @@ defmodule Foreman.Runner.Repo.Reader do
     docket_ticket = observed.tickets[ticket]
 
     cond do
-      record.state in [:waiting, :done, :abandoned] ->
+      record.state == :waiting ->
+        {:ok, Map.put(record, :ticket, docket_ticket)}
+
+      record.state in [:done, :abandoned] ->
         {:ok, record}
 
-      not match?(%{"status" => "open"}, docket_ticket) ->
-        {:error, "loop.md has an in-flight build but docket has no open ticket"}
+      not match?(%{"status" => status} when status in ["open", "in_progress"], docket_ticket) ->
+        {:error, "loop.md has an in-flight build but docket has no open or claimed ticket"}
 
       true ->
         {:ok,
