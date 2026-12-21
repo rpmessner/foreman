@@ -72,8 +72,8 @@ defmodule Foreman.Runner.Records do
          {:ok, text} <- File.read(path),
          {:ok, log} <- parse_log(text),
          {:ok, stage_state} <- stage_state(log),
-         {state, question} <-
-           question_state(recovered_state(stage_state, log.recovery), log, opts),
+         {internal, question} <- internal_state(stage_state, log, opts),
+         state = recovered_state(internal, log.recovery),
          {:ok, extra} <- current_facts(state, log, opts, repo, ticket, dir) do
       {:ok,
        Map.merge(Map.merge(extra, question), %{
@@ -232,6 +232,20 @@ defmodule Foreman.Runner.Records do
       do: {:ok, %{}},
       else: stage_facts(state, log, opts, repo, ticket, dir)
   end
+
+  defp internal_state(:building, log, opts) do
+    if not opts[:observe_only] and
+         Enum.any?(
+           log.phase_runner,
+           &match?(%{"kind" => "agent", "worker" => "writer", "inputs" => ["publish" | _]}, &1)
+         ) do
+      {:writing_pr, %{}}
+    else
+      question_state(:building, log, opts)
+    end
+  end
+
+  defp internal_state(state, log, opts), do: question_state(state, log, opts)
 
   defp question_state(state, log, opts) when state in [:designing, :building, :correcting] do
     if not opts[:observe_only] and

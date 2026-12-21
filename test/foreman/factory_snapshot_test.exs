@@ -5,7 +5,11 @@ defmodule Foreman.FactorySnapshotTest do
 
   test "the pinned checker names a removed blueprint edge" do
     assert_rejected(
-      &String.replace(&1, "      to: review\n\n    review:", "\n    review:"),
+      &String.replace(
+        &1,
+        ~r/^        - stage: review\n          when: Review is required[^\n]*\n/m,
+        ""
+      ),
       "row 13 (reported): no blueprint edge 'build' -> 'review'"
     )
   end
@@ -21,7 +25,7 @@ defmodule Foreman.FactorySnapshotTest do
 
     assert_rejected(
       &String.replace(&1, "\nx-house:\n", "\n" <> row <> "\nx-house:\n"),
-      "row 40 (jumped): no blueprint edge 'build' -> 'integrate'"
+      "row 41 (jumped): no blueprint edge 'build' -> 'integrate'"
     )
   end
 

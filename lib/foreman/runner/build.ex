@@ -340,8 +340,16 @@ defmodule Foreman.Runner.Build do
   defp reconcile(
          %{view: %{state: :publishing}} = state,
          {:ok, %{state: :awaiting_approve} = record}
-       ),
-       do: %{state | record: record}
+       ) do
+    if state.record.stage["to"] == "build" do
+      for %{"from" => "build", "to" => "publish"} = row <-
+            Enum.drop(record.stages, length(state.record.stages)) do
+        Lines.stage(state.opts, state.repo, state.ticket, "build", "publish", row["reason"])
+      end
+    end
+
+    %{state | record: record}
+  end
 
   defp reconcile(state, {:ok, record}) do
     log_observed_stages(state, record)
@@ -488,8 +496,10 @@ defmodule Foreman.Runner.Build do
   defp event_for(%{view: %{state: :waiting}, record: %{instructions: [_ | _]}}), do: nil
   defp event_for(%{view: %{state: :waiting}}), do: :go_ready
 
-  defp event_for(%{view: %{state: state}, record: %{report?: true}})
-       when state in [:building, :correcting], do: :reported
+  defp event_for(%{view: %{state: :building}, record: %{report?: true}} = state),
+    do: Drive.reported(state.opts, state.repo, state.ticket)
+
+  defp event_for(%{view: %{state: :correcting}, record: %{report?: true}}), do: :reported
 
   defp event_for(%{view: %{state: from}} = state) do
     if not Keyword.has_key?(state.opts, :effects) do
@@ -582,6 +592,9 @@ defmodule Foreman.Runner.Build do
     Lines.stage(state.opts, state.repo, state.ticket, "start", "select", reason)
     Lines.stage(state.opts, state.repo, state.ticket, "select", "prepare", reason)
   end
+
+  # The writer starts before the publish gates; dispatch records publish after they pass.
+  defp log_transition(%{view: %{state: :building}}, :reported, :writing_pr, _reason), do: :ok
 
   defp log_transition(state, _event, next, reason), do: log_stage(state, next, reason)
 

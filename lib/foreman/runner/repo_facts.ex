@@ -24,6 +24,13 @@ defmodule Foreman.Runner.RepoFacts do
     end
   end
 
+  def needs_review(opts, repo) do
+    case Commands.docket(opts, repo, ["repo", "review-routing", "--json"]) do
+      {:ok, %{"needs_review" => required}} when is_boolean(required) -> required
+      _ -> nil
+    end
+  end
+
   def watch_observations(opts, repo) do
     with {:ok, tickets} <- tickets(opts, repo) do
       {:ok, %{tickets: tickets, holds: %{}, questions: %{}}}
