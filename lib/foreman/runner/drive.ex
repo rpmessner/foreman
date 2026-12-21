@@ -451,10 +451,19 @@ defmodule Foreman.Runner.Drive do
   def terminal(opts),
     do: Keyword.get_lazy(opts, :terminal, fn -> System.get_env("HC_TERMINAL_ID") end)
 
+  def build_slug(title) do
+    words = title |> String.downcase() |> String.split(~r/[^a-z0-9]+/, trim: true)
+
+    case Enum.take(words, 3) do
+      [] -> "build"
+      words -> Enum.join(words, "-")
+    end
+  end
+
   @impl true
   def run({:launch_prepare, _}, %{from: :waiting} = ctx, opts) do
-    name =
-      ctx.ticket |> String.downcase() |> String.replace(~r/[^a-z0-9]+/, "-") |> String.trim("-")
+    title = get_in(ctx.record, [:ticket, "title"]) || ""
+    name = "#{ctx.ticket}-#{build_slug(title)}"
 
     kind =
       case get_in(ctx.record, [:ticket, "type"]) do

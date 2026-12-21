@@ -2,7 +2,7 @@
 id: fm-0v5.19
 title: "Bump the blueprint pin for the skip-review row"
 type: task
-status: in_progress
+status: closed
 priority: 0
 parent: fm-0v5
 blocked_by: []
@@ -11,9 +11,9 @@ supersedes: []
 discovered_from: null
 labels: []
 created: 2026-12-21
-closed: null
-close_reason: null
-stage: "review"
+closed: 2026-12-21
+close_reason: "PR 17 merged; mix precommit passed on the merged tree before publish; pin is skills 07ac1ce"
+stage: "end"
 ---
 
 ## For you
