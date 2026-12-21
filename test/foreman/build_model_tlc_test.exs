@@ -152,6 +152,11 @@ defmodule Foreman.BuildModelTlcTest do
   end
 
   defp mutate_recovery(rows, witness, guard) do
+    rows =
+      change(rows, :held, :recovery_resume, fn %{to: {:data, :return_to, allowed}} = row ->
+        %{row | to: {:data, :target, allowed}}
+      end)
+
     ordinary = "Guard(name, payload) == GuardValues(payload)[name]"
     model = BuildModel.render_pinned!(rows)
     [before, after_guard] = String.split(model, ordinary)
@@ -159,7 +164,7 @@ defmodule Foreman.BuildModelTlcTest do
     before <>
       "EdgeRecovery(payload) == <<StageOf(st, ret), StageOf(payload, ret)>> \\in Edges\n" <>
       witness <>
-      "Guard(name, payload) == IF name = \"return_to_or_edge\" THEN #{guard}\n" <>
+      "Guard(name, payload) == IF name = \"return_to_only\" THEN #{guard}\n" <>
       "  ELSE GuardValues(payload)[name]" <> after_guard
   end
 

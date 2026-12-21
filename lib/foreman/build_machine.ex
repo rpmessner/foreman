@@ -1,10 +1,10 @@
-# Generated from skills 82c2f470fbc7cfda7088d7bba3d2c1c4e6a0656b. Do not edit; run mix foreman.factory.generate.
-# Blueprint SHA-256: 46ff9cc38ef56aeccc40a49d29c1a4561d92bf0c84da92c99dc649477b812bbd
+# Generated from skills e74714941c9915f64af6933a58939f9c992dc14b. Do not edit; run mix foreman.factory.generate.
+# Blueprint SHA-256: 0b340d3d4ed3edcda2f8ea15ee25ff0330f745a4071f462c9e0d55d7bb4a624f
 defmodule Foreman.BuildMachine do
   @moduledoc "Generated per-build transition table."
   use Foreman.Fsm
-  def pin, do: "82c2f470fbc7cfda7088d7bba3d2c1c4e6a0656b"
-  def digest, do: "46ff9cc38ef56aeccc40a49d29c1a4561d92bf0c84da92c99dc649477b812bbd"
+  def pin, do: "e74714941c9915f64af6933a58939f9c992dc14b"
+  def digest, do: "0b340d3d4ed3edcda2f8ea15ee25ff0330f745a4071f462c9e0d55d7bb4a624f"
 
   initial(:waiting)
   state(:waiting)
@@ -75,7 +75,7 @@ defmodule Foreman.BuildMachine do
   guard(:approve_names_current_head)
   guard(:regate_passes)
   guard(:regate_fails)
-  guard(:return_to_or_edge)
+  guard(:return_to_only)
 
   effects([
     :launch_prepare,
@@ -448,7 +448,7 @@ defmodule Foreman.BuildMachine do
   transition(:recovery_resume,
     from: :held,
     to:
-      {:data, :target,
+      {:data, :return_to,
        [
          :briefing,
          :launching,
@@ -465,11 +465,9 @@ defmodule Foreman.BuildMachine do
          :publishing,
          :awaiting_approve,
          :merging,
-         :closing,
-         :done,
-         :abandoned
+         :closing
        ]},
-    guard: :return_to_or_edge,
+    guard: :return_to_only,
     do: [docket_release: nil, log_recovery: nil],
     notes: [actor: :agent]
   )
@@ -957,7 +955,5 @@ defmodule Foreman.BuildMachine do
 
   def regate_passes(data, payload), do: Foreman.BuildGuards.check(:regate_passes, data, payload)
   def regate_fails(data, payload), do: Foreman.BuildGuards.check(:regate_fails, data, payload)
-
-  def return_to_or_edge(data, payload),
-    do: Foreman.BuildGuards.check(:return_to_or_edge, data, payload)
+  def return_to_only(data, payload), do: Foreman.BuildGuards.check(:return_to_only, data, payload)
 end

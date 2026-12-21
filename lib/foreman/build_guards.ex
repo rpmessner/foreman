@@ -24,10 +24,10 @@ defmodule Foreman.BuildGuards do
   def check(:regate_passes, data, _payload), do: data[:regate] == "pass"
   def check(:regate_fails, data, _payload), do: data[:regate] == "fail"
 
-  # The edge alternative in the pinned row is being removed in sk-xr6.36.
-  def check(:return_to_or_edge, data, _payload),
+  def check(:return_to_only, data, _payload),
     do:
-      is_atom(data[:return_to]) and data[:return_to] != nil and data[:target] == data[:return_to]
+      data[:target] == data[:return_to] and
+        data[:return_to] in Foreman.BuildMachine.__fsm__(:states)
 
   def check(name, _data, _payload), do: raise("runner guard #{name}/2 is not implemented")
 end
