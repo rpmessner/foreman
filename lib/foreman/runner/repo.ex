@@ -142,9 +142,9 @@ defmodule Foreman.Runner.Repo.Reader do
 
   defp candidates({ready, _capacity}) do
     Map.new(
-      for %{"id" => id, "pickup" => pickup} <- ready,
+      for %{"id" => id, "pickup" => pickup} = row <- ready,
           Records.ticket?(id),
-          pickup in ["granted", "unclaimed"],
+          pickup in ["granted", "unclaimed"] or RepoFacts.design_can_start?(row),
           do: {id, {:ok, %{state: :waiting, stage: nil}}}
     )
   end

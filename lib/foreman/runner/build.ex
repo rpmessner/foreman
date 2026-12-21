@@ -206,7 +206,11 @@ defmodule Foreman.Runner.Build do
        )
        when previous not in [:held, :unknown], do: %{state | record: record}
 
-  defp reconcile(%{view: %{state: :launching}} = state, {:ok, %{state: :building} = record}),
+  defp reconcile(%{view: %{state: :launching}} = state, {:ok, %{state: next} = record})
+       when next in [:building, :designing],
+       do: %{state | record: record}
+
+  defp reconcile(%{view: %{state: :relaunching}} = state, {:ok, %{state: :building} = record}),
     do: %{state | record: record}
 
   defp reconcile(

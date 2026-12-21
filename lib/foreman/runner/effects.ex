@@ -12,6 +12,12 @@ defmodule Foreman.Runner.Effects do
     @behaviour Foreman.Runner.Effects
 
     @impl true
+    def run({name, _}, _context, _argument)
+        when name in [:retire_design_round, :start_design_question_writer],
+        do:
+          {:error,
+           "skills gap: retire --design-round requires an open or answered design question; the table retires first and the writer only drafts"}
+
     def run({name, _}, _context, _argument), do: {:error, {:not_implemented, name}}
   end
 end
