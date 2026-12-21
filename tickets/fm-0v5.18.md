@@ -2,7 +2,7 @@
 id: fm-0v5.18
 title: "Bump the blueprint pin for the single regate on a failed merge"
 type: task
-status: in_progress
+status: closed
 priority: 0
 parent: fm-0v5
 blocked_by: []
@@ -11,9 +11,9 @@ supersedes: []
 discovered_from: null
 labels: []
 created: 2026-12-21
-closed: null
-close_reason: null
-stage: "review"
+closed: 2026-12-21
+close_reason: "PR 16 merged at approved head c6e1a81; pin names skills 7257323 and the compiled digest equals the live blueprint; mix precommit passed on the merged tree."
+stage: "end"
 ---
 
 ## For you
