@@ -45,24 +45,22 @@ stateDiagram-v2
     fsm_set_33 --> abandoned: abandoned (actor: owner) / log_end(), retire_keep()
     fsm_set_34 --> held: no_row, timeout, result_unknown, agent_failed, launch_failed, install_failed, usage_limit (actor: world) / log_hold(), docket_hold(), start_recovery()
     fsm_set_35 --> held: owner_hold (actor: owner)
-    held --> briefing: recovery_resume [return_to_or_edge] (data: target) (actor: agent) / docket_release(), log_recovery()
-    held --> launching: recovery_resume [return_to_or_edge] (data: target) (actor: agent) / docket_release(), log_recovery()
-    held --> designing: recovery_resume [return_to_or_edge] (data: target) (actor: agent) / docket_release(), log_recovery()
-    held --> design_review: recovery_resume [return_to_or_edge] (data: target) (actor: agent) / docket_release(), log_recovery()
-    held --> design_pick: recovery_resume [return_to_or_edge] (data: target) (actor: agent) / docket_release(), log_recovery()
-    held --> rebriefing: recovery_resume [return_to_or_edge] (data: target) (actor: agent) / docket_release(), log_recovery()
-    held --> relaunching: recovery_resume [return_to_or_edge] (data: target) (actor: agent) / docket_release(), log_recovery()
-    held --> building: recovery_resume [return_to_or_edge] (data: target) (actor: agent) / docket_release(), log_recovery()
-    held --> reviewing: recovery_resume [return_to_or_edge] (data: target) (actor: agent) / docket_release(), log_recovery()
-    held --> correcting: recovery_resume [return_to_or_edge] (data: target) (actor: agent) / docket_release(), log_recovery()
-    held --> trying: recovery_resume [return_to_or_edge] (data: target) (actor: agent) / docket_release(), log_recovery()
-    held --> writing_pr: recovery_resume [return_to_or_edge] (data: target) (actor: agent) / docket_release(), log_recovery()
-    held --> publishing: recovery_resume [return_to_or_edge] (data: target) (actor: agent) / docket_release(), log_recovery()
-    held --> awaiting_approve: recovery_resume [return_to_or_edge] (data: target) (actor: agent) / docket_release(), log_recovery()
-    held --> merging: recovery_resume [return_to_or_edge] (data: target) (actor: agent) / docket_release(), log_recovery()
-    held --> closing: recovery_resume [return_to_or_edge] (data: target) (actor: agent) / docket_release(), log_recovery()
-    held --> done: recovery_resume [return_to_or_edge] (data: target) (actor: agent) / docket_release(), log_recovery()
-    held --> abandoned: recovery_resume [return_to_or_edge] (data: target) (actor: agent) / docket_release(), log_recovery()
+    held --> briefing: recovery_resume [return_to_only] (data: return_to) (actor: agent) / docket_release(), log_recovery()
+    held --> launching: recovery_resume [return_to_only] (data: return_to) (actor: agent) / docket_release(), log_recovery()
+    held --> designing: recovery_resume [return_to_only] (data: return_to) (actor: agent) / docket_release(), log_recovery()
+    held --> design_review: recovery_resume [return_to_only] (data: return_to) (actor: agent) / docket_release(), log_recovery()
+    held --> design_pick: recovery_resume [return_to_only] (data: return_to) (actor: agent) / docket_release(), log_recovery()
+    held --> rebriefing: recovery_resume [return_to_only] (data: return_to) (actor: agent) / docket_release(), log_recovery()
+    held --> relaunching: recovery_resume [return_to_only] (data: return_to) (actor: agent) / docket_release(), log_recovery()
+    held --> building: recovery_resume [return_to_only] (data: return_to) (actor: agent) / docket_release(), log_recovery()
+    held --> reviewing: recovery_resume [return_to_only] (data: return_to) (actor: agent) / docket_release(), log_recovery()
+    held --> correcting: recovery_resume [return_to_only] (data: return_to) (actor: agent) / docket_release(), log_recovery()
+    held --> trying: recovery_resume [return_to_only] (data: return_to) (actor: agent) / docket_release(), log_recovery()
+    held --> writing_pr: recovery_resume [return_to_only] (data: return_to) (actor: agent) / docket_release(), log_recovery()
+    held --> publishing: recovery_resume [return_to_only] (data: return_to) (actor: agent) / docket_release(), log_recovery()
+    held --> awaiting_approve: recovery_resume [return_to_only] (data: return_to) (actor: agent) / docket_release(), log_recovery()
+    held --> merging: recovery_resume [return_to_only] (data: return_to) (actor: agent) / docket_release(), log_recovery()
+    held --> closing: recovery_resume [return_to_only] (data: return_to) (actor: agent) / docket_release(), log_recovery()
     held --> held: recovery_owner (actor: agent) / wait()
     held --> briefing: owner_released, owner_answered (data: return_to) (actor: owner) / log_recovery()
     held --> launching: owner_released, owner_answered (data: return_to) (actor: owner) / log_recovery()
@@ -946,24 +944,22 @@ stateDiagram-v2
 | held | install_failed | -> held (actor: world) | log_hold(), docket_hold(), start_recovery() |
 | held | usage_limit | -> held (actor: world) | log_hold(), docket_hold(), start_recovery() |
 | held | owner_hold | -> held (actor: owner) |  |
-| held | recovery_resume [return_to_or_edge] | -> briefing (data: target) (actor: agent) | docket_release(), log_recovery() |
-| held | recovery_resume [return_to_or_edge] | -> launching (data: target) (actor: agent) | docket_release(), log_recovery() |
-| held | recovery_resume [return_to_or_edge] | -> designing (data: target) (actor: agent) | docket_release(), log_recovery() |
-| held | recovery_resume [return_to_or_edge] | -> design_review (data: target) (actor: agent) | docket_release(), log_recovery() |
-| held | recovery_resume [return_to_or_edge] | -> design_pick (data: target) (actor: agent) | docket_release(), log_recovery() |
-| held | recovery_resume [return_to_or_edge] | -> rebriefing (data: target) (actor: agent) | docket_release(), log_recovery() |
-| held | recovery_resume [return_to_or_edge] | -> relaunching (data: target) (actor: agent) | docket_release(), log_recovery() |
-| held | recovery_resume [return_to_or_edge] | -> building (data: target) (actor: agent) | docket_release(), log_recovery() |
-| held | recovery_resume [return_to_or_edge] | -> reviewing (data: target) (actor: agent) | docket_release(), log_recovery() |
-| held | recovery_resume [return_to_or_edge] | -> correcting (data: target) (actor: agent) | docket_release(), log_recovery() |
-| held | recovery_resume [return_to_or_edge] | -> trying (data: target) (actor: agent) | docket_release(), log_recovery() |
-| held | recovery_resume [return_to_or_edge] | -> writing_pr (data: target) (actor: agent) | docket_release(), log_recovery() |
-| held | recovery_resume [return_to_or_edge] | -> publishing (data: target) (actor: agent) | docket_release(), log_recovery() |
-| held | recovery_resume [return_to_or_edge] | -> awaiting_approve (data: target) (actor: agent) | docket_release(), log_recovery() |
-| held | recovery_resume [return_to_or_edge] | -> merging (data: target) (actor: agent) | docket_release(), log_recovery() |
-| held | recovery_resume [return_to_or_edge] | -> closing (data: target) (actor: agent) | docket_release(), log_recovery() |
-| held | recovery_resume [return_to_or_edge] | -> done (data: target) (actor: agent) | docket_release(), log_recovery() |
-| held | recovery_resume [return_to_or_edge] | -> abandoned (data: target) (actor: agent) | docket_release(), log_recovery() |
+| held | recovery_resume [return_to_only] | -> briefing (data: return_to) (actor: agent) | docket_release(), log_recovery() |
+| held | recovery_resume [return_to_only] | -> launching (data: return_to) (actor: agent) | docket_release(), log_recovery() |
+| held | recovery_resume [return_to_only] | -> designing (data: return_to) (actor: agent) | docket_release(), log_recovery() |
+| held | recovery_resume [return_to_only] | -> design_review (data: return_to) (actor: agent) | docket_release(), log_recovery() |
+| held | recovery_resume [return_to_only] | -> design_pick (data: return_to) (actor: agent) | docket_release(), log_recovery() |
+| held | recovery_resume [return_to_only] | -> rebriefing (data: return_to) (actor: agent) | docket_release(), log_recovery() |
+| held | recovery_resume [return_to_only] | -> relaunching (data: return_to) (actor: agent) | docket_release(), log_recovery() |
+| held | recovery_resume [return_to_only] | -> building (data: return_to) (actor: agent) | docket_release(), log_recovery() |
+| held | recovery_resume [return_to_only] | -> reviewing (data: return_to) (actor: agent) | docket_release(), log_recovery() |
+| held | recovery_resume [return_to_only] | -> correcting (data: return_to) (actor: agent) | docket_release(), log_recovery() |
+| held | recovery_resume [return_to_only] | -> trying (data: return_to) (actor: agent) | docket_release(), log_recovery() |
+| held | recovery_resume [return_to_only] | -> writing_pr (data: return_to) (actor: agent) | docket_release(), log_recovery() |
+| held | recovery_resume [return_to_only] | -> publishing (data: return_to) (actor: agent) | docket_release(), log_recovery() |
+| held | recovery_resume [return_to_only] | -> awaiting_approve (data: return_to) (actor: agent) | docket_release(), log_recovery() |
+| held | recovery_resume [return_to_only] | -> merging (data: return_to) (actor: agent) | docket_release(), log_recovery() |
+| held | recovery_resume [return_to_only] | -> closing (data: return_to) (actor: agent) | docket_release(), log_recovery() |
 | held | recovery_resume | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | held | recovery_owner | -> held (actor: agent) | wait() |
 | held | owner_released | -> briefing (data: return_to) (actor: owner) | log_recovery() |

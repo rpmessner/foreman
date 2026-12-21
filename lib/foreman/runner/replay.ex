@@ -103,7 +103,7 @@ defmodule Foreman.Runner.Replay do
   defp input(row, ctx, location) do
     cond do
       ctx.hold && ctx.recovery && not resumed?(ctx) ->
-        recovery_input(row, ctx)
+        recovery_input(ctx)
 
       ctx.hold && is_nil(ctx.recovery) ->
         {state, event, data, facts} = stage_input(row, ctx, location)
@@ -114,10 +114,10 @@ defmodule Foreman.Runner.Replay do
     end
   end
 
-  defp recovery_input(_row, %{recovery: %{"outcome" => "abandon"}}),
+  defp recovery_input(%{recovery: %{"outcome" => "abandon"}}),
     do: {:held, :abandoned, %{}, ["recovery abandoned"]}
 
-  defp recovery_input(_row, ctx) do
+  defp recovery_input(ctx) do
     {source, target} = recovery_states(ctx)
 
     {:held, :recovery_resume, %{return_to: source, target: target},
@@ -125,16 +125,8 @@ defmodule Foreman.Runner.Replay do
   end
 
   defp resumed?(%{hold: %{}, recovery: %{"outcome" => "resume"}} = ctx) do
-    case recovery_states(ctx) do
-      {source, source} when is_atom(source) and not is_nil(source) ->
-        match?(
-          {^source, _},
-          BuildMachine.step(:held, :recovery_resume, %{target: source, return_to: source})
-        )
-
-      _ ->
-        false
-    end
+    {:held, :recovery_resume, %{return_to: source} = data, _facts} = recovery_input(ctx)
+    match?({^source, _}, BuildMachine.step(:held, :recovery_resume, data))
   end
 
   defp resumed?(_), do: false

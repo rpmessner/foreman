@@ -20,8 +20,7 @@ GuardValues(payload) == [
   approve_names_current_head |-> approved = head,
   regate_passes |-> payload = "passes",
   regate_fails |-> payload = "fails",
-  \* Owner decision fm-q-b0f991ac71a0aa4f: resume only at the interrupted state.
-  return_to_or_edge |-> payload = ret
+  return_to_only |-> payload = ret /\ ret \in DOMAIN StageMap
 ]
 Payloads(event) == CASE
   event = "recovery_resume" -> DOMAIN StageMap \cup {"none"}
