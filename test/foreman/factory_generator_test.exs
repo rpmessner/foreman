@@ -93,6 +93,16 @@ defmodule Foreman.FactoryGeneratorTest do
     assert opts[:notes][:generated_from] == "spec row 35"
   end
 
+  test "agent recovery resumes at the interrupted state" do
+    assert BuildMachine.step(:held, :recovery_resume, %{return_to: :reviewing, target: :reviewing}) ==
+             {:reviewing, [docket_release: nil, log_recovery: nil]}
+  end
+
+  test "agent recovery cannot resume at an end state" do
+    assert BuildMachine.step(:held, :recovery_resume, %{return_to: :done, target: :done}) ==
+             {:error, {:invalid_destination, :return_to, :done}}
+  end
+
   defp pinned_blob!(pin, path) do
     checkout = System.fetch_env!("FOREMAN_SKILLS_CHECKOUT")
 
