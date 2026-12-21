@@ -23,7 +23,7 @@ Set `x-house.runner` in `.factory/imports/house.yaml` to `watch` or `drive`. An 
 
 ## Watch builds and check Phase W
 
-In watch mode, Foreman records how its pinned table would handle each new coordinator stage change. It appends the comparison through `loop_record.py runner` and opens a Docket bug for a disagreement. It does not take build steps. On startup it leaves existing unwatched history alone. A build with a watch record is followed through `end`, including across runner restarts.
+In watch mode, Foreman records how its pinned table would handle each new coordinator stage change. It appends the comparison through `loop_record.py runner` and opens a Docket bug for a disagreement. It does not take build steps. On startup it leaves existing unwatched history alone. The watcher follows in-flight builds from their next stage change; only builds seen from `select` count toward the 10. A build with a watch record is followed through `end`, including across runner restarts.
 
 Phase W is for skills only. With the skills repo in watch mode and the release built above, start it with:
 

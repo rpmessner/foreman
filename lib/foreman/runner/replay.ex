@@ -247,16 +247,27 @@ defmodule Foreman.Runner.Replay do
 
   defp stage_input(%{"from" => "merge-approval"} = row, ctx, _) do
     current = head(ctx.previous)
+    pull = pull(row)
+    matching_pull? = not is_nil(pull) and pull == pull(ctx.previous)
 
-    approved =
-      if row["reason"] in @approval_reasons and pull(row) != nil and
-           pull(row) == pull(ctx.previous),
-         do: head(row)
+    {approved, inference_facts} =
+      cond do
+        matching_pull? and row["reason"] in @approval_reasons ->
+          {head(row), []}
+
+        matching_pull? and row["to"] == "integrate" and row["reason"] == @verified_merge and
+          not is_nil(current) and
+            match?(%{"from" => "publish", "to" => "merge-approval"}, ctx.previous) ->
+          {current, inferred("approval inferred from verified merge catch-up row")}
+
+        true ->
+          {nil, []}
+      end
 
     {:awaiting_approve, :approved, %{current_head: current, approved_head: approved},
      [
        "approval head #{approved || "unrecoverable"}",
-       "published head #{current || "unrecoverable"}"
+       "published head #{current || "unrecoverable"}" | inference_facts
      ]}
   end
 
