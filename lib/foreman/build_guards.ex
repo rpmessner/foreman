@@ -16,6 +16,12 @@ defmodule Foreman.BuildGuards do
   def check(:visible, data, _payload), do: data[:visible] == true
   def check(:not_visible, data, _payload), do: data[:visible] == false
 
+  def check(:review_required_or_visible, data, payload),
+    do: not check(:review_not_required_and_non_visible, data, payload)
+
+  def check(:review_not_required_and_non_visible, data, _payload),
+    do: match?(%{needs_review: false, visible: false}, data)
+
   def check(:approve_names_current_head, data, _payload),
     do:
       is_binary(data[:current_head]) and Regex.match?(~r/\A[0-9a-f]{40}\z/, data.current_head) and
