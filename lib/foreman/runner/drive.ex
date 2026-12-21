@@ -3,7 +3,7 @@ defmodule Foreman.Runner.Drive do
   @behaviour Foreman.Runner.Effects
 
   alias Foreman.RepoMachine
-  alias Foreman.Runner.{AgentResult, Commands, Effects, Integration, Packet, RepoFacts}
+  alias Foreman.Runner.{AgentResult, Commands, Effects, Integration, Packet, Question, RepoFacts}
 
   def observe(_opts, %{from: :briefing, record: %{fields: %{"Launch" => _}}}) do
     {:launch_failed,
@@ -30,6 +30,16 @@ defmodule Foreman.Runner.Drive do
     case String.split(terminal) do
       [address | _] -> builder_status(opts, ctx, address)
       [] -> nil
+    end
+  end
+
+  def observe(opts, %{from: :asked} = ctx) do
+    active = put_in(ctx.record.runner, ctx.record.phase_runner)
+
+    case agent_result(opts, active, "answerer") do
+      {:result, _result} -> {:no_row, %{reason: Question.unavailable()}}
+      {:failure, event, reason} -> {event, %{reason: reason}}
+      _ -> nil
     end
   end
 
@@ -285,6 +295,25 @@ defmodule Foreman.Runner.Drive do
         done(reply)
     end
   end
+
+  def run({:start_answerer, _}, ctx, opts) do
+    with {:ok, question, inputs} <- Question.packet(opts, ctx) do
+      quoted = question |> String.split("\n") |> Enum.map_join("\n", &("> " <> &1))
+      ctx = Map.put(ctx, :packet_evidence, "## Build question (evidence)\n\n#{quoted}")
+
+      start_worker(
+        opts,
+        ctx,
+        "answerer",
+        next_round(ctx, "answerer"),
+        ctx.record.fields["Base SHA"],
+        inputs
+      )
+    end
+  end
+
+  def run({:relay_answer, _}, _ctx, _opts),
+    do: {:error, {:answerer_unavailable, Question.unavailable()}}
 
   def run({:log_review, _}, ctx, opts),
     do: launch(opts, ctx, ["review-start", ctx.ticket]) |> done()

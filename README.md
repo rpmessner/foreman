@@ -1,6 +1,6 @@
 # Foreman
 
-Foreman is the Elixir factory runner. It rebuilds each tracked repo's builds from dispatch, Docket, and Herdr records. In drive mode it runs the nonvisual build path through dispatch. Questions, recovery, design, and try-it are not implemented. Do not enable drive in a live repo until rollout approval. The former Phoenix app lives on the `legacy` branch.
+Foreman is the Elixir factory runner. It rebuilds each tracked repo's builds from dispatch, Docket, and Herdr records. In drive mode it runs the nonvisual build path through dispatch. Answer relay, recovery, design, and try-it are not implemented. Do not enable drive in a live repo until rollout approval. The former Phoenix app lives on the `legacy` branch.
 
 ## Build and run the release
 
@@ -17,7 +17,7 @@ Start the release with the skills-only command below.
 
 The release uses `ready-repos.py` to find checkouts under `$HOME/dev` and verifies that Docket has added each checkout. For scratch runs, set `FOREMAN_DISCOVERY_ROOT` to the scratch directory and `FOREMAN_DISPATCH_DIR` to the directory with stub dispatch scripts. Pass those variables explicitly to `hc run` as well.
 
-The runner reads records on startup, every 60 seconds, and on each line sent to its stdin. The line only wakes the runner. The records determine what happened. See the [Herdr probes](docs/probes.md).
+The runner reads records on startup, every 60 seconds, and on each line sent to its stdin. A build’s `[<ticket> question]` message can start an answerer in drive mode; relay is disabled until skills defines and validates the answerer result. Other messages only wake the runner. See the [Herdr probes](docs/probes.md).
 
 Set `x-house.runner` in `.factory/imports/house.yaml` to `watch` or `drive`. An absent file or key means `watch`. A parked repo pauses, and a live repo coordinator takes precedence over `drive`. See the [repo machine](docs/machines/repo_machine.md). If the live `factory/factory.yaml` differs from the compiled digest, this runner stops selecting new builds until replaced with a release built from the new pin.
 
