@@ -3,6 +3,8 @@ defmodule Foreman.TallyTest do
 
   alias Foreman.Tally
 
+  @fixtures Path.expand("../fixtures/runner/tally", __DIR__)
+
   setup do
     root =
       Path.join(
@@ -15,15 +17,7 @@ defmodule Foreman.TallyTest do
     dispatch = Path.join(root, "dispatch")
     File.mkdir_p!(dispatch)
 
-    File.cp!(
-      Path.expand("../fixtures/runner/dispatch.py", __DIR__),
-      Path.join(dispatch, "loop_record.py")
-    )
-
-    File.write!(
-      Path.join(root, "answers.json"),
-      JSON.encode!(%{"loop_record.py tally" => "script summary"})
-    )
+    File.cp!(Path.join(@fixtures, "loop_record.py"), Path.join(dispatch, "loop_record.py"))
 
     for hook <- ["block-dangerous-shell.sh", "block-sensitive-commit.sh"] do
       path = Path.join(root, hook)
@@ -40,46 +34,86 @@ defmodule Foreman.TallyTest do
     }
   end
 
-  test "tally counts only fully followed attempts and resets on a disagreement", ctx do
-    for i <- 1..10, do: fixture(ctx.repo, "demo-#{i}", i, :agree)
-    fixture(ctx.repo, "demo-partway", 11, :partway)
-    fixture(ctx.repo, "demo-unwatched", 12, :unwatched)
+  test "renders the script's Phase W numbers rather than calculating them from local loops",
+       ctx do
+    record(ctx.repo, "ten")
 
     assert {:ok, report} = Tally.run(ctx.opts, ctx.repo)
-    assert report =~ "script summary"
-    assert report =~ "followed from select to end: 10 of 10"
-    assert report =~ "last 5 agreed: yes (5 of 5"
-    assert report =~ "Phase W bar: met"
 
-    fixture(ctx.repo, "demo-disagrees", 13, :disagree)
-    fixture(ctx.repo, "demo-after", 14, :agree)
-    assert {:ok, report} = Tally.run(ctx.opts, ctx.repo)
-    assert report =~ "followed from select to end: 12 of 10"
-    assert report =~ "last 5 agreed: no (1 of 5"
-    assert report =~ "Phase W bar: not met"
+    assert report ==
+             String.trim_trailing("""
+             builds with a stage log: 10
+             whole flow (select through close-out): 10 of 10
+             off-graph steps: 0 in 0 builds
+             last 5 builds clean: yes (5 of 5 available)
+             runner watch: 90 agree, 0 disagree (0 with no matching row)
+             followed from select to end: 10 of 10
+             last 5 agreed: yes (5 of 5 consecutive followed builds)
+             Phase W bar: met
+             last 5 followed builds — agreed on inferred inputs: 0 of 0 changes
+             last 5 watched builds — reviews: 5 entries, 0 missing or repeated entry times, 0 same-second exits
+             last 5 watched builds — events: 0 recovery, 0 fallback, 0 hold
+             """)
   end
 
-  test "last five watched builds audit separate review timestamps and count recorded events",
-       ctx do
-    fixture(ctx.repo, "demo-too-old", 1, :agree, same_second: true, events: ["hold", "hold"])
-    for i <- 2..5, do: fixture(ctx.repo, "demo-#{i}", i, :agree)
-    fixture(ctx.repo, "demo-latest", 6, :agree, events: ["hold", "fallback", "recovery"])
-    fixture(ctx.repo, "demo-unwatched", 7, :unwatched, same_second: true, events: ["hold"])
-
+  test "renders review timing and event totals from a watched window", ctx do
+    record(ctx.repo, "audit-violation")
     assert {:ok, report} = Tally.run(ctx.opts, ctx.repo)
+    assert report =~ "followed from select to end: 7 of 10"
+    assert report =~ "last 5 agreed: yes (5 of 5 consecutive followed builds)"
+    assert report =~ "Phase W bar: not met"
 
     assert report =~
-             "last 5 watched builds — reviews: 5 entries, 0 missing or repeated entry times, 0 same-second exits"
+             "last 5 watched builds — reviews: 5 entries, 2 missing or repeated entry times, 1 same-second exits"
 
-    assert report =~ "last 5 watched builds — events: 1 recovery, 1 fallback, 1 hold"
+    assert report =~ "last 5 watched builds — events: 1 recovery, 2 fallback, 3 hold"
+  end
 
-    fixture(ctx.repo, "demo-same-second", 8, :agree, same_second: true)
+  test "prints zeros when the script omits Phase W", ctx do
+    record(ctx.repo, "no-watch")
     assert {:ok, report} = Tally.run(ctx.opts, ctx.repo)
-    assert report =~ "reviews: 5 entries, 0 missing or repeated entry times, 1 same-second exits"
+    assert report =~ "last 5 builds clean: no (1 of 5 available)"
+    refute report =~ "runner watch:"
+    assert report =~ "followed from select to end: 0 of 10"
+    assert report =~ "last 5 agreed: no (0 of 5 consecutive followed builds)"
+    assert report =~ "Phase W bar: not met"
+    assert report =~ "reviews: 0 entries, 0 missing or repeated entry times, 0 same-second exits"
+    assert report =~ "events: 0 recovery, 0 fallback, 0 hold"
+  end
+
+  test "rejects malformed tally JSON", ctx do
+    File.write!(Path.join(ctx.repo, "tally.json"), "not JSON")
+    assert {:error, "invalid JSON from loop_record.py tally"} = Tally.run(ctx.opts, ctx.repo)
+  end
+
+  test "rejects a present but malformed Phase W object", ctx do
+    record(ctx.repo, "ten")
+    path = Path.join(ctx.repo, "tally.json")
+    report = path |> File.read!() |> JSON.decode!()
+
+    missing_violations =
+      update_in(report, ~w(phase_w last5 reviews), &Map.delete(&1, "violations"))
+
+    File.write!(path, JSON.encode!(missing_violations))
+
+    assert {:error, "unexpected Phase W fields from loop_record.py tally"} =
+             Tally.run(ctx.opts, ctx.repo)
+  end
+
+  test "propagates a script failure instead of reporting an unwatched repo", ctx do
+    dispatch = Keyword.fetch!(ctx.opts, :dispatch)
+
+    File.write!(
+      Path.join(dispatch, "loop_record.py"),
+      "import sys\nsys.exit('cannot read loops')\n"
+    )
+
+    assert {:failed, %{status: 1, stderr: "cannot read loops\n"}} = Tally.run(ctx.opts, ctx.repo)
   end
 
   test "last five fully followed builds count only agreed changes with the inference marker",
        ctx do
+    record(ctx.repo, "inference")
     fixture(ctx.repo, "demo-old", 1, :agree, inferred: ["review"])
     fixture(ctx.repo, "demo-checked", 2, :agree)
     fixture(ctx.repo, "demo-disagreed", 3, :disagree, inferred: ["review"])
@@ -91,6 +125,7 @@ defmodule Foreman.TallyTest do
     assert {:ok, report} = Tally.run(ctx.opts, ctx.repo)
     assert report =~ "last 5 followed builds — agreed on inferred inputs: 3 of 45 changes"
     assert report =~ "last 5 agreed: no (3 of 5 consecutive followed builds)"
+    assert report =~ "runner watch: 60 agree, 1 disagree (1 with no matching row)"
   end
 
   defp fixture(repo, ticket, day, outcome, options \\ []) do
@@ -104,10 +139,7 @@ defmodule Foreman.TallyTest do
       |> Enum.chunk_every(2, 1, :discard)
       |> Enum.with_index()
       |> Enum.flat_map(fn {[from, to], index} ->
-        second =
-          if Keyword.get(options, :same_second) && from == "review", do: index - 1, else: index
-
-        at = "2026-12-#{day}T00:00:0#{second}Z"
+        at = "2026-12-#{day}T00:00:0#{index}Z"
         stage = %{"kind" => "stage", "at" => at, "from" => from, "to" => to, "graph" => "allowed"}
         agree = not (outcome == :disagree and from == "review")
 
@@ -128,17 +160,16 @@ defmodule Foreman.TallyTest do
         }
 
         case outcome do
-          :unwatched -> [line("Stage log", stage)]
           :partway when index < 2 -> [line("Stage log", stage)]
           _ -> [line("Stage log", stage), line("Runner", watch)]
         end
       end)
 
-    events =
-      for event <- Keyword.get(options, :events, []),
-          do: line("Stage log", %{"kind" => "event", "event" => event})
+    File.write!(path, entries)
+  end
 
-    File.write!(path, entries ++ events)
+  defp record(repo, name) do
+    File.cp!(Path.join(@fixtures, "#{name}.json"), Path.join(repo, "tally.json"))
   end
 
   defp line(prefix, entry), do: ["- ", prefix, ": ", JSON.encode!(entry), "\n"]
