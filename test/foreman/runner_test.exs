@@ -34,7 +34,14 @@ defmodule Foreman.RunnerTest do
     dispatch = Path.join(root, "dispatch")
     File.mkdir_p!(dispatch)
 
-    for script <- ["ready-repos.py", "go-state.py", "loop_record.py", "launch.py", "closeout.py"],
+    for script <- [
+          "ready-repos.py",
+          "go-state.py",
+          "loop_record.py",
+          "launch.py",
+          "closeout.py",
+          "instruct.py"
+        ],
         do: File.cp!(@fixture, Path.join(dispatch, script))
 
     hooks = Path.join(root, "hooks")
@@ -1159,14 +1166,41 @@ defmodule Foreman.RunnerTest do
     refute Enum.any?(calls(ctx.repo), &String.starts_with?(&1, "launch.py "))
   end
 
-  test "restart holds a direct-path writer if routing is no longer known", ctx do
+  test "unknown routing holds a direct-path writer once and rebuilds the hold after restart",
+       ctx do
     {path, command} = publish_fixture(ctx, %{"$raw" => ""}, "build")
-    respond(ctx.repo, %{"docket repo review-routing --json" => %{"needs_review" => nil}})
+    routing = "docket repo review-routing --json"
+    recovery_fixture(ctx, path)
+    respond(ctx.repo, %{routing => %{"needs_review" => nil}})
 
-    runner = start_supervised!({Runner, drive_opts(ctx)})
-    assert view(runner, ctx).state == :held
-    refute command in calls(ctx.repo)
-    refute Enum.any?(calls(ctx.repo), &String.starts_with?(&1, "launch.py "))
+    opts = drive_opts(ctx)
+    runner = start_supervised!({Runner, opts})
+    assert %{state: :held, cause: "missing-rule", return_to: :writing_pr} = view(runner, ctx)
+
+    assert [%{"cause" => "missing-rule", "state" => "writing_pr", "reason" => reason}] =
+             hold_entries(path)
+
+    assert reason =~ "no longer allows publishing without review"
+
+    assert %{"demo-1" => %{"reason" => "missing-rule: " <> _}} =
+             read_answers(ctx.repo)["docket hold --list --json"]
+
+    assert File.read!(Path.join(Path.dirname(path), "evidence/runner-recovery-1.md")) =~ path
+    doc(ctx.repo, "demo-1", "report.md", "An updated report while held\n")
+    assert %{state: :held, return_to: :writing_pr} = poll(runner)[ctx.repo].builds["demo-1"]
+    :ok = stop_supervised!(Runner)
+    runner = start_supervised!({Runner, opts})
+    assert %{state: :held, cause: "missing-rule", return_to: :writing_pr} = view(runner, ctx)
+
+    log = calls(ctx.repo)
+    assert Enum.count(log, &(&1 == routing)) == 1
+    assert Enum.count(log, &String.starts_with?(&1, "docket hold demo-1 ")) == 1
+
+    assert ["launch.py worker recovery " <> _] =
+             Enum.filter(log, &String.starts_with?(&1, "launch.py "))
+
+    assert length(hold_entries(path)) == 1
+    refute command in log
     refute File.exists?(Path.join(Path.dirname(path), "pr.md"))
   end
 
@@ -1482,6 +1516,81 @@ defmodule Foreman.RunnerTest do
                [
                  "launch.py worker answerer demo-1 --round 1 --packet #{packet}"
                ]
+    end
+  end
+
+  test "a question to a held build is ignored without starting an answerer", ctx do
+    path = closed_pull_fixture(ctx)
+    runner = start_supervised!({Runner, question_opts(ctx)})
+    assert %{state: :held} = view(runner, ctx)
+    before = File.read!(path)
+    _ = drain_lines()
+
+    assert_ignored(runner, "[demo-1 question] Which parser?", "demo-1", "build is held")
+    assert %{state: :held} = view(runner, ctx)
+    assert File.read!(path) == before
+    refute_answerer(ctx.repo)
+  end
+
+  test "an answerer fault holds the underlying state and recovery does not reopen the question",
+       ctx do
+    %{path: path, packet: answerer} = question_fixture(ctx, "build")
+    recovery_fixture(ctx, path)
+    opts = question_opts(ctx)
+    runner = start_supervised!({Runner, opts})
+    Runner.wake(runner, "[demo-1 question] Which parser?")
+    assert %{state: :asked, return_to: :building} = view(runner, ctx)
+
+    respond(ctx.repo, %{"hc get t91 --json" => %{address: "t91", state: "finished"}})
+
+    assert %{state: :held, cause: "agent-failed", return_to: :building} =
+             poll(runner)[ctx.repo].builds["demo-1"]
+
+    assert [%{"state" => "building"}] = hold_entries(path)
+    recovery_packet = File.read!(Path.join(Path.dirname(answerer), "runner-recovery-1.md"))
+    assert recovery_packet =~ "Unanswered build question"
+    assert recovery_packet =~ answerer
+
+    recovery_result(ctx, path, %{
+      outcome: "resume",
+      resume_at: "building",
+      reason: "checked the question",
+      evidence: "scratch evidence"
+    })
+
+    assert %{state: :building} = poll(runner)[ctx.repo].builds["demo-1"]
+    :ok = stop_supervised!(Runner)
+    runner = start_supervised!({Runner, opts})
+    assert %{state: :building} = view(runner, ctx)
+
+    assert Enum.count(calls(ctx.repo), &String.starts_with?(&1, "launch.py worker answerer ")) ==
+             1
+  end
+
+  for kind <- ["stop", "ordinary"] do
+    @tag instruction_kind: kind
+    test "#{kind} instruction in the same read wins over a question", ctx do
+      %{path: path} = question_fixture(ctx, "build")
+      recovery_fixture(ctx, path)
+      runner = start_supervised!({Runner, question_opts(ctx)})
+      assert %{state: :building} = view(runner, ctx)
+      id = "123456abcdef"
+      stop = "instruct.py stop demo-1 #{id}"
+
+      pending(ctx, [%{id: id, ticket: "demo-1", kind: ctx.instruction_kind}], %{
+        stop => %{"$raw" => "done #{id} t9 state=live status=idle held\n"}
+      })
+
+      Runner.wake(runner, "[demo-1 question] Which parser?")
+      expected_cause = if ctx.instruction_kind == "stop", do: "owner", else: "missing-rule"
+      assert %{state: :held, cause: ^expected_cause, return_to: :building} = view(runner, ctx)
+
+      assert Enum.any?(drain_lines(), fn {:line, line} ->
+               line =~ "QUESTION ignored: owner instruction #{id} takes priority"
+             end)
+
+      assert stop in calls(ctx.repo) == (ctx.instruction_kind == "stop")
+      refute_answerer(ctx.repo)
     end
   end
 
@@ -1900,6 +2009,544 @@ defmodule Foreman.RunnerTest do
            )
   end
 
+  test "a closed pull records a missing-rule hold and starts one recovery worker", ctx do
+    path = closed_pull_fixture(ctx)
+    runner = start_supervised!({Runner, drive_opts(ctx)})
+
+    assert %{state: :held, cause: "missing-rule", return_to: :awaiting_approve} =
+             view(runner, ctx)
+
+    assert [%{"cause" => "missing-rule", "state" => "awaiting_approve", "fact" => fact}] =
+             hold_entries(path)
+
+    assert fact =~ "no_row (world)"
+
+    assert read_answers(ctx.repo)["docket hold --list --json"]["demo-1"]["reason"] =~
+             "missing-rule: pull closed"
+
+    assert_receive {:line, line}
+    assert line =~ "HOLD missing-rule"
+    assert_receive {:line, agent}
+    assert agent =~ "AGENT recovery t80"
+    assert File.read!(Path.join(Path.dirname(path), "evidence/runner-recovery-1.md")) =~ path
+
+    assert Enum.count(calls(ctx.repo), &String.starts_with?(&1, "launch.py worker recovery ")) ==
+             1
+  end
+
+  for {target, outcome, expected} <- [
+        {"awaiting_approve", "resume", :awaiting_approve},
+        {"merging", "resume", :held},
+        {nil, "owner", :held}
+      ] do
+    @tag target: target, outcome: outcome, expected: expected
+    test "recovery #{outcome} to #{target || "owner"} stays on the recorded edge", ctx do
+      path = closed_pull_fixture(ctx)
+      runner = start_supervised!({Runner, drive_opts(ctx)})
+      assert view(runner, ctx).state == :held
+
+      result = %{
+        outcome: ctx.outcome,
+        reason: "examined the stopped build",
+        evidence: "scratch evidence"
+      }
+
+      result = if ctx.target, do: Map.put(result, :resume_at, ctx.target), else: result
+      recovery_result(ctx, path, result)
+      assert view(runner, ctx).state == :held
+      assert poll(runner)[ctx.repo].builds["demo-1"].state == ctx.expected
+
+      if ctx.expected == :awaiting_approve do
+        assert ["docket release demo-1 --json"] ==
+                 Enum.filter(calls(ctx.repo), &String.starts_with?(&1, "docket release "))
+
+        assert [%{"outcome" => "resume", "resume_at" => "awaiting_approve"}] =
+                 event_entries(path, "recovery")
+      else
+        refute "docket release demo-1 --json" in calls(ctx.repo)
+        _ = poll(runner)
+
+        if ctx.outcome == "owner" do
+          assert [%{"outcome" => "owner"}] = event_entries(path, "recovery")
+        else
+          assert event_entries(path, "recovery") == []
+
+          assert Enum.any?(drain_lines(), fn {:line, line} ->
+                   line =~ "resume must name awaiting_approve"
+                 end)
+        end
+
+        assert length(hold_entries(path)) == 1
+      end
+    end
+  end
+
+  test "owner's Docket hold records the interrupted state and release does not start recovery",
+       ctx do
+    {path, _, _} = integration_fixture(ctx)
+    recovery_fixture(ctx, path)
+
+    respond(ctx.repo, %{
+      "docket hold --list --json" => %{
+        "demo-1" => %{reason: "owner asked to wait", waits_on: "owner", by: "t6"}
+      }
+    })
+
+    runner = start_supervised!({Runner, drive_opts(ctx)})
+    assert %{state: :held, cause: "owner", return_to: :awaiting_approve} = view(runner, ctx)
+    assert [%{"cause" => "owner", "state" => "awaiting_approve"}] = hold_entries(path)
+    refute Enum.any?(calls(ctx.repo), &String.starts_with?(&1, "launch.py worker recovery "))
+
+    respond(ctx.repo, %{"docket hold --list --json" => %{}})
+    assert poll(runner)[ctx.repo].builds["demo-1"].state == :awaiting_approve
+
+    assert [%{"outcome" => "resume", "resume_at" => "awaiting_approve"}] =
+             event_entries(path, "recovery")
+
+    refute "docket release demo-1 --json" in calls(ctx.repo)
+  end
+
+  test "a stop instruction wins over Approve and is neither interrupted nor recorded twice",
+       ctx do
+    {path, _, approved} = integration_fixture(ctx)
+    recovery_fixture(ctx, path)
+    id = "123456abcdef"
+    stop = "instruct.py stop demo-1 #{id}"
+
+    hold = %{
+      "demo-1" => %{
+        reason: "Stopped on the owner's instruction #{id}",
+        waits_on: "instruction:#{id}",
+        by: "t75"
+      }
+    }
+
+    pending(ctx, [%{id: id, ticket: "demo-1", kind: "stop"}], %{
+      stop => %{
+        "$raw" => "done #{id} t9 state=live status=idle held\n",
+        "$merge_answers" => %{"docket hold --list --json" => hold}
+      }
+    })
+
+    opts = drive_opts(ctx)
+    runner = start_supervised!({Runner, opts})
+    assert %{state: :held, cause: "owner", return_to: :awaiting_approve} = view(runner, ctx)
+    assert [%{"cause" => "owner", "fact" => fact}] = hold_entries(path)
+    assert fact =~ id
+    assert stop in calls(ctx.repo)
+    refute approved in calls(ctx.repo)
+    :ok = stop_supervised!(Runner)
+
+    runner = start_supervised!({Runner, opts})
+    assert view(runner, ctx).state == :held
+    assert Enum.count(calls(ctx.repo), &(&1 == stop)) == 1
+    assert length(hold_entries(path)) == 1
+  end
+
+  test "ordinary instruction on a live build wins over Approve and reaches recovery once", ctx do
+    {path, _, approved} = integration_fixture(ctx)
+    recovery_fixture(ctx, path)
+    id = "123456abcdef"
+    instruction = %{id: id, ticket: "demo-1", kind: "ordinary"}
+    pending(ctx, [instruction], %{})
+    opts = drive_opts(ctx)
+    runner = start_supervised!({Runner, opts})
+
+    assert %{state: :held, cause: "missing-rule", return_to: :awaiting_approve} =
+             view(runner, ctx)
+
+    assert [%{"fact" => fact}] = hold_entries(path)
+    assert fact =~ id
+    packet = File.read!(Path.join(Path.dirname(path), "evidence/runner-recovery-1.md"))
+    assert packet =~ id
+    assert packet =~ "instruct.py outcome demo-1 #{id}"
+    refute approved in calls(ctx.repo)
+    :ok = stop_supervised!(Runner)
+
+    runner = start_supervised!({Runner, opts})
+    assert view(runner, ctx).state == :held
+
+    assert Enum.count(calls(ctx.repo), &String.starts_with?(&1, "launch.py worker recovery ")) ==
+             1
+
+    assert length(hold_entries(path)) == 1
+  end
+
+  test "ordinary instruction on an owner hold stays pending across restart without starting recovery",
+       ctx do
+    {path, _, approved} = integration_fixture(ctx)
+    recovery_fixture(ctx, path)
+
+    respond(ctx.repo, %{
+      "docket hold --list --json" => %{
+        "demo-1" => %{reason: "owner asked to wait", waits_on: "owner", by: "t6"}
+      }
+    })
+
+    opts = drive_opts(ctx)
+    runner = start_supervised!({Runner, opts})
+    assert view(runner, ctx).state == :held
+    id = "123456abcdef"
+    instruction = %{"id" => id, "ticket" => "demo-1", "kind" => "ordinary"}
+    pending(ctx, [instruction], %{})
+    assert poll(runner)[ctx.repo].builds["demo-1"].state == :held
+
+    assert Enum.count(drain_lines(), fn {:line, line} ->
+             String.contains?(line, "instruction #{id} pending")
+           end) == 1
+
+    _ = poll(runner)
+    refute_received {:line, _}
+    :ok = stop_supervised!(Runner)
+
+    runner = start_supervised!({Runner, opts})
+    assert view(runner, ctx).state == :held
+    assert length(hold_entries(path)) == 1
+    assert read_answers(ctx.repo)["go-state.py"]["body"]["pending_instructions"] == [instruction]
+    refute Enum.any?(calls(ctx.repo), &String.starts_with?(&1, "launch.py worker recovery "))
+    refute approved in calls(ctx.repo)
+  end
+
+  test "a pending instruction defers Go pickup before there is a loop", ctx do
+    mode(ctx.repo, "drive")
+    select(ctx.repo, "demo-1")
+    id = "123456abcdef"
+    prepare = "launch.py prepare demo-1 --name demo-1-build --branch feat/demo-1"
+    dir = Path.join([ctx.repo, "builds", "demo-1"])
+    path = Path.join(dir, "loop.md")
+    File.mkdir_p!(dir)
+
+    briefer =
+      "launch.py worker briefer demo-1 --round 1 --packet #{dir}/evidence/runner-briefer-1.md"
+
+    prepared =
+      "- Base SHA: #{@head}\n" <> stage_line("start", "select") <> stage_line("select", "prepare")
+
+    pending(ctx, [%{id: id, ticket: "demo-1", kind: "ordinary"}], %{
+      prepare => %{"$write" => [path, prepared], "body" => dir},
+      briefer => worker_reply("briefer", 1, "t70")
+    })
+
+    runner = start_supervised!({Runner, drive_opts(ctx)})
+    assert view(runner, ctx).state == :waiting
+    refute prepare in calls(ctx.repo)
+    refute File.exists?(path)
+    assert_receive {:line, line}
+    assert line =~ "demo-1 instruction #{id} pending: Go pickup deferred"
+    _ = poll(runner)
+    refute_received {:line, _}
+
+    refute Enum.any?(
+             calls(ctx.repo),
+             &String.starts_with?(&1, ["docket hold demo-1", "instruct.py "])
+           )
+
+    respond(ctx.repo, %{"go-state.py" => %{"pending_instructions" => []}})
+    assert poll(runner)[ctx.repo].builds["demo-1"].state == :briefing
+    assert prepare in calls(ctx.repo)
+    assert briefer in calls(ctx.repo)
+  end
+
+  test "an explicit abandon logs end and does not retry unavailable retire", ctx do
+    path = closed_pull_fixture(ctx)
+    runner = start_supervised!({Runner, drive_opts(ctx)})
+    assert view(runner, ctx).state == :held
+
+    [{_, repo, _, _}] =
+      runner |> Runner.child(DynamicSupervisor) |> DynamicSupervisor.which_children()
+
+    [{_, build, _, _}] =
+      repo |> Runner.child(DynamicSupervisor) |> DynamicSupervisor.which_children()
+
+    _ = poll(runner)
+
+    end_command =
+      "loop_record.py stage demo-1 --to end --reason owner abandoned --evidence scratch owner fact --foreman t75"
+
+    respond(ctx.repo, %{
+      end_command =>
+        append_reply(path, stage_line("merge-approval", "end", "recorded", "owner abandoned"))
+    })
+
+    assert {:error, {:retire_keep_unavailable, _}} =
+             Runner.Build.step(build, :abandoned, %{evidence: "scratch owner fact"})
+
+    assert poll(runner)[ctx.repo].builds["demo-1"].state == :abandoned
+    assert Enum.count(calls(ctx.repo), &(&1 == end_command)) == 1
+    refute Enum.any?(calls(ctx.repo), &String.starts_with?(&1, "closeout.py retire "))
+    assert length(hold_entries(path)) == 1
+  end
+
+  test "recovery cannot abandon on free-text evidence", ctx do
+    path = closed_pull_fixture(ctx)
+    runner = start_supervised!({Runner, drive_opts(ctx)})
+    assert view(runner, ctx).state == :held
+    _ = drain_lines()
+
+    recovery_result(ctx, path, %{
+      outcome: "abandon",
+      reason: "stop",
+      evidence: "the owner said so"
+    })
+
+    assert poll(runner)[ctx.repo].builds["demo-1"].state == :held
+    assert_receive {:line, line}
+    assert line =~ "abandon lacks recorded owner authorization"
+
+    refute Enum.any?(
+             calls(ctx.repo),
+             &String.starts_with?(&1, "loop_record.py stage demo-1 --to end")
+           )
+  end
+
+  for {cause, stage, interrupted} <- [
+        {"timeout", "build", "building"},
+        {"agent-failed", "build", "building"},
+        {"launch-failed", "prepare", "briefing"},
+        {"usage-limit", "prepare", "briefing"},
+        {"result-unknown", "integrate", "merging"},
+        {"install-failed", "merge-approval", "merging"}
+      ] do
+    @tag cause: cause, stage: stage, interrupted: interrupted
+    test "#{cause} is recorded and starts a fresh recovery worker", ctx do
+      path = fault_fixture(ctx)
+
+      opts =
+        drive_opts(ctx)
+        |> with_stub_merge(ctx.root)
+        |> Keyword.put(:clock, fn -> ~U[2026-12-20 12:00:00Z] end)
+
+      runner = start_supervised!({Runner, opts})
+      if ctx.cause == "install-failed", do: poll(runner)
+      assert %{state: :held, cause: cause, return_to: phase} = view(runner, ctx)
+      assert cause == ctx.cause
+      assert Atom.to_string(phase) == ctx.interrupted
+      assert [%{"cause" => ^cause, "state" => interrupted}] = hold_entries(path)
+      assert interrupted == ctx.interrupted
+
+      assert read_answers(ctx.repo)["docket hold --list --json"]["demo-1"]["reason"] =~
+               "#{cause}:"
+
+      assert Enum.count(calls(ctx.repo), &String.starts_with?(&1, "launch.py worker recovery ")) ==
+               1
+    end
+  end
+
+  for action <- [:approved, :guarded_merge, :publish, :skip_publish, :restart_integrate] do
+    @tag interrupted_action: action
+    test "interrupted #{action} holds and does not replay after recovery or restart", ctx do
+      {path, command, target, attempts} = interrupted_fixture(ctx, ctx.interrupted_action)
+      opts = drive_opts(ctx) |> with_stub_merge(ctx.root)
+      runner = start_supervised!({Runner, opts})
+      assert %{state: :held, cause: "result-unknown", return_to: ^target} = view(runner, ctx)
+      assert [%{"cause" => "result-unknown"}] = hold_entries(path)
+      :ok = stop_supervised!(Runner)
+      runner = start_supervised!({Runner, opts})
+      assert %{state: :held, return_to: ^target} = view(runner, ctx)
+
+      recovery_result(ctx, path, %{
+        outcome: "resume",
+        resume_at: Atom.to_string(target),
+        reason: "looked up the command",
+        evidence: "no retry without a new fact"
+      })
+
+      assert poll(runner)[ctx.repo].builds["demo-1"].state == target
+      _ = poll(runner)
+      :ok = stop_supervised!(Runner)
+      runner = start_supervised!({Runner, opts})
+      assert view(runner, ctx).state == target
+      assert Enum.count(calls(ctx.repo), &(&1 == command)) == attempts
+      assert length(hold_entries(path)) == 1
+      assert length(event_entries(path, "recovery")) == 1
+    end
+  end
+
+  defp interrupted_fixture(ctx, action) when action in [:publish, :skip_publish] do
+    stage = if action == :skip_publish, do: "build", else: "publish"
+
+    {path, command} =
+      publish_fixture(
+        ctx,
+        failed_reply(1, "failed at push feat/demo-1: connection lost\n"),
+        stage
+      )
+
+    if action == :skip_publish do
+      respond(ctx.repo, %{
+        "docket repo review-routing --json" => %{needs_review: false},
+        "docket show demo-1 --json" => %{id: "demo-1", visual: "no"}
+      })
+    end
+
+    recovery_fixture(ctx, path)
+    {path, command, :publishing, 1}
+  end
+
+  defp interrupted_fixture(ctx, action) do
+    {path, merge, approved} = integration_fixture(ctx)
+    recovery_fixture(ctx, path)
+
+    case action do
+      :approved ->
+        respond(ctx.repo, %{approved => failed_reply(137, "interrupted\n")})
+        {path, approved, :merging, 1}
+
+      :guarded_merge ->
+        respond(ctx.repo, %{merge => failed_reply(137, "interrupted\n")})
+        {path, merge, :merging, 1}
+
+      :restart_integrate ->
+        File.write!(path, stage_line("merge-approval", "integrate"), [:append])
+        {path, approved, :merging, 0}
+    end
+  end
+
+  test "held build ignores unrelated facts while the other build advances", ctx do
+    path = closed_pull_fixture(ctx)
+    runner = start_supervised!({Runner, drive_opts(ctx)})
+    assert view(runner, ctx).state == :held
+
+    [{_, repo, _, _}] =
+      runner |> Runner.child(DynamicSupervisor) |> DynamicSupervisor.which_children()
+
+    [{_, build, _, _}] =
+      repo |> Runner.child(DynamicSupervisor) |> DynamicSupervisor.which_children()
+
+    _ = poll(runner)
+
+    for event <- [:reported, :approved, :go_ready, :answered, :question] do
+      assert {:error, :held} = Runner.Build.step(build, event, %{})
+    end
+
+    head = scratch_head_from_loop(path)
+    assert {_, 0} = System.cmd("git", ["branch", "feat/demo-2", head], cd: ctx.repo)
+    other = loop(ctx.repo, "demo-2", "build", "terminal t17")
+    File.write!(other, "- Base SHA: #{head}\n- Branch: feat/demo-2\n", [:append])
+    doc(ctx.repo, "demo-2", "report.md", "Second build's report\n")
+
+    reviewer =
+      "launch.py worker reviewer demo-2 --round 1 --packet #{Path.dirname(other)}/evidence/runner-reviewer-1.md"
+
+    respond(ctx.repo, %{
+      "docket question ls --json" => [%{ticket: "demo-1", id: "unrelated", status: "answered"}],
+      "launch.py review-start demo-2" => append_reply(other, stage_line("build", "review")),
+      reviewer => worker_reply("reviewer", 1, "t81")
+    })
+
+    builds = poll(runner)[ctx.repo].builds
+    assert builds["demo-1"].state == :held
+    assert builds["demo-2"].state == :reviewing
+    assert reviewer in calls(ctx.repo)
+    assert length(hold_entries(path)) == 1
+
+    assert Enum.count(calls(ctx.repo), &String.starts_with?(&1, "launch.py worker recovery ")) ==
+             1
+  end
+
+  defp fault_fixture(%{cause: "install-failed"} = ctx) do
+    {path, merge, _} = integration_fixture(ctx)
+    recovery_fixture(ctx, path)
+    File.cp!(@fixture, Path.join(ctx.opts[:dispatch], "sync-main.py"))
+
+    respond(ctx.repo, %{
+      merge => %{"$raw" => "merged\n"},
+      "sync-main.py ." => %{"$raw" => "synced\n"},
+      "closeout.py install demo-1" => failed_reply(1, "installer refused\n")
+    })
+
+    path
+  end
+
+  defp fault_fixture(ctx) do
+    mode(ctx.repo, "drive")
+    path = loop(ctx.repo, "demo-1", ctx.stage, "head #{@head}")
+    File.write!(path, "- Base SHA: #{@head}\n- Terminal: t9\n", [:append])
+    recovery_fixture(ctx, path)
+
+    case ctx.cause do
+      "timeout" ->
+        respond(ctx.repo, %{
+          "hc get t9 --json" => %{address: "t9", state: "live", status: %{state: "working"}}
+        })
+
+      "agent-failed" ->
+        respond(ctx.repo, %{"hc get t9 --json" => %{address: "t9", state: "finished"}})
+
+      "launch-failed" ->
+        File.write!(path, "- Launch: attempted\n", [:append])
+
+      "usage-limit" ->
+        File.write!(
+          path,
+          "- Check launch: usage limit on provider/model at startup (t9): quota\n- Launch: attempted\n",
+          [:append]
+        )
+
+      _ ->
+        :ok
+    end
+
+    path
+  end
+
+  defp pending(ctx, instructions, responses) do
+    go = Map.put(read_answers(ctx.repo)["go-state.py"], "pending_instructions", instructions)
+    # go-state exits 4 for an empty board even when owner instructions are pending.
+    respond(ctx.repo, Map.put(responses, "go-state.py", %{"$exit" => 4, "body" => go}))
+  end
+
+  defp recovery_result(ctx, path, result) do
+    result_path = Path.join(Path.dirname(path), "evidence/runner-recovery-1-result.md")
+    File.write!(result_path, JSON.encode!(result))
+    File.cp!(@fixture, Path.join(ctx.opts[:dispatch], "validate_result.py"))
+
+    respond(ctx.repo, %{
+      "validate_result.py recovery #{result_path}" => result,
+      "hc get t80 --json" => %{address: "t80", state: "live", status: %{state: "done"}, turn: 1}
+    })
+  end
+
+  defp closed_pull_fixture(ctx) do
+    {path, _, _} = integration_fixture(ctx)
+    head = scratch_head_from_loop(path)
+    recovery_fixture(ctx, path)
+
+    respond(ctx.repo, %{
+      "docket pull show #{@pull} --json" => %{pull_answer() | head: head, reason: "closed"}
+    })
+
+    path
+  end
+
+  defp scratch_head_from_loop(path) do
+    [_, head] = Regex.run(~r/^- Base SHA: (\w+)$/m, File.read!(path))
+    head
+  end
+
+  defp recovery_fixture(ctx, path) do
+    dir = Path.dirname(path)
+    worker = Path.join(ctx.root, "factory/workers/recovery/worker.md")
+    File.mkdir_p!(Path.dirname(worker))
+    File.write!(worker, "---\nx-house:\n  timeoutSeconds: 1800\n---\n")
+
+    respond(ctx.repo, %{
+      "$hold_fixture" => true,
+      "launch.py worker recovery demo-1 --round 1 --packet #{dir}/evidence/runner-recovery-1.md" =>
+        worker_reply("recovery", 1, "t80"),
+      "hc get t80 --json" => %{address: "t80", state: "live", status: %{state: "working"}}
+    })
+  end
+
+  defp hold_entries(path), do: event_entries(path, "hold")
+
+  defp event_entries(path, event) do
+    for "- Stage log: " <> json <- path |> File.read!() |> String.split("\n"),
+        entry = JSON.decode!(json),
+        entry["event"] == event,
+        do: entry
+  end
+
   defp drain_lines(acc \\ []) do
     receive do
       {:line, _} = line -> drain_lines([line | acc])
@@ -2120,7 +2767,7 @@ defmodule Foreman.RunnerTest do
       timeout_seconds: 1800
     }
 
-  defp stage_line(from, to, evidence \\ "recorded"),
+  defp stage_line(from, to, evidence \\ "recorded", reason \\ nil),
     do:
       "- Stage log: " <>
         JSON.encode!(%{
@@ -2129,7 +2776,8 @@ defmodule Foreman.RunnerTest do
           from: from,
           to: to,
           foreman: "t75",
-          evidence: evidence
+          evidence: evidence,
+          reason: reason
         }) <> "\n"
 
   defp append_reply(path, text), do: %{"$append" => [path, text], "$raw" => ""}

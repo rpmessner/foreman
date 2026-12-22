@@ -7,6 +7,15 @@ defmodule Foreman.Runner.Lines do
   def hold(opts, repo, ticket, cause, reason),
     do: emit(opts, repo, ticket, "HOLD #{cause}: #{reason}")
 
+  def recovery_notice(opts, repo, ticket, text),
+    do: emit(opts, repo, ticket, "RECOVERY refused: #{text}")
+
+  def pending_instruction(opts, repo, ticket, id, :held),
+    do: emit(opts, repo, ticket, "instruction #{id} pending: build is held")
+
+  def pending_instruction(opts, repo, ticket, id, :waiting),
+    do: emit(opts, repo, ticket, "instruction #{id} pending: Go pickup deferred")
+
   def agent(opts, repo, ticket, worker, address),
     do: emit(opts, repo, ticket, "AGENT #{worker} #{address}")
 

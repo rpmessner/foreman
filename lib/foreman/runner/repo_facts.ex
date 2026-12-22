@@ -38,14 +38,15 @@ defmodule Foreman.Runner.RepoFacts do
   end
 
   def observations(opts, repo) do
-    with {:ok, %{} = go_state} <- Commands.dispatch(opts, repo, "go-state.py"),
+    with {:ok, %{"pending_instructions" => pending}} when is_list(pending) <-
+           Commands.go_state(opts, repo),
          {:ok, %{} = holds} <- holds(opts, repo),
          {:ok, tickets} <- tickets(opts, repo),
          {:ok, questions} when is_list(questions) <-
            Commands.docket(opts, repo, ["question", "ls", "--json"]) do
       {:ok,
        %{
-         go_state: go_state,
+         instructions: instructions(pending),
          holds: holds,
          tickets: tickets,
          questions: Enum.group_by(Enum.filter(questions, &is_map/1), & &1["ticket"])
@@ -56,18 +57,38 @@ defmodule Foreman.Runner.RepoFacts do
   end
 
   def held?(opts, repo, ticket) do
+    ticket_hold(opts, repo, ticket) != {:ok, nil}
+  end
+
+  def ticket_hold(opts, repo, ticket) do
     case holds(opts, repo) do
-      {:ok, %{} = holds} -> owner_hold(holds[ticket]) != nil
-      _ -> true
+      {:ok, %{} = holds} -> {:ok, owner_hold(holds[ticket])}
+      _ -> {:error, :holds_unavailable}
     end
   end
 
   def owner_hold(nil), do: nil
+  def owner_hold(%{"hold" => %{} = hold}), do: owner_hold(hold)
   # Docket records a PR wait through the same store as owner holds. It is
   # not a repo/ticket veto: the pinned approval guard owns that wait.
-  def owner_hold(%{"hold" => %{"waits_on" => "https://github.com/" <> _}}), do: nil
-  def owner_hold(%{"hold" => %{} = hold}), do: hold
+  def owner_hold(%{"waits_on" => "https://github.com/" <> _}), do: nil
+  def owner_hold(%{"reason" => reason} = hold) when is_binary(reason), do: hold
   def owner_hold(_), do: %{"reason" => "unrecognised docket hold"}
+
+  defp instructions(rows) when is_list(rows) do
+    rows
+    |> Enum.filter(fn
+      %{"id" => id, "ticket" => ticket, "kind" => kind}
+      when is_binary(id) and kind in ["stop", "ordinary"] ->
+        Foreman.Runner.Records.ticket?(ticket) and Regex.match?(~r/\A[0-9a-f]{12}\z/, id)
+
+      _ ->
+        false
+    end)
+    |> Enum.group_by(& &1["ticket"])
+  end
+
+  defp instructions(_), do: %{}
 
   defp tickets(opts, repo) do
     case Commands.docket(opts, repo, ["ls", "--json"]) do

@@ -2,7 +2,7 @@
 id: fm-0v5.15
 title: "Read the phase W numbers from skills' tally instead of foreman's copy"
 type: task
-status: in_progress
+status: closed
 priority: 1
 parent: fm-0v5
 blocked_by: []
@@ -11,9 +11,9 @@ supersedes: []
 discovered_from: null
 labels: []
 created: 2026-12-20
-closed: null
-close_reason: null
-stage: "review"
+closed: 2026-12-21
+close_reason: "PR 18 merged; mix precommit passed on the merged tree before publish; release output byte-identical to the fm-0v5.6 report against the real skills script"
+stage: "end"
 ---
 
 ## For you
