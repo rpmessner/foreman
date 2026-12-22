@@ -2,7 +2,7 @@
 id: fm-0v5.20
 title: "Bump the blueprint pin for owner resume and abandon retirement"
 type: task
-status: in_progress
+status: closed
 priority: 0
 parent: fm-0v5
 blocked_by: ["fm-0v5.19"]
@@ -11,9 +11,9 @@ supersedes: []
 discovered_from: null
 labels: []
 created: 2026-12-21
-closed: null
-close_reason: null
-stage: "review"
+closed: 2026-12-22
+close_reason: "PR 22 merged; mix precommit passed on the published tree; pin is skills 4ab2ad2; owner resume and abandon run from the table"
+stage: "end"
 ---
 
 ## For you

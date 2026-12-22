@@ -41,3 +41,4 @@ Spec: docs/specs/factory-runner.md in the skills repo (merged in PR 234), with i
 
 ## Notes
 - 2026-12-19 docket: Backlog: Created without an approved epic
+- 2026-12-22 user: Coordinator t5cj, 2026-12-22: before any repo is set to drive, sk-xr6.79 must land. The runner's owner-resume guard (fm-0v5.20, row 40) trusts '[instruction …]' notes in the ticket body, and skills confirmed nothing checks who wrote one: docket records every note's author as 'user' and no hook refuses an instruction note from a build session. A build could write itself a resume or an outcome line. Also open in skills: sk-xr6.76 (resume done-before-release cannot be replayed), sk-xr6.80 (JSON read so Foreman drops its copy of the note pattern), sk-xr6.65 (typed abandonment record).
