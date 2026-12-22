@@ -115,6 +115,48 @@ defmodule Foreman.FactoryGeneratorTest do
              {:merging, [approved: nil]}
   end
 
+  test "owner resume requires this build's completed stop and a later pending resume" do
+    stop = "123456abcdef"
+
+    facts = %{
+      ticket: "fm-1",
+      build: %{terminal: "t9", round: 2},
+      hold: %{"cause" => "owner", "fact" => "stop instruction #{stop}", "state" => "building"},
+      docket_hold: %{"waits_on" => "instruction:#{stop}"},
+      stop: %{
+        id: stop,
+        ticket: "fm-1",
+        kind: "stop",
+        terminal: "t9",
+        round: 2,
+        status: "done",
+        last: 2
+      },
+      resume: %{id: "abcdef123456", ticket: "fm-1", kind: "resume", status: "acting", first: 3},
+      newer_stop?: false,
+      return_to: :building
+    }
+
+    assert {:building, [instruct_resume: nil, log_recovery: nil]} =
+             BuildMachine.step(:held, :owner_resume, facts)
+
+    for bad <- [
+          %{facts | docket_hold: nil},
+          %{facts | docket_hold: %{"waits_on" => "instruction:000000000000"}},
+          %{facts | stop: %{facts.stop | status: "acting"}},
+          %{facts | build: %{terminal: "t9", round: 3}},
+          %{facts | resume: %{facts.resume | first: 1}},
+          %{facts | resume: %{facts.resume | ticket: "fm-2"}},
+          %{facts | resume: %{facts.resume | status: "done"}},
+          %{facts | newer_stop?: true},
+          %{facts | return_to: :correcting},
+          Map.delete(facts, :newer_stop?)
+        ] do
+      refute Foreman.BuildGuards.check(:matching_owner_stop, bad, nil)
+      refute match?({:building, _}, BuildMachine.step(:held, :owner_resume, bad))
+    end
+  end
+
   test "agent recovery resumes at the interrupted state" do
     assert BuildMachine.step(:held, :recovery_resume, %{return_to: :reviewing, target: :reviewing}) ==
              {:reviewing, [docket_release: nil, log_recovery: nil]}

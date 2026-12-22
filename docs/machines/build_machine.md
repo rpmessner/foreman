@@ -11,7 +11,9 @@ stateDiagram-v2
     launching --> designing: started [clear and visible_and_not_picked] (actor: runner)
     designing --> designing: images (actor: world) / start_presenter_for_images()
     designing --> design_review: reported (actor: world) / start_mockup_reviewer()
-    design_review --> design_pick: verdict_pass (actor: agent) / retire_design_round(), start_design_question_writer()
+    design_review --> writing_design_question: verdict_pass (actor: agent) / start_design_question_writer()
+    writing_design_question --> filing_design_question: design_question_written (actor: agent) / file_design_question()
+    filing_design_question --> design_pick: design_question_open [clear] (actor: runner) / retire_design_round()
     design_review --> designing: verdict_findings (actor: agent) / launch_round()
     design_pick --> rebriefing: picked (actor: owner) / start_build_briefer()
     design_pick --> designing: revise (actor: owner, reenter: true) / launch_design_round()
@@ -19,7 +21,7 @@ stateDiagram-v2
     relaunching --> building: started [clear] (actor: runner)
     building --> reviewing: reported [review_required_or_visible] (actor: world) / log_review(), start_reviewer()
     building --> writing_pr: reported [review_not_required_and_non_visible] (actor: world) / start_pr_writer()
-    fsm_set_14 --> asked: question (actor: world) / start_answerer()
+    fsm_set_16 --> asked: question (actor: world) / start_answerer()
     asked --> designing: answered (data: return_to) (actor: agent) / relay_answer()
     asked --> building: answered (data: return_to) (actor: agent) / relay_answer()
     asked --> correcting: answered (data: return_to) (actor: agent) / relay_answer()
@@ -31,9 +33,10 @@ stateDiagram-v2
     reviewing --> correcting: verdict_findings (actor: agent) / launch_fix_round_with_stuck_review_model_policy()
     reviewing --> building: verdict_sent_back (actor: agent) / launch_sent_back_round()
     correcting --> reviewing: reported (actor: world) / log_review(), start_reviewer()
-    trying --> writing_pr: presented (actor: agent) / log_publish()
+    trying --> writing_pr: presented (actor: agent) / log_publish(), start_pr_writer()
     trying --> building: try_failed (actor: agent) / launch_round()
     writing_pr --> publishing: pr_written (actor: agent) / publish_with_brief_gates()
+    writing_pr --> reviewing: routing_requires_review [clear] (actor: runner) / log_review(), start_reviewer()
     publishing --> awaiting_approve: published [clear] (actor: runner) / print_pr_line()
     publishing --> reviewing: gate_failed, conflict [clear] (actor: runner) / log_review(), start_reviewer_with_log()
     awaiting_approve --> merging: approved [approve_names_current_head] (actor: owner) / approved(), run_guarded_merge()
@@ -43,13 +46,15 @@ stateDiagram-v2
     merging --> closing: merge_verified [clear] (actor: runner) / sync_main(), install()
     closing --> closing: evidence_written (actor: agent) / retire_close(), start_follow_up(), publish_records_pr()
     closing --> done: retired [clear] (actor: runner)
-    fsm_set_34 --> abandoned: abandoned (actor: owner) / log_end(), retire_keep()
-    fsm_set_35 --> held: no_row, timeout, result_unknown, agent_failed, launch_failed, install_failed, usage_limit (actor: world) / log_hold(), docket_hold(), start_recovery()
-    fsm_set_36 --> held: owner_hold (actor: owner)
+    fsm_set_37 --> abandoned: abandoned (actor: owner) / log_end(), retire_keep()
+    fsm_set_38 --> held: no_row, timeout, result_unknown, agent_failed, launch_failed, install_failed, usage_limit (actor: world) / log_hold(), docket_hold(), start_recovery()
+    fsm_set_39 --> held: owner_hold (actor: owner) / log_hold(), instruct_stop()
     held --> briefing: recovery_resume [return_to_only] (data: return_to) (actor: agent) / docket_release(), log_recovery()
     held --> launching: recovery_resume [return_to_only] (data: return_to) (actor: agent) / docket_release(), log_recovery()
     held --> designing: recovery_resume [return_to_only] (data: return_to) (actor: agent) / docket_release(), log_recovery()
     held --> design_review: recovery_resume [return_to_only] (data: return_to) (actor: agent) / docket_release(), log_recovery()
+    held --> writing_design_question: recovery_resume [return_to_only] (data: return_to) (actor: agent) / docket_release(), log_recovery()
+    held --> filing_design_question: recovery_resume [return_to_only] (data: return_to) (actor: agent) / docket_release(), log_recovery()
     held --> design_pick: recovery_resume [return_to_only] (data: return_to) (actor: agent) / docket_release(), log_recovery()
     held --> rebriefing: recovery_resume [return_to_only] (data: return_to) (actor: agent) / docket_release(), log_recovery()
     held --> relaunching: recovery_resume [return_to_only] (data: return_to) (actor: agent) / docket_release(), log_recovery()
@@ -67,6 +72,8 @@ stateDiagram-v2
     held --> launching: owner_released, owner_answered (data: return_to) (actor: owner) / log_recovery()
     held --> designing: owner_released, owner_answered (data: return_to) (actor: owner) / log_recovery()
     held --> design_review: owner_released, owner_answered (data: return_to) (actor: owner) / log_recovery()
+    held --> writing_design_question: owner_released, owner_answered (data: return_to) (actor: owner) / log_recovery()
+    held --> filing_design_question: owner_released, owner_answered (data: return_to) (actor: owner) / log_recovery()
     held --> design_pick: owner_released, owner_answered (data: return_to) (actor: owner) / log_recovery()
     held --> rebriefing: owner_released, owner_answered (data: return_to) (actor: owner) / log_recovery()
     held --> relaunching: owner_released, owner_answered (data: return_to) (actor: owner) / log_recovery()
@@ -79,42 +86,62 @@ stateDiagram-v2
     held --> awaiting_approve: owner_released, owner_answered (data: return_to) (actor: owner) / log_recovery()
     held --> merging: owner_released, owner_answered (data: return_to) (actor: owner) / log_recovery()
     held --> closing: owner_released, owner_answered (data: return_to) (actor: owner) / log_recovery()
-    fsm_set_40 --> held: go_ready, approved, recovery_resume (generated_from: &quot;spec row 35&quot;) / log_hold(), docket_hold(), start_recovery()
-    fsm_set_42 --> held: brief_written (generated_from: &quot;spec row 35&quot;) / log_hold(), docket_hold(), start_recovery()
-    fsm_set_44 --> held: images (generated_from: &quot;spec row 35&quot;) / log_hold(), docket_hold(), start_recovery()
-    fsm_set_45 --> held: reported (generated_from: &quot;spec row 35&quot;) / log_hold(), docket_hold(), start_recovery()
-    fsm_set_46 --> held: verdict_pass (generated_from: &quot;spec row 35&quot;) / log_hold(), docket_hold(), start_recovery()
-    fsm_set_47 --> held: verdict_findings (generated_from: &quot;spec row 35&quot;) / log_hold(), docket_hold(), start_recovery()
-    fsm_set_48 --> held: picked, revise (generated_from: &quot;spec row 35&quot;) / log_hold(), docket_hold(), start_recovery()
-    fsm_set_49 --> held: question (generated_from: &quot;spec row 35&quot;) / log_hold(), docket_hold(), start_recovery()
-    fsm_set_50 --> held: answered (generated_from: &quot;spec row 35&quot;) / log_hold(), docket_hold(), start_recovery()
-    fsm_set_51 --> held: owner_answered (generated_from: &quot;spec row 35&quot;) / log_hold(), docket_hold(), start_recovery()
-    fsm_set_52 --> held: verdict_sent_back (generated_from: &quot;spec row 35&quot;) / log_hold(), docket_hold(), start_recovery()
-    fsm_set_53 --> held: presented, try_failed (generated_from: &quot;spec row 35&quot;) / log_hold(), docket_hold(), start_recovery()
-    fsm_set_54 --> held: pr_written (generated_from: &quot;spec row 35&quot;) / log_hold(), docket_hold(), start_recovery()
-    fsm_set_55 --> held: head_changed, sent_back (generated_from: &quot;spec row 35&quot;) / log_hold(), docket_hold(), start_recovery()
-    fsm_set_56 --> held: evidence_written (generated_from: &quot;spec row 35&quot;) / log_hold(), docket_hold(), start_recovery()
-    fsm_set_57 --> held: recovery_owner, owner_released (generated_from: &quot;spec row 35&quot;) / log_hold(), docket_hold(), start_recovery()
-    state "designing, building, correcting" as fsm_set_14
-    state "briefing, launching, designing, design_review, design_pick, rebriefing, relaunching, building, reviewing, correcting, trying, writing_pr, publishing, awaiting_approve, merging, closing, asked, held" as fsm_set_34
-    state "briefing, launching, designing, design_review, design_pick, rebriefing, relaunching, building, reviewing, correcting, trying, writing_pr, publishing, awaiting_approve, merging, closing, asked, held" as fsm_set_35
-    state "briefing, launching, designing, design_review, design_pick, rebriefing, relaunching, building, reviewing, correcting, trying, writing_pr, publishing, awaiting_approve, merging, closing, asked, held" as fsm_set_36
-    state "briefing, launching, designing, design_review, design_pick, rebriefing, relaunching, building, reviewing, correcting, trying, writing_pr, publishing, awaiting_approve, merging, closing, asked, held" as fsm_set_40
-    state "launching, designing, design_review, design_pick, relaunching, building, reviewing, correcting, trying, writing_pr, publishing, awaiting_approve, merging, closing, asked, held" as fsm_set_42
-    state "briefing, launching, design_review, design_pick, rebriefing, relaunching, building, reviewing, correcting, trying, writing_pr, publishing, awaiting_approve, merging, closing, asked, held" as fsm_set_44
-    state "briefing, launching, design_review, design_pick, rebriefing, relaunching, building, reviewing, trying, writing_pr, publishing, awaiting_approve, merging, closing, asked, held" as fsm_set_45
-    state "briefing, launching, designing, design_pick, rebriefing, relaunching, building, reviewing, correcting, trying, writing_pr, publishing, awaiting_approve, merging, closing, asked, held" as fsm_set_46
-    state "briefing, launching, designing, design_pick, rebriefing, relaunching, building, correcting, trying, writing_pr, publishing, awaiting_approve, merging, closing, asked, held" as fsm_set_47
-    state "briefing, launching, designing, design_review, rebriefing, relaunching, building, reviewing, correcting, trying, writing_pr, publishing, awaiting_approve, merging, closing, asked, held" as fsm_set_48
-    state "briefing, launching, design_review, design_pick, rebriefing, relaunching, reviewing, trying, writing_pr, publishing, awaiting_approve, merging, closing, asked, held" as fsm_set_49
-    state "briefing, launching, designing, design_review, design_pick, rebriefing, relaunching, building, reviewing, correcting, trying, writing_pr, publishing, awaiting_approve, merging, closing, held" as fsm_set_50
-    state "briefing, launching, designing, design_review, design_pick, rebriefing, relaunching, building, reviewing, correcting, trying, writing_pr, publishing, awaiting_approve, merging, closing" as fsm_set_51
-    state "briefing, launching, designing, design_review, design_pick, rebriefing, relaunching, building, correcting, trying, writing_pr, publishing, awaiting_approve, merging, closing, asked, held" as fsm_set_52
-    state "briefing, launching, designing, design_review, design_pick, rebriefing, relaunching, building, reviewing, correcting, writing_pr, publishing, awaiting_approve, merging, closing, asked, held" as fsm_set_53
-    state "briefing, launching, designing, design_review, design_pick, rebriefing, relaunching, building, reviewing, correcting, trying, publishing, awaiting_approve, merging, closing, asked, held" as fsm_set_54
-    state "briefing, launching, designing, design_review, design_pick, rebriefing, relaunching, building, reviewing, correcting, trying, writing_pr, publishing, merging, closing, asked, held" as fsm_set_55
-    state "briefing, launching, designing, design_review, design_pick, rebriefing, relaunching, building, reviewing, correcting, trying, writing_pr, publishing, awaiting_approve, merging, asked, held" as fsm_set_56
-    state "briefing, launching, designing, design_review, design_pick, rebriefing, relaunching, building, reviewing, correcting, trying, writing_pr, publishing, awaiting_approve, merging, closing, asked" as fsm_set_57
+    held --> briefing: owner_resume [matching_owner_stop] (data: return_to) (actor: owner) / instruct_resume(), log_recovery()
+    held --> launching: owner_resume [matching_owner_stop] (data: return_to) (actor: owner) / instruct_resume(), log_recovery()
+    held --> designing: owner_resume [matching_owner_stop] (data: return_to) (actor: owner) / instruct_resume(), log_recovery()
+    held --> design_review: owner_resume [matching_owner_stop] (data: return_to) (actor: owner) / instruct_resume(), log_recovery()
+    held --> writing_design_question: owner_resume [matching_owner_stop] (data: return_to) (actor: owner) / instruct_resume(), log_recovery()
+    held --> filing_design_question: owner_resume [matching_owner_stop] (data: return_to) (actor: owner) / instruct_resume(), log_recovery()
+    held --> design_pick: owner_resume [matching_owner_stop] (data: return_to) (actor: owner) / instruct_resume(), log_recovery()
+    held --> rebriefing: owner_resume [matching_owner_stop] (data: return_to) (actor: owner) / instruct_resume(), log_recovery()
+    held --> relaunching: owner_resume [matching_owner_stop] (data: return_to) (actor: owner) / instruct_resume(), log_recovery()
+    held --> building: owner_resume [matching_owner_stop] (data: return_to) (actor: owner) / instruct_resume(), log_recovery()
+    held --> reviewing: owner_resume [matching_owner_stop] (data: return_to) (actor: owner) / instruct_resume(), log_recovery()
+    held --> correcting: owner_resume [matching_owner_stop] (data: return_to) (actor: owner) / instruct_resume(), log_recovery()
+    held --> trying: owner_resume [matching_owner_stop] (data: return_to) (actor: owner) / instruct_resume(), log_recovery()
+    held --> writing_pr: owner_resume [matching_owner_stop] (data: return_to) (actor: owner) / instruct_resume(), log_recovery()
+    held --> publishing: owner_resume [matching_owner_stop] (data: return_to) (actor: owner) / instruct_resume(), log_recovery()
+    held --> awaiting_approve: owner_resume [matching_owner_stop] (data: return_to) (actor: owner) / instruct_resume(), log_recovery()
+    held --> merging: owner_resume [matching_owner_stop] (data: return_to) (actor: owner) / instruct_resume(), log_recovery()
+    held --> closing: owner_resume [matching_owner_stop] (data: return_to) (actor: owner) / instruct_resume(), log_recovery()
+    fsm_set_44 --> held: go_ready, approved, recovery_resume, owner_resume (generated_from: &quot;spec row 35&quot;) / log_hold(), docket_hold(), start_recovery()
+    fsm_set_46 --> held: brief_written (generated_from: &quot;spec row 35&quot;) / log_hold(), docket_hold(), start_recovery()
+    fsm_set_48 --> held: images (generated_from: &quot;spec row 35&quot;) / log_hold(), docket_hold(), start_recovery()
+    fsm_set_49 --> held: reported (generated_from: &quot;spec row 35&quot;) / log_hold(), docket_hold(), start_recovery()
+    fsm_set_50 --> held: verdict_pass (generated_from: &quot;spec row 35&quot;) / log_hold(), docket_hold(), start_recovery()
+    fsm_set_51 --> held: design_question_written (generated_from: &quot;spec row 35&quot;) / log_hold(), docket_hold(), start_recovery()
+    fsm_set_52 --> held: verdict_findings (generated_from: &quot;spec row 35&quot;) / log_hold(), docket_hold(), start_recovery()
+    fsm_set_53 --> held: picked, revise (generated_from: &quot;spec row 35&quot;) / log_hold(), docket_hold(), start_recovery()
+    fsm_set_54 --> held: question (generated_from: &quot;spec row 35&quot;) / log_hold(), docket_hold(), start_recovery()
+    fsm_set_55 --> held: answered (generated_from: &quot;spec row 35&quot;) / log_hold(), docket_hold(), start_recovery()
+    fsm_set_56 --> held: owner_answered (generated_from: &quot;spec row 35&quot;) / log_hold(), docket_hold(), start_recovery()
+    fsm_set_57 --> held: verdict_sent_back (generated_from: &quot;spec row 35&quot;) / log_hold(), docket_hold(), start_recovery()
+    fsm_set_58 --> held: presented, try_failed (generated_from: &quot;spec row 35&quot;) / log_hold(), docket_hold(), start_recovery()
+    fsm_set_59 --> held: pr_written (generated_from: &quot;spec row 35&quot;) / log_hold(), docket_hold(), start_recovery()
+    fsm_set_60 --> held: head_changed, sent_back (generated_from: &quot;spec row 35&quot;) / log_hold(), docket_hold(), start_recovery()
+    fsm_set_61 --> held: evidence_written (generated_from: &quot;spec row 35&quot;) / log_hold(), docket_hold(), start_recovery()
+    fsm_set_62 --> held: recovery_owner, owner_released (generated_from: &quot;spec row 35&quot;) / log_hold(), docket_hold(), start_recovery()
+    state "designing, building, correcting" as fsm_set_16
+    state "briefing, launching, designing, design_review, writing_design_question, filing_design_question, design_pick, rebriefing, relaunching, building, reviewing, correcting, trying, writing_pr, publishing, awaiting_approve, merging, closing, asked, held" as fsm_set_37
+    state "briefing, launching, designing, design_review, writing_design_question, filing_design_question, design_pick, rebriefing, relaunching, building, reviewing, correcting, trying, writing_pr, publishing, awaiting_approve, merging, closing, asked, held" as fsm_set_38
+    state "briefing, launching, designing, design_review, writing_design_question, filing_design_question, design_pick, rebriefing, relaunching, building, reviewing, correcting, trying, writing_pr, publishing, awaiting_approve, merging, closing, asked, held" as fsm_set_39
+    state "briefing, launching, designing, design_review, writing_design_question, filing_design_question, design_pick, rebriefing, relaunching, building, reviewing, correcting, trying, writing_pr, publishing, awaiting_approve, merging, closing, asked, held" as fsm_set_44
+    state "launching, designing, design_review, writing_design_question, filing_design_question, design_pick, relaunching, building, reviewing, correcting, trying, writing_pr, publishing, awaiting_approve, merging, closing, asked, held" as fsm_set_46
+    state "briefing, launching, design_review, writing_design_question, filing_design_question, design_pick, rebriefing, relaunching, building, reviewing, correcting, trying, writing_pr, publishing, awaiting_approve, merging, closing, asked, held" as fsm_set_48
+    state "briefing, launching, design_review, writing_design_question, filing_design_question, design_pick, rebriefing, relaunching, building, reviewing, trying, writing_pr, publishing, awaiting_approve, merging, closing, asked, held" as fsm_set_49
+    state "briefing, launching, designing, writing_design_question, filing_design_question, design_pick, rebriefing, relaunching, building, reviewing, correcting, trying, writing_pr, publishing, awaiting_approve, merging, closing, asked, held" as fsm_set_50
+    state "briefing, launching, designing, design_review, filing_design_question, design_pick, rebriefing, relaunching, building, reviewing, correcting, trying, writing_pr, publishing, awaiting_approve, merging, closing, asked, held" as fsm_set_51
+    state "briefing, launching, designing, writing_design_question, filing_design_question, design_pick, rebriefing, relaunching, building, correcting, trying, writing_pr, publishing, awaiting_approve, merging, closing, asked, held" as fsm_set_52
+    state "briefing, launching, designing, design_review, writing_design_question, filing_design_question, rebriefing, relaunching, building, reviewing, correcting, trying, writing_pr, publishing, awaiting_approve, merging, closing, asked, held" as fsm_set_53
+    state "briefing, launching, design_review, writing_design_question, filing_design_question, design_pick, rebriefing, relaunching, reviewing, trying, writing_pr, publishing, awaiting_approve, merging, closing, asked, held" as fsm_set_54
+    state "briefing, launching, designing, design_review, writing_design_question, filing_design_question, design_pick, rebriefing, relaunching, building, reviewing, correcting, trying, writing_pr, publishing, awaiting_approve, merging, closing, held" as fsm_set_55
+    state "briefing, launching, designing, design_review, writing_design_question, filing_design_question, design_pick, rebriefing, relaunching, building, reviewing, correcting, trying, writing_pr, publishing, awaiting_approve, merging, closing" as fsm_set_56
+    state "briefing, launching, designing, design_review, writing_design_question, filing_design_question, design_pick, rebriefing, relaunching, building, correcting, trying, writing_pr, publishing, awaiting_approve, merging, closing, asked, held" as fsm_set_57
+    state "briefing, launching, designing, design_review, writing_design_question, filing_design_question, design_pick, rebriefing, relaunching, building, reviewing, correcting, writing_pr, publishing, awaiting_approve, merging, closing, asked, held" as fsm_set_58
+    state "briefing, launching, designing, design_review, writing_design_question, filing_design_question, design_pick, rebriefing, relaunching, building, reviewing, correcting, trying, publishing, awaiting_approve, merging, closing, asked, held" as fsm_set_59
+    state "briefing, launching, designing, design_review, writing_design_question, filing_design_question, design_pick, rebriefing, relaunching, building, reviewing, correcting, trying, writing_pr, publishing, merging, closing, asked, held" as fsm_set_60
+    state "briefing, launching, designing, design_review, writing_design_question, filing_design_question, design_pick, rebriefing, relaunching, building, reviewing, correcting, trying, writing_pr, publishing, awaiting_approve, merging, asked, held" as fsm_set_61
+    state "briefing, launching, designing, design_review, writing_design_question, filing_design_question, design_pick, rebriefing, relaunching, building, reviewing, correcting, trying, writing_pr, publishing, awaiting_approve, merging, closing, asked" as fsm_set_62
 ```
 
 | state | event | result | effects |
@@ -126,6 +153,8 @@ stateDiagram-v2
 | waiting | images | invalid |  |
 | waiting | reported | invalid |  |
 | waiting | verdict_pass | invalid |  |
+| waiting | design_question_written | invalid |  |
+| waiting | design_question_open | invalid |  |
 | waiting | verdict_findings | invalid |  |
 | waiting | picked | invalid |  |
 | waiting | revise | invalid |  |
@@ -136,6 +165,7 @@ stateDiagram-v2
 | waiting | presented | invalid |  |
 | waiting | try_failed | invalid |  |
 | waiting | pr_written | invalid |  |
+| waiting | routing_requires_review | invalid |  |
 | waiting | published | invalid |  |
 | waiting | gate_failed | invalid |  |
 | waiting | conflict | invalid |  |
@@ -158,12 +188,15 @@ stateDiagram-v2
 | waiting | recovery_resume | invalid |  |
 | waiting | recovery_owner | invalid |  |
 | waiting | owner_released | invalid |  |
+| waiting | owner_resume | invalid |  |
 | briefing | go_ready | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | briefing | brief_written | -> launching (actor: agent) | launch_fill(), launch_start() |
 | briefing | started | invalid |  |
 | briefing | images | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | briefing | reported | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | briefing | verdict_pass | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
+| briefing | design_question_written | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
+| briefing | design_question_open | invalid |  |
 | briefing | verdict_findings | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | briefing | picked | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | briefing | revise | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
@@ -174,6 +207,7 @@ stateDiagram-v2
 | briefing | presented | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | briefing | try_failed | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | briefing | pr_written | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
+| briefing | routing_requires_review | invalid |  |
 | briefing | published | invalid |  |
 | briefing | gate_failed | invalid |  |
 | briefing | conflict | invalid |  |
@@ -192,10 +226,11 @@ stateDiagram-v2
 | briefing | launch_failed | -> held (actor: world) | log_hold(), docket_hold(), start_recovery() |
 | briefing | install_failed | -> held (actor: world) | log_hold(), docket_hold(), start_recovery() |
 | briefing | usage_limit | -> held (actor: world) | log_hold(), docket_hold(), start_recovery() |
-| briefing | owner_hold | -> held (actor: owner) |  |
+| briefing | owner_hold | -> held (actor: owner) | log_hold(), instruct_stop() |
 | briefing | recovery_resume | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | briefing | recovery_owner | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | briefing | owner_released | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
+| briefing | owner_resume | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | launching | go_ready | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | launching | brief_written | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | launching | started [clear and not_visible_or_picked_or_specified] | -> building (actor: runner) |  |
@@ -204,6 +239,8 @@ stateDiagram-v2
 | launching | images | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | launching | reported | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | launching | verdict_pass | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
+| launching | design_question_written | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
+| launching | design_question_open | invalid |  |
 | launching | verdict_findings | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | launching | picked | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | launching | revise | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
@@ -214,6 +251,7 @@ stateDiagram-v2
 | launching | presented | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | launching | try_failed | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | launching | pr_written | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
+| launching | routing_requires_review | invalid |  |
 | launching | published | invalid |  |
 | launching | gate_failed | invalid |  |
 | launching | conflict | invalid |  |
@@ -232,16 +270,19 @@ stateDiagram-v2
 | launching | launch_failed | -> held (actor: world) | log_hold(), docket_hold(), start_recovery() |
 | launching | install_failed | -> held (actor: world) | log_hold(), docket_hold(), start_recovery() |
 | launching | usage_limit | -> held (actor: world) | log_hold(), docket_hold(), start_recovery() |
-| launching | owner_hold | -> held (actor: owner) |  |
+| launching | owner_hold | -> held (actor: owner) | log_hold(), instruct_stop() |
 | launching | recovery_resume | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | launching | recovery_owner | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | launching | owner_released | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
+| launching | owner_resume | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | designing | go_ready | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | designing | brief_written | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | designing | started | invalid |  |
 | designing | images | -> designing (actor: world) | start_presenter_for_images() |
 | designing | reported | -> design_review (actor: world) | start_mockup_reviewer() |
 | designing | verdict_pass | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
+| designing | design_question_written | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
+| designing | design_question_open | invalid |  |
 | designing | verdict_findings | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | designing | picked | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | designing | revise | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
@@ -252,6 +293,7 @@ stateDiagram-v2
 | designing | presented | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | designing | try_failed | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | designing | pr_written | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
+| designing | routing_requires_review | invalid |  |
 | designing | published | invalid |  |
 | designing | gate_failed | invalid |  |
 | designing | conflict | invalid |  |
@@ -270,16 +312,19 @@ stateDiagram-v2
 | designing | launch_failed | -> held (actor: world) | log_hold(), docket_hold(), start_recovery() |
 | designing | install_failed | -> held (actor: world) | log_hold(), docket_hold(), start_recovery() |
 | designing | usage_limit | -> held (actor: world) | log_hold(), docket_hold(), start_recovery() |
-| designing | owner_hold | -> held (actor: owner) |  |
+| designing | owner_hold | -> held (actor: owner) | log_hold(), instruct_stop() |
 | designing | recovery_resume | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | designing | recovery_owner | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | designing | owner_released | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
+| designing | owner_resume | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | design_review | go_ready | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | design_review | brief_written | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | design_review | started | invalid |  |
 | design_review | images | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | design_review | reported | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
-| design_review | verdict_pass | -> design_pick (actor: agent) | retire_design_round(), start_design_question_writer() |
+| design_review | verdict_pass | -> writing_design_question (actor: agent) | start_design_question_writer() |
+| design_review | design_question_written | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
+| design_review | design_question_open | invalid |  |
 | design_review | verdict_findings | -> designing (actor: agent) | launch_round() |
 | design_review | picked | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | design_review | revise | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
@@ -290,6 +335,7 @@ stateDiagram-v2
 | design_review | presented | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | design_review | try_failed | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | design_review | pr_written | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
+| design_review | routing_requires_review | invalid |  |
 | design_review | published | invalid |  |
 | design_review | gate_failed | invalid |  |
 | design_review | conflict | invalid |  |
@@ -308,16 +354,104 @@ stateDiagram-v2
 | design_review | launch_failed | -> held (actor: world) | log_hold(), docket_hold(), start_recovery() |
 | design_review | install_failed | -> held (actor: world) | log_hold(), docket_hold(), start_recovery() |
 | design_review | usage_limit | -> held (actor: world) | log_hold(), docket_hold(), start_recovery() |
-| design_review | owner_hold | -> held (actor: owner) |  |
+| design_review | owner_hold | -> held (actor: owner) | log_hold(), instruct_stop() |
 | design_review | recovery_resume | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | design_review | recovery_owner | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | design_review | owner_released | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
+| design_review | owner_resume | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
+| writing_design_question | go_ready | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
+| writing_design_question | brief_written | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
+| writing_design_question | started | invalid |  |
+| writing_design_question | images | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
+| writing_design_question | reported | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
+| writing_design_question | verdict_pass | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
+| writing_design_question | design_question_written | -> filing_design_question (actor: agent) | file_design_question() |
+| writing_design_question | design_question_open | invalid |  |
+| writing_design_question | verdict_findings | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
+| writing_design_question | picked | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
+| writing_design_question | revise | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
+| writing_design_question | question | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
+| writing_design_question | answered | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
+| writing_design_question | owner_answered | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
+| writing_design_question | verdict_sent_back | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
+| writing_design_question | presented | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
+| writing_design_question | try_failed | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
+| writing_design_question | pr_written | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
+| writing_design_question | routing_requires_review | invalid |  |
+| writing_design_question | published | invalid |  |
+| writing_design_question | gate_failed | invalid |  |
+| writing_design_question | conflict | invalid |  |
+| writing_design_question | approved | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
+| writing_design_question | head_changed | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
+| writing_design_question | sent_back | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
+| writing_design_question | merge_failed | invalid |  |
+| writing_design_question | merge_verified | invalid |  |
+| writing_design_question | evidence_written | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
+| writing_design_question | retired | invalid |  |
+| writing_design_question | abandoned | -> abandoned (actor: owner) | log_end(), retire_keep() |
+| writing_design_question | no_row | -> held (actor: world) | log_hold(), docket_hold(), start_recovery() |
+| writing_design_question | timeout | -> held (actor: world) | log_hold(), docket_hold(), start_recovery() |
+| writing_design_question | result_unknown | -> held (actor: world) | log_hold(), docket_hold(), start_recovery() |
+| writing_design_question | agent_failed | -> held (actor: world) | log_hold(), docket_hold(), start_recovery() |
+| writing_design_question | launch_failed | -> held (actor: world) | log_hold(), docket_hold(), start_recovery() |
+| writing_design_question | install_failed | -> held (actor: world) | log_hold(), docket_hold(), start_recovery() |
+| writing_design_question | usage_limit | -> held (actor: world) | log_hold(), docket_hold(), start_recovery() |
+| writing_design_question | owner_hold | -> held (actor: owner) | log_hold(), instruct_stop() |
+| writing_design_question | recovery_resume | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
+| writing_design_question | recovery_owner | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
+| writing_design_question | owner_released | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
+| writing_design_question | owner_resume | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
+| filing_design_question | go_ready | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
+| filing_design_question | brief_written | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
+| filing_design_question | started | invalid |  |
+| filing_design_question | images | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
+| filing_design_question | reported | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
+| filing_design_question | verdict_pass | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
+| filing_design_question | design_question_written | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
+| filing_design_question | design_question_open [clear] | -> design_pick (actor: runner) | retire_design_round() |
+| filing_design_question | design_question_open | invalid |  |
+| filing_design_question | verdict_findings | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
+| filing_design_question | picked | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
+| filing_design_question | revise | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
+| filing_design_question | question | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
+| filing_design_question | answered | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
+| filing_design_question | owner_answered | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
+| filing_design_question | verdict_sent_back | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
+| filing_design_question | presented | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
+| filing_design_question | try_failed | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
+| filing_design_question | pr_written | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
+| filing_design_question | routing_requires_review | invalid |  |
+| filing_design_question | published | invalid |  |
+| filing_design_question | gate_failed | invalid |  |
+| filing_design_question | conflict | invalid |  |
+| filing_design_question | approved | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
+| filing_design_question | head_changed | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
+| filing_design_question | sent_back | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
+| filing_design_question | merge_failed | invalid |  |
+| filing_design_question | merge_verified | invalid |  |
+| filing_design_question | evidence_written | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
+| filing_design_question | retired | invalid |  |
+| filing_design_question | abandoned | -> abandoned (actor: owner) | log_end(), retire_keep() |
+| filing_design_question | no_row | -> held (actor: world) | log_hold(), docket_hold(), start_recovery() |
+| filing_design_question | timeout | -> held (actor: world) | log_hold(), docket_hold(), start_recovery() |
+| filing_design_question | result_unknown | -> held (actor: world) | log_hold(), docket_hold(), start_recovery() |
+| filing_design_question | agent_failed | -> held (actor: world) | log_hold(), docket_hold(), start_recovery() |
+| filing_design_question | launch_failed | -> held (actor: world) | log_hold(), docket_hold(), start_recovery() |
+| filing_design_question | install_failed | -> held (actor: world) | log_hold(), docket_hold(), start_recovery() |
+| filing_design_question | usage_limit | -> held (actor: world) | log_hold(), docket_hold(), start_recovery() |
+| filing_design_question | owner_hold | -> held (actor: owner) | log_hold(), instruct_stop() |
+| filing_design_question | recovery_resume | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
+| filing_design_question | recovery_owner | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
+| filing_design_question | owner_released | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
+| filing_design_question | owner_resume | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | design_pick | go_ready | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | design_pick | brief_written | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | design_pick | started | invalid |  |
 | design_pick | images | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | design_pick | reported | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | design_pick | verdict_pass | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
+| design_pick | design_question_written | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
+| design_pick | design_question_open | invalid |  |
 | design_pick | verdict_findings | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | design_pick | picked | -> rebriefing (actor: owner) | start_build_briefer() |
 | design_pick | revise | -> designing (actor: owner, reenter: true) | launch_design_round() |
@@ -328,6 +462,7 @@ stateDiagram-v2
 | design_pick | presented | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | design_pick | try_failed | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | design_pick | pr_written | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
+| design_pick | routing_requires_review | invalid |  |
 | design_pick | published | invalid |  |
 | design_pick | gate_failed | invalid |  |
 | design_pick | conflict | invalid |  |
@@ -346,16 +481,19 @@ stateDiagram-v2
 | design_pick | launch_failed | -> held (actor: world) | log_hold(), docket_hold(), start_recovery() |
 | design_pick | install_failed | -> held (actor: world) | log_hold(), docket_hold(), start_recovery() |
 | design_pick | usage_limit | -> held (actor: world) | log_hold(), docket_hold(), start_recovery() |
-| design_pick | owner_hold | -> held (actor: owner) |  |
+| design_pick | owner_hold | -> held (actor: owner) | log_hold(), instruct_stop() |
 | design_pick | recovery_resume | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | design_pick | recovery_owner | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | design_pick | owner_released | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
+| design_pick | owner_resume | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | rebriefing | go_ready | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | rebriefing | brief_written | -> relaunching (actor: agent) | launch_prepare(), launch_fill(), launch_start() |
 | rebriefing | started | invalid |  |
 | rebriefing | images | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | rebriefing | reported | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | rebriefing | verdict_pass | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
+| rebriefing | design_question_written | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
+| rebriefing | design_question_open | invalid |  |
 | rebriefing | verdict_findings | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | rebriefing | picked | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | rebriefing | revise | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
@@ -366,6 +504,7 @@ stateDiagram-v2
 | rebriefing | presented | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | rebriefing | try_failed | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | rebriefing | pr_written | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
+| rebriefing | routing_requires_review | invalid |  |
 | rebriefing | published | invalid |  |
 | rebriefing | gate_failed | invalid |  |
 | rebriefing | conflict | invalid |  |
@@ -384,10 +523,11 @@ stateDiagram-v2
 | rebriefing | launch_failed | -> held (actor: world) | log_hold(), docket_hold(), start_recovery() |
 | rebriefing | install_failed | -> held (actor: world) | log_hold(), docket_hold(), start_recovery() |
 | rebriefing | usage_limit | -> held (actor: world) | log_hold(), docket_hold(), start_recovery() |
-| rebriefing | owner_hold | -> held (actor: owner) |  |
+| rebriefing | owner_hold | -> held (actor: owner) | log_hold(), instruct_stop() |
 | rebriefing | recovery_resume | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | rebriefing | recovery_owner | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | rebriefing | owner_released | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
+| rebriefing | owner_resume | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | relaunching | go_ready | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | relaunching | brief_written | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | relaunching | started [clear] | -> building (actor: runner) |  |
@@ -395,6 +535,8 @@ stateDiagram-v2
 | relaunching | images | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | relaunching | reported | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | relaunching | verdict_pass | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
+| relaunching | design_question_written | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
+| relaunching | design_question_open | invalid |  |
 | relaunching | verdict_findings | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | relaunching | picked | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | relaunching | revise | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
@@ -405,6 +547,7 @@ stateDiagram-v2
 | relaunching | presented | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | relaunching | try_failed | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | relaunching | pr_written | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
+| relaunching | routing_requires_review | invalid |  |
 | relaunching | published | invalid |  |
 | relaunching | gate_failed | invalid |  |
 | relaunching | conflict | invalid |  |
@@ -423,10 +566,11 @@ stateDiagram-v2
 | relaunching | launch_failed | -> held (actor: world) | log_hold(), docket_hold(), start_recovery() |
 | relaunching | install_failed | -> held (actor: world) | log_hold(), docket_hold(), start_recovery() |
 | relaunching | usage_limit | -> held (actor: world) | log_hold(), docket_hold(), start_recovery() |
-| relaunching | owner_hold | -> held (actor: owner) |  |
+| relaunching | owner_hold | -> held (actor: owner) | log_hold(), instruct_stop() |
 | relaunching | recovery_resume | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | relaunching | recovery_owner | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | relaunching | owner_released | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
+| relaunching | owner_resume | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | building | go_ready | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | building | brief_written | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | building | started | invalid |  |
@@ -435,6 +579,8 @@ stateDiagram-v2
 | building | reported [review_not_required_and_non_visible] | -> writing_pr (actor: world) | start_pr_writer() |
 | building | reported | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | building | verdict_pass | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
+| building | design_question_written | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
+| building | design_question_open | invalid |  |
 | building | verdict_findings | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | building | picked | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | building | revise | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
@@ -445,6 +591,7 @@ stateDiagram-v2
 | building | presented | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | building | try_failed | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | building | pr_written | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
+| building | routing_requires_review | invalid |  |
 | building | published | invalid |  |
 | building | gate_failed | invalid |  |
 | building | conflict | invalid |  |
@@ -463,10 +610,11 @@ stateDiagram-v2
 | building | launch_failed | -> held (actor: world) | log_hold(), docket_hold(), start_recovery() |
 | building | install_failed | -> held (actor: world) | log_hold(), docket_hold(), start_recovery() |
 | building | usage_limit | -> held (actor: world) | log_hold(), docket_hold(), start_recovery() |
-| building | owner_hold | -> held (actor: owner) |  |
+| building | owner_hold | -> held (actor: owner) | log_hold(), instruct_stop() |
 | building | recovery_resume | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | building | recovery_owner | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | building | owner_released | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
+| building | owner_resume | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | reviewing | go_ready | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | reviewing | brief_written | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | reviewing | started | invalid |  |
@@ -475,6 +623,8 @@ stateDiagram-v2
 | reviewing | verdict_pass [visible] | -> trying (actor: agent) | log_try_it(), start_presenter() |
 | reviewing | verdict_pass [not_visible] | -> writing_pr (actor: agent) | log_publish(), start_pr_writer() |
 | reviewing | verdict_pass | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
+| reviewing | design_question_written | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
+| reviewing | design_question_open | invalid |  |
 | reviewing | verdict_findings | -> correcting (actor: agent) | launch_fix_round_with_stuck_review_model_policy() |
 | reviewing | picked | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | reviewing | revise | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
@@ -485,6 +635,7 @@ stateDiagram-v2
 | reviewing | presented | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | reviewing | try_failed | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | reviewing | pr_written | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
+| reviewing | routing_requires_review | invalid |  |
 | reviewing | published | invalid |  |
 | reviewing | gate_failed | invalid |  |
 | reviewing | conflict | invalid |  |
@@ -503,16 +654,19 @@ stateDiagram-v2
 | reviewing | launch_failed | -> held (actor: world) | log_hold(), docket_hold(), start_recovery() |
 | reviewing | install_failed | -> held (actor: world) | log_hold(), docket_hold(), start_recovery() |
 | reviewing | usage_limit | -> held (actor: world) | log_hold(), docket_hold(), start_recovery() |
-| reviewing | owner_hold | -> held (actor: owner) |  |
+| reviewing | owner_hold | -> held (actor: owner) | log_hold(), instruct_stop() |
 | reviewing | recovery_resume | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | reviewing | recovery_owner | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | reviewing | owner_released | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
+| reviewing | owner_resume | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | correcting | go_ready | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | correcting | brief_written | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | correcting | started | invalid |  |
 | correcting | images | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | correcting | reported | -> reviewing (actor: world) | log_review(), start_reviewer() |
 | correcting | verdict_pass | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
+| correcting | design_question_written | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
+| correcting | design_question_open | invalid |  |
 | correcting | verdict_findings | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | correcting | picked | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | correcting | revise | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
@@ -523,6 +677,7 @@ stateDiagram-v2
 | correcting | presented | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | correcting | try_failed | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | correcting | pr_written | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
+| correcting | routing_requires_review | invalid |  |
 | correcting | published | invalid |  |
 | correcting | gate_failed | invalid |  |
 | correcting | conflict | invalid |  |
@@ -541,16 +696,19 @@ stateDiagram-v2
 | correcting | launch_failed | -> held (actor: world) | log_hold(), docket_hold(), start_recovery() |
 | correcting | install_failed | -> held (actor: world) | log_hold(), docket_hold(), start_recovery() |
 | correcting | usage_limit | -> held (actor: world) | log_hold(), docket_hold(), start_recovery() |
-| correcting | owner_hold | -> held (actor: owner) |  |
+| correcting | owner_hold | -> held (actor: owner) | log_hold(), instruct_stop() |
 | correcting | recovery_resume | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | correcting | recovery_owner | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | correcting | owner_released | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
+| correcting | owner_resume | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | trying | go_ready | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | trying | brief_written | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | trying | started | invalid |  |
 | trying | images | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | trying | reported | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | trying | verdict_pass | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
+| trying | design_question_written | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
+| trying | design_question_open | invalid |  |
 | trying | verdict_findings | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | trying | picked | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | trying | revise | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
@@ -558,9 +716,10 @@ stateDiagram-v2
 | trying | answered | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | trying | owner_answered | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | trying | verdict_sent_back | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
-| trying | presented | -> writing_pr (actor: agent) | log_publish() |
+| trying | presented | -> writing_pr (actor: agent) | log_publish(), start_pr_writer() |
 | trying | try_failed | -> building (actor: agent) | launch_round() |
 | trying | pr_written | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
+| trying | routing_requires_review | invalid |  |
 | trying | published | invalid |  |
 | trying | gate_failed | invalid |  |
 | trying | conflict | invalid |  |
@@ -579,16 +738,19 @@ stateDiagram-v2
 | trying | launch_failed | -> held (actor: world) | log_hold(), docket_hold(), start_recovery() |
 | trying | install_failed | -> held (actor: world) | log_hold(), docket_hold(), start_recovery() |
 | trying | usage_limit | -> held (actor: world) | log_hold(), docket_hold(), start_recovery() |
-| trying | owner_hold | -> held (actor: owner) |  |
+| trying | owner_hold | -> held (actor: owner) | log_hold(), instruct_stop() |
 | trying | recovery_resume | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | trying | recovery_owner | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | trying | owner_released | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
+| trying | owner_resume | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | writing_pr | go_ready | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | writing_pr | brief_written | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | writing_pr | started | invalid |  |
 | writing_pr | images | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | writing_pr | reported | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | writing_pr | verdict_pass | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
+| writing_pr | design_question_written | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
+| writing_pr | design_question_open | invalid |  |
 | writing_pr | verdict_findings | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | writing_pr | picked | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | writing_pr | revise | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
@@ -599,6 +761,8 @@ stateDiagram-v2
 | writing_pr | presented | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | writing_pr | try_failed | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | writing_pr | pr_written | -> publishing (actor: agent) | publish_with_brief_gates() |
+| writing_pr | routing_requires_review [clear] | -> reviewing (actor: runner) | log_review(), start_reviewer() |
+| writing_pr | routing_requires_review | invalid |  |
 | writing_pr | published | invalid |  |
 | writing_pr | gate_failed | invalid |  |
 | writing_pr | conflict | invalid |  |
@@ -617,16 +781,19 @@ stateDiagram-v2
 | writing_pr | launch_failed | -> held (actor: world) | log_hold(), docket_hold(), start_recovery() |
 | writing_pr | install_failed | -> held (actor: world) | log_hold(), docket_hold(), start_recovery() |
 | writing_pr | usage_limit | -> held (actor: world) | log_hold(), docket_hold(), start_recovery() |
-| writing_pr | owner_hold | -> held (actor: owner) |  |
+| writing_pr | owner_hold | -> held (actor: owner) | log_hold(), instruct_stop() |
 | writing_pr | recovery_resume | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | writing_pr | recovery_owner | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | writing_pr | owner_released | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
+| writing_pr | owner_resume | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | publishing | go_ready | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | publishing | brief_written | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | publishing | started | invalid |  |
 | publishing | images | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | publishing | reported | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | publishing | verdict_pass | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
+| publishing | design_question_written | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
+| publishing | design_question_open | invalid |  |
 | publishing | verdict_findings | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | publishing | picked | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | publishing | revise | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
@@ -637,6 +804,7 @@ stateDiagram-v2
 | publishing | presented | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | publishing | try_failed | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | publishing | pr_written | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
+| publishing | routing_requires_review | invalid |  |
 | publishing | published [clear] | -> awaiting_approve (actor: runner) | print_pr_line() |
 | publishing | published | invalid |  |
 | publishing | gate_failed [clear] | -> reviewing (actor: runner) | log_review(), start_reviewer_with_log() |
@@ -658,16 +826,19 @@ stateDiagram-v2
 | publishing | launch_failed | -> held (actor: world) | log_hold(), docket_hold(), start_recovery() |
 | publishing | install_failed | -> held (actor: world) | log_hold(), docket_hold(), start_recovery() |
 | publishing | usage_limit | -> held (actor: world) | log_hold(), docket_hold(), start_recovery() |
-| publishing | owner_hold | -> held (actor: owner) |  |
+| publishing | owner_hold | -> held (actor: owner) | log_hold(), instruct_stop() |
 | publishing | recovery_resume | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | publishing | recovery_owner | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | publishing | owner_released | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
+| publishing | owner_resume | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | awaiting_approve | go_ready | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | awaiting_approve | brief_written | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | awaiting_approve | started | invalid |  |
 | awaiting_approve | images | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | awaiting_approve | reported | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | awaiting_approve | verdict_pass | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
+| awaiting_approve | design_question_written | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
+| awaiting_approve | design_question_open | invalid |  |
 | awaiting_approve | verdict_findings | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | awaiting_approve | picked | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | awaiting_approve | revise | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
@@ -678,6 +849,7 @@ stateDiagram-v2
 | awaiting_approve | presented | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | awaiting_approve | try_failed | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | awaiting_approve | pr_written | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
+| awaiting_approve | routing_requires_review | invalid |  |
 | awaiting_approve | published | invalid |  |
 | awaiting_approve | gate_failed | invalid |  |
 | awaiting_approve | conflict | invalid |  |
@@ -697,16 +869,19 @@ stateDiagram-v2
 | awaiting_approve | launch_failed | -> held (actor: world) | log_hold(), docket_hold(), start_recovery() |
 | awaiting_approve | install_failed | -> held (actor: world) | log_hold(), docket_hold(), start_recovery() |
 | awaiting_approve | usage_limit | -> held (actor: world) | log_hold(), docket_hold(), start_recovery() |
-| awaiting_approve | owner_hold | -> held (actor: owner) |  |
+| awaiting_approve | owner_hold | -> held (actor: owner) | log_hold(), instruct_stop() |
 | awaiting_approve | recovery_resume | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | awaiting_approve | recovery_owner | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | awaiting_approve | owner_released | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
+| awaiting_approve | owner_resume | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | merging | go_ready | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | merging | brief_written | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | merging | started | invalid |  |
 | merging | images | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | merging | reported | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | merging | verdict_pass | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
+| merging | design_question_written | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
+| merging | design_question_open | invalid |  |
 | merging | verdict_findings | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | merging | picked | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | merging | revise | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
@@ -717,6 +892,7 @@ stateDiagram-v2
 | merging | presented | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | merging | try_failed | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | merging | pr_written | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
+| merging | routing_requires_review | invalid |  |
 | merging | published | invalid |  |
 | merging | gate_failed | invalid |  |
 | merging | conflict | invalid |  |
@@ -738,16 +914,19 @@ stateDiagram-v2
 | merging | launch_failed | -> held (actor: world) | log_hold(), docket_hold(), start_recovery() |
 | merging | install_failed | -> held (actor: world) | log_hold(), docket_hold(), start_recovery() |
 | merging | usage_limit | -> held (actor: world) | log_hold(), docket_hold(), start_recovery() |
-| merging | owner_hold | -> held (actor: owner) |  |
+| merging | owner_hold | -> held (actor: owner) | log_hold(), instruct_stop() |
 | merging | recovery_resume | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | merging | recovery_owner | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | merging | owner_released | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
+| merging | owner_resume | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | closing | go_ready | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | closing | brief_written | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | closing | started | invalid |  |
 | closing | images | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | closing | reported | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | closing | verdict_pass | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
+| closing | design_question_written | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
+| closing | design_question_open | invalid |  |
 | closing | verdict_findings | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | closing | picked | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | closing | revise | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
@@ -758,6 +937,7 @@ stateDiagram-v2
 | closing | presented | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | closing | try_failed | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | closing | pr_written | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
+| closing | routing_requires_review | invalid |  |
 | closing | published | invalid |  |
 | closing | gate_failed | invalid |  |
 | closing | conflict | invalid |  |
@@ -777,16 +957,19 @@ stateDiagram-v2
 | closing | launch_failed | -> held (actor: world) | log_hold(), docket_hold(), start_recovery() |
 | closing | install_failed | -> held (actor: world) | log_hold(), docket_hold(), start_recovery() |
 | closing | usage_limit | -> held (actor: world) | log_hold(), docket_hold(), start_recovery() |
-| closing | owner_hold | -> held (actor: owner) |  |
+| closing | owner_hold | -> held (actor: owner) | log_hold(), instruct_stop() |
 | closing | recovery_resume | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | closing | recovery_owner | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | closing | owner_released | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
+| closing | owner_resume | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | done | go_ready | invalid |  |
 | done | brief_written | invalid |  |
 | done | started | invalid |  |
 | done | images | invalid |  |
 | done | reported | invalid |  |
 | done | verdict_pass | invalid |  |
+| done | design_question_written | invalid |  |
+| done | design_question_open | invalid |  |
 | done | verdict_findings | invalid |  |
 | done | picked | invalid |  |
 | done | revise | invalid |  |
@@ -797,6 +980,7 @@ stateDiagram-v2
 | done | presented | invalid |  |
 | done | try_failed | invalid |  |
 | done | pr_written | invalid |  |
+| done | routing_requires_review | invalid |  |
 | done | published | invalid |  |
 | done | gate_failed | invalid |  |
 | done | conflict | invalid |  |
@@ -819,12 +1003,15 @@ stateDiagram-v2
 | done | recovery_resume | invalid |  |
 | done | recovery_owner | invalid |  |
 | done | owner_released | invalid |  |
+| done | owner_resume | invalid |  |
 | abandoned | go_ready | invalid |  |
 | abandoned | brief_written | invalid |  |
 | abandoned | started | invalid |  |
 | abandoned | images | invalid |  |
 | abandoned | reported | invalid |  |
 | abandoned | verdict_pass | invalid |  |
+| abandoned | design_question_written | invalid |  |
+| abandoned | design_question_open | invalid |  |
 | abandoned | verdict_findings | invalid |  |
 | abandoned | picked | invalid |  |
 | abandoned | revise | invalid |  |
@@ -835,6 +1022,7 @@ stateDiagram-v2
 | abandoned | presented | invalid |  |
 | abandoned | try_failed | invalid |  |
 | abandoned | pr_written | invalid |  |
+| abandoned | routing_requires_review | invalid |  |
 | abandoned | published | invalid |  |
 | abandoned | gate_failed | invalid |  |
 | abandoned | conflict | invalid |  |
@@ -857,12 +1045,15 @@ stateDiagram-v2
 | abandoned | recovery_resume | invalid |  |
 | abandoned | recovery_owner | invalid |  |
 | abandoned | owner_released | invalid |  |
+| abandoned | owner_resume | invalid |  |
 | asked | go_ready | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | asked | brief_written | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | asked | started | invalid |  |
 | asked | images | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | asked | reported | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | asked | verdict_pass | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
+| asked | design_question_written | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
+| asked | design_question_open | invalid |  |
 | asked | verdict_findings | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | asked | picked | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | asked | revise | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
@@ -877,6 +1068,7 @@ stateDiagram-v2
 | asked | presented | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | asked | try_failed | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | asked | pr_written | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
+| asked | routing_requires_review | invalid |  |
 | asked | published | invalid |  |
 | asked | gate_failed | invalid |  |
 | asked | conflict | invalid |  |
@@ -895,16 +1087,19 @@ stateDiagram-v2
 | asked | launch_failed | -> held (actor: world) | log_hold(), docket_hold(), start_recovery() |
 | asked | install_failed | -> held (actor: world) | log_hold(), docket_hold(), start_recovery() |
 | asked | usage_limit | -> held (actor: world) | log_hold(), docket_hold(), start_recovery() |
-| asked | owner_hold | -> held (actor: owner) |  |
+| asked | owner_hold | -> held (actor: owner) | log_hold(), instruct_stop() |
 | asked | recovery_resume | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | asked | recovery_owner | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | asked | owner_released | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
+| asked | owner_resume | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | held | go_ready | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | held | brief_written | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | held | started | invalid |  |
 | held | images | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | held | reported | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | held | verdict_pass | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
+| held | design_question_written | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
+| held | design_question_open | invalid |  |
 | held | verdict_findings | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | held | picked | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | held | revise | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
@@ -914,6 +1109,8 @@ stateDiagram-v2
 | held | owner_answered | -> launching (data: return_to) (actor: owner) | log_recovery() |
 | held | owner_answered | -> designing (data: return_to) (actor: owner) | log_recovery() |
 | held | owner_answered | -> design_review (data: return_to) (actor: owner) | log_recovery() |
+| held | owner_answered | -> writing_design_question (data: return_to) (actor: owner) | log_recovery() |
+| held | owner_answered | -> filing_design_question (data: return_to) (actor: owner) | log_recovery() |
 | held | owner_answered | -> design_pick (data: return_to) (actor: owner) | log_recovery() |
 | held | owner_answered | -> rebriefing (data: return_to) (actor: owner) | log_recovery() |
 | held | owner_answered | -> relaunching (data: return_to) (actor: owner) | log_recovery() |
@@ -930,6 +1127,7 @@ stateDiagram-v2
 | held | presented | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | held | try_failed | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | held | pr_written | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
+| held | routing_requires_review | invalid |  |
 | held | published | invalid |  |
 | held | gate_failed | invalid |  |
 | held | conflict | invalid |  |
@@ -948,11 +1146,13 @@ stateDiagram-v2
 | held | launch_failed | -> held (actor: world) | log_hold(), docket_hold(), start_recovery() |
 | held | install_failed | -> held (actor: world) | log_hold(), docket_hold(), start_recovery() |
 | held | usage_limit | -> held (actor: world) | log_hold(), docket_hold(), start_recovery() |
-| held | owner_hold | -> held (actor: owner) |  |
+| held | owner_hold | -> held (actor: owner) | log_hold(), instruct_stop() |
 | held | recovery_resume [return_to_only] | -> briefing (data: return_to) (actor: agent) | docket_release(), log_recovery() |
 | held | recovery_resume [return_to_only] | -> launching (data: return_to) (actor: agent) | docket_release(), log_recovery() |
 | held | recovery_resume [return_to_only] | -> designing (data: return_to) (actor: agent) | docket_release(), log_recovery() |
 | held | recovery_resume [return_to_only] | -> design_review (data: return_to) (actor: agent) | docket_release(), log_recovery() |
+| held | recovery_resume [return_to_only] | -> writing_design_question (data: return_to) (actor: agent) | docket_release(), log_recovery() |
+| held | recovery_resume [return_to_only] | -> filing_design_question (data: return_to) (actor: agent) | docket_release(), log_recovery() |
 | held | recovery_resume [return_to_only] | -> design_pick (data: return_to) (actor: agent) | docket_release(), log_recovery() |
 | held | recovery_resume [return_to_only] | -> rebriefing (data: return_to) (actor: agent) | docket_release(), log_recovery() |
 | held | recovery_resume [return_to_only] | -> relaunching (data: return_to) (actor: agent) | docket_release(), log_recovery() |
@@ -971,6 +1171,8 @@ stateDiagram-v2
 | held | owner_released | -> launching (data: return_to) (actor: owner) | log_recovery() |
 | held | owner_released | -> designing (data: return_to) (actor: owner) | log_recovery() |
 | held | owner_released | -> design_review (data: return_to) (actor: owner) | log_recovery() |
+| held | owner_released | -> writing_design_question (data: return_to) (actor: owner) | log_recovery() |
+| held | owner_released | -> filing_design_question (data: return_to) (actor: owner) | log_recovery() |
 | held | owner_released | -> design_pick (data: return_to) (actor: owner) | log_recovery() |
 | held | owner_released | -> rebriefing (data: return_to) (actor: owner) | log_recovery() |
 | held | owner_released | -> relaunching (data: return_to) (actor: owner) | log_recovery() |
@@ -983,3 +1185,22 @@ stateDiagram-v2
 | held | owner_released | -> awaiting_approve (data: return_to) (actor: owner) | log_recovery() |
 | held | owner_released | -> merging (data: return_to) (actor: owner) | log_recovery() |
 | held | owner_released | -> closing (data: return_to) (actor: owner) | log_recovery() |
+| held | owner_resume [matching_owner_stop] | -> briefing (data: return_to) (actor: owner) | instruct_resume(), log_recovery() |
+| held | owner_resume [matching_owner_stop] | -> launching (data: return_to) (actor: owner) | instruct_resume(), log_recovery() |
+| held | owner_resume [matching_owner_stop] | -> designing (data: return_to) (actor: owner) | instruct_resume(), log_recovery() |
+| held | owner_resume [matching_owner_stop] | -> design_review (data: return_to) (actor: owner) | instruct_resume(), log_recovery() |
+| held | owner_resume [matching_owner_stop] | -> writing_design_question (data: return_to) (actor: owner) | instruct_resume(), log_recovery() |
+| held | owner_resume [matching_owner_stop] | -> filing_design_question (data: return_to) (actor: owner) | instruct_resume(), log_recovery() |
+| held | owner_resume [matching_owner_stop] | -> design_pick (data: return_to) (actor: owner) | instruct_resume(), log_recovery() |
+| held | owner_resume [matching_owner_stop] | -> rebriefing (data: return_to) (actor: owner) | instruct_resume(), log_recovery() |
+| held | owner_resume [matching_owner_stop] | -> relaunching (data: return_to) (actor: owner) | instruct_resume(), log_recovery() |
+| held | owner_resume [matching_owner_stop] | -> building (data: return_to) (actor: owner) | instruct_resume(), log_recovery() |
+| held | owner_resume [matching_owner_stop] | -> reviewing (data: return_to) (actor: owner) | instruct_resume(), log_recovery() |
+| held | owner_resume [matching_owner_stop] | -> correcting (data: return_to) (actor: owner) | instruct_resume(), log_recovery() |
+| held | owner_resume [matching_owner_stop] | -> trying (data: return_to) (actor: owner) | instruct_resume(), log_recovery() |
+| held | owner_resume [matching_owner_stop] | -> writing_pr (data: return_to) (actor: owner) | instruct_resume(), log_recovery() |
+| held | owner_resume [matching_owner_stop] | -> publishing (data: return_to) (actor: owner) | instruct_resume(), log_recovery() |
+| held | owner_resume [matching_owner_stop] | -> awaiting_approve (data: return_to) (actor: owner) | instruct_resume(), log_recovery() |
+| held | owner_resume [matching_owner_stop] | -> merging (data: return_to) (actor: owner) | instruct_resume(), log_recovery() |
+| held | owner_resume [matching_owner_stop] | -> closing (data: return_to) (actor: owner) | instruct_resume(), log_recovery() |
+| held | owner_resume | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |

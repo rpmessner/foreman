@@ -135,8 +135,11 @@ defmodule Foreman.Runner.Repo.Reader do
         :recovery_owner,
         :owner_released,
         :owner_answered,
+        :owner_resume,
+        :link_recovery,
         :owner_hold,
-        :abandoned
+        :abandoned,
+        :finish_abandon_retirement
       ]
 
     fresh = RepoFacts.read(state.opts, state.path)

@@ -1,6 +1,6 @@
 # Foreman
 
-Foreman is the Elixir factory runner. It rebuilds each tracked repo's builds from dispatch, Docket, and Herdr records. In drive mode it runs the nonvisual build path through dispatch. The visible path can launch and review mockups, resume from an owner pick after prototype retirement, and try the reviewed head. The pinned table stops at mockup retirement because dispatch requires the design question first. It does not start a PR writer after try-it. Builds can ask questions, but answer relay and recovery are not implemented. Do not enable drive in a live repo until rollout approval. The former Phoenix app lives on the `legacy` branch.
+Foreman is the Elixir factory runner. It rebuilds each tracked repo's builds from dispatch, Docket, and Herdr records. In drive mode it runs the nonvisual build path through dispatch. The visible path can launch and review mockups, resume from an owner pick after prototype retirement, and try the reviewed head. Foreman holds at the pictured design-question writer and at the PR writer after try-it; those effects are not wired yet. Builds can ask questions, but answer relay is not implemented. Do not enable drive in a live repo until rollout approval. The former Phoenix app lives on the `legacy` branch.
 
 ## Build and run the release
 
@@ -18,6 +18,8 @@ Start the release with the skills-only command below.
 The release uses `ready-repos.py` to find checkouts under `$HOME/dev` and verifies that Docket has added each checkout. For scratch runs, set `FOREMAN_DISCOVERY_ROOT` to the scratch directory and `FOREMAN_DISPATCH_DIR` to the directory with stub dispatch scripts. Pass those variables explicitly to `hc run` as well.
 
 The runner reads records on startup, every 60 seconds, and on each line sent to its stdin. A build’s `[<ticket> question]` message can start an answerer in drive mode; relay is disabled until skills defines and validates the answerer result. Other messages only wake the runner. See the [Herdr probes](docs/probes.md).
+
+An owner stop records the interrupted state and hands the interrupt to `instruct.py`. The exact `resume <ticket>` instruction continues only after Foreman verifies the completed stop, its matching hold, the resume outcome, and that the hold cleared. Other instructions stay pending while stopped. If `instruct.py` records `done` but cannot clear the hold, Foreman reports the linked hold and waits; it does not release it itself. Recovery that hands a decision to the owner waits on the exact Docket question or step. Foreman can retire an authorized abandonment after logging `end`, but it does not infer abandonment from free text; Docket does not yet supply the typed owner record.
 
 Set `x-house.runner` in `.factory/imports/house.yaml` to `watch` or `drive`. An absent file or key means `watch`. A parked repo pauses, and a live repo coordinator takes precedence over `drive`. See the [repo machine](docs/machines/repo_machine.md). If the live `factory/factory.yaml` differs from the compiled digest, this runner stops selecting new builds until replaced with a release built from the new pin.
 
@@ -61,7 +63,7 @@ Run `mix foreman.factory.generate` and commit the pin and both generated files.
 
 ## Check the build machine model
 
-`mix foreman.model.check` checks six rules and deadlocks with TLC. It generates the
+`mix foreman.model.check` checks the workflow rules and deadlocks with TLC. It generates the
 model in a temporary directory from the compiled table and pinned blueprint. The
 check is part of `mix precommit`; the tests also run TLC against mutated rows.
 

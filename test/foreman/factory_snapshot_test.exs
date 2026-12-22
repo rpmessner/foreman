@@ -10,7 +10,7 @@ defmodule Foreman.FactorySnapshotTest do
         ~r/^        - stage: review\n          when: Review is required[^\n]*\n/m,
         ""
       ),
-      "row 13 (reported): no blueprint edge 'build' -> 'review'"
+      "row 15 (reported): no blueprint edge 'build' -> 'review'"
     )
   end
 
@@ -25,7 +25,7 @@ defmodule Foreman.FactorySnapshotTest do
 
     assert_rejected(
       &String.replace(&1, "\nx-house:\n", "\n" <> row <> "\nx-house:\n"),
-      "row 41 (jumped): no blueprint edge 'build' -> 'integrate'"
+      "row 45 (jumped): no blueprint edge 'build' -> 'integrate'"
     )
   end
 

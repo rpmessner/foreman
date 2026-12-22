@@ -605,14 +605,13 @@ defmodule Foreman.Runner.Drive do
     end
   end
 
-  def run({:retire_design_round, _} = effect, ctx, opts) do
-    result = ctx.data.result
-
-    with :ok <- unchanged(result),
+  def run({:start_design_question_writer, _} = effect, ctx, opts) do
+    with %{result: result} <- ctx.data,
+         :ok <- unchanged(result),
          {:ok, _} <- record_result(opts, ctx, "reviewer", result, "pass") do
       Effects.Unavailable.run(effect, ctx, nil)
     else
-      error -> failure(error, error)
+      error -> failure(error, {:not_implemented, :start_design_question_writer})
     end
   end
 
@@ -741,6 +740,9 @@ defmodule Foreman.Runner.Drive do
       start_publish_writer(opts, ctx, head, [])
     end
   end
+
+  def run({:start_pr_writer, _} = effect, %{from: :trying} = ctx, _opts),
+    do: Effects.Unavailable.run(effect, ctx, nil)
 
   def run({:start_pr_writer, _}, ctx, opts),
     do: start_publish_writer(opts, ctx, ctx.data.head, [ctx.data.result.path])
@@ -874,6 +876,8 @@ defmodule Foreman.Runner.Drive do
   def run({name, _} = effect, ctx, opts)
       when name in [
              :log_hold,
+             :instruct_stop,
+             :instruct_resume,
              :docket_hold,
              :start_recovery,
              :docket_release,

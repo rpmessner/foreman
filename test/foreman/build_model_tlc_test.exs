@@ -28,7 +28,7 @@ defmodule Foreman.BuildModelTlcTest do
     assert message =~ "Java 11+"
   end
 
-  test "the generated table satisfies all six rules without deadlock" do
+  test "the generated table satisfies all rules without deadlock" do
     assert {:ok, output} = BuildModelCheck.check(BuildModel.render_pinned!())
     assert output =~ "Model checking completed. No error has been found."
   end
@@ -36,7 +36,7 @@ defmodule Foreman.BuildModelTlcTest do
   for {mutant, rule, steps} <- [
         {:merge_without_approve, "MergeOnlyApprovedHead", 8},
         {:visible_skips_design, "VisibleDesignFirst", 4},
-        {:visible_skips_try_it, "VisibleTriedBeforePublish", 11},
+        {:visible_skips_try_it, "VisibleTriedBeforePublish", 13},
         {:keeps_changed_head, "PublishOnlyReviewedHead", 8},
         {:required_report_skips_review, "PublishOnlyReviewedHead", 5},
         {:report_straight_to_approval, "StepsFollowBlueprint", 5},
@@ -48,6 +48,18 @@ defmodule Foreman.BuildModelTlcTest do
       rows = BuildMachine.__fsm__(:rows)
       model = render_mutant(rows, unquote(mutant))
       assert_break(model, unquote(rule), unquote(steps))
+    end
+  end
+
+  test "owner resume cannot advance without a matching stop or change the return state" do
+    rows = BuildMachine.__fsm__(:rows)
+
+    for mutate <- [
+          &%{&1 | guard: nil},
+          &%{&1 | to: :building}
+        ] do
+      model = BuildModel.render_pinned!(change(rows, :held, :owner_resume, mutate))
+      assert_break(model, "OwnerResumeMatchesStop")
     end
   end
 

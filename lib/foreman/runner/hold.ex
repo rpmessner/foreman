@@ -1,48 +1,139 @@
 defmodule Foreman.Runner.Hold do
   @moduledoc false
-  alias Foreman.BuildMachine
-  alias Foreman.Runner.{AgentResult, Commands, Drive, Packet, RepoFacts}
+  alias Foreman.{BuildGuards, BuildMachine}
+  alias Foreman.Runner.{AgentResult, Commands, Drive, Packet, Records, RepoFacts}
+
+  defp observe_resume(ctx) do
+    ctx.record
+    |> resume_candidates(ctx.ticket)
+    |> Enum.find_value(fn data ->
+      id = data.resume.id
+      reason = "Owner resume instruction #{id}"
+      evidence = "verified stop #{data.stop.id}"
+      link = "instruction:#{data.stop.id}"
+      data = Map.merge(data, %{reason: reason, evidence: evidence, return_to: ctx.return_to})
+
+      cond do
+        BuildGuards.matching_completed_resume?(data) and is_nil(data.docket_hold) ->
+          {:owner_released, data}
+
+        BuildGuards.matching_completed_resume?(data) and
+            match?(%{"waits_on" => ^link}, data.docket_hold) ->
+          {:notice, "Resume #{id} is done but hold #{data.docket_hold["waits_on"]} remains"}
+
+        BuildGuards.check(:matching_owner_stop, data, nil) and
+            Enum.any?(ctx.record.instructions, &match?(%{"id" => ^id, "kind" => "resume"}, &1)) ->
+          {:owner_resume, data}
+
+        true ->
+          nil
+      end
+    end)
+  end
+
+  def observe(
+        _opts,
+        %{record: %{hold: %{"cause" => "owner", "fact" => "stop instruction " <> stop}}} = ctx
+      ) do
+    continue_stop(ctx.record, stop) || observe_resume(ctx)
+  end
 
   def observe(opts, %{record: %{hold: %{} = hold} = record, return_to: return_to} = ctx) do
-    cond do
-      record.docket_hold == nil and releasable?(record) and not instruction_pending?(record) ->
-        owner_release(ctx, return_to)
+    agent = Enum.find(record.hold_runner, &recovery_agent?/1)
 
-      hold["cause"] == "owner" or record.recovery != nil ->
+    cond do
+      hold["recovery"] == nil and not is_nil(agent) and
+          linkable_hold?(hold, record.docket_hold) ->
+        {:link_recovery, %{address: agent["terminal"]}}
+
+      record.docket_hold == nil and (hold["cause"] == "owner" or record.recovery != nil) and
+          not instruction_pending?(record) ->
+        owner_release(opts, ctx, return_to)
+
+      hold["cause"] == "owner" or record.recovery != nil or hold["recovery"] == nil ->
         nil
 
       true ->
-        recovery_result(opts, ctx)
+        case recovery_result(opts, ctx) do
+          {:recovery_resume, _} when record.docket_hold == nil ->
+            owner_release(opts, ctx, return_to)
+
+          event ->
+            event
+        end
     end
   end
 
   def observe(_opts, _ctx), do: nil
 
-  defp owner_release(ctx, return_to) do
-    target = ctx.record.hold["fact"] |> to_string() |> String.split(", waits on ") |> List.last()
+  defp owner_release(opts, ctx, return_to) do
+    case waiting_on(ctx.record) do
+      {:ask, id} ->
+        if ask_state(opts, ctx, id) == :resolved do
+          {:owner_answered,
+           %{
+             return_to: return_to,
+             waits_on: id,
+             reason: "Owner resolved #{id}",
+             evidence: "Docket ask #{id} is resolved"
+           }}
+        end
 
-    if Enum.any?(ctx.record.questions, &match?(%{"id" => ^target, "status" => "answered"}, &1)) do
-      {:owner_answered,
-       %{
-         return_to: return_to,
-         reason: "Owner answered #{target}",
-         evidence: "Docket question #{target} is answered"
-       }}
-    else
-      {:owner_released,
-       %{
-         return_to: return_to,
-         reason: "Docket hold released",
-         evidence: "docket hold --list: #{ctx.ticket} has no active hold"
-       }}
+      :unlinked ->
+        {:owner_released,
+         %{
+           return_to: return_to,
+           reason: "Docket hold released",
+           evidence: "docket hold --list: #{ctx.ticket} has no active hold"
+         }}
+
+      :unknown ->
+        nil
     end
   end
 
-  defp releasable?(%{hold: %{"cause" => "owner", "fact" => "stop instruction " <> id}} = record),
-    do: not Enum.any?(record.instructions, &(&1["id"] == id))
+  defp waiting_on(%{recovery: %{"outcome" => "owner", "evidence" => evidence}})
+       when is_binary(evidence) do
+    case JSON.decode(evidence) do
+      {:ok, %{"waits_on" => id}} when is_binary(id) -> {:ask, id}
+      _ -> :unknown
+    end
+  end
 
-  defp releasable?(record) do
-    record.hold["cause"] == "owner" or Enum.any?(record.hold_runner, &recovery_agent?/1)
+  defp waiting_on(%{recovery: %{"outcome" => "owner"}}), do: :unknown
+
+  defp waiting_on(%{hold: %{"fact" => "owner_hold (docket), waits on " <> id}}) do
+    if ask_kind(id), do: {:ask, id}, else: :unlinked
+  end
+
+  defp waiting_on(_), do: :unlinked
+
+  defp ask_kind(id) when is_binary(id) do
+    case Regex.run(~r/\A[a-z][a-z0-9_]*-([qs])-[0-9a-fA-F]{16}\z/, id) do
+      [_, "q"] -> "question"
+      [_, "s"] -> "step"
+      _ -> nil
+    end
+  end
+
+  defp ask_kind(_), do: nil
+
+  defp ask_state(opts, ctx, id) do
+    ticket = ctx.ticket
+
+    with kind when is_binary(kind) <- ask_kind(id),
+         {:ok, %{"id" => ^id, "ticket" => ^ticket} = ask} <-
+           Commands.docket(opts, ctx.repo, [kind, "show", id, "--json"]) do
+      case {kind, ask} do
+        {"question", %{"status" => "answered"}} -> :resolved
+        {"question", %{"status" => state}} when state in ["open", "needs_evidence"] -> :open
+        {"step", %{"state" => "done"}} -> :resolved
+        {"step", %{"state" => "open"}} -> :open
+        _ -> :unknown
+      end
+    else
+      _ -> :unknown
+    end
   end
 
   defp instruction_pending?(%{
@@ -60,7 +151,10 @@ defmodule Foreman.Runner.Hold do
   defp recovery_result(opts, ctx) do
     worker_ctx = put_in(ctx.record.runner, ctx.record.hold_runner)
 
-    with {:result, result} <- AgentResult.read(opts, worker_ctx, "recovery", &recovery_agent?/1),
+    linked = ctx.record.hold["recovery"]
+    is_linked = &match?(%{"kind" => "agent", "worker" => "recovery", "terminal" => ^linked}, &1)
+
+    with {:result, result} <- AgentResult.read(opts, worker_ctx, "recovery", is_linked),
          {:ok, %{stdout: stdout}} <-
            Commands.script(
              opts,
@@ -91,7 +185,13 @@ defmodule Foreman.Runner.Hold do
           end
 
         "owner" ->
-          {:recovery_owner, data}
+          id = row["waits_on"]
+
+          if ask_state(opts, ctx, id) in [:open, :resolved],
+            do: {:recovery_owner, Map.put(data, :waits_on, id)},
+            else:
+              {:notice,
+               "recovery owner result lacks a verified waits_on question or step on #{ctx.ticket}"}
 
         "abandon" ->
           {:notice, "abandon lacks recorded owner authorization"}
@@ -106,28 +206,23 @@ defmodule Foreman.Runner.Hold do
     end
   end
 
-  def owner(opts, %{data: %{instruction: %{"kind" => "stop", "id" => id}}} = ctx) do
-    data = Map.merge(ctx.data, %{cause: "owner", fact: "stop instruction #{id}"})
-
-    # Persist the interrupted state first. If stop is inconclusive, the held
-    # build never resubmits it; instruct.py owns lookup and the outcome notes.
-    with {:ok, []} <- log(opts, %{ctx | data: data}),
-         :ok <- Drive.repo_clear(opts, ctx) do
-      timeouts = Map.put_new(Keyword.get(opts, :script_timeouts, %{}), "instruct.py", 180_000)
-
-      done(
-        Commands.script(
-          Keyword.put(opts, :script_timeouts, timeouts),
-          ctx.repo,
-          "instruct.py",
-          ["stop", ctx.ticket, id],
-          {:may_act, "instruction #{id} status and Docket hold for #{ctx.ticket}"}
-        )
-      )
-    end
+  def return_to(hold) do
+    Enum.find(
+      BuildMachine.__fsm__(:states) -- [:waiting, :done, :abandoned, :asked, :held],
+      &(Atom.to_string(&1) == hold["state"])
+    )
   end
 
-  def owner(opts, %{data: %{docket_hold: expected}} = ctx) do
+  def run({:log_hold, _}, %{data: %{continue_stop: true}}, _opts), do: {:ok, []}
+
+  def run(
+        {:log_hold, _},
+        %{data: %{cause: "owner", instruction: %{"kind" => "stop", "id" => id}}} = ctx,
+        opts
+      ),
+      do: log(opts, put_in(ctx.data.fact, "stop instruction #{id}"))
+
+  def run({:log_hold, _}, %{data: %{cause: "owner", docket_hold: expected}} = ctx, opts) do
     with {:ok, ^expected} <- RepoFacts.ticket_hold(opts, ctx.repo, ctx.ticket) do
       data =
         Map.merge(ctx.data, %{
@@ -141,11 +236,48 @@ defmodule Foreman.Runner.Hold do
     end
   end
 
-  def return_to(hold) do
-    Enum.find(BuildMachine.__fsm__(:states), &(Atom.to_string(&1) == hold["state"]))
+  def run({:log_hold, _}, ctx, opts), do: log(opts, ctx)
+
+  def run(
+        {:instruct_stop, _},
+        %{data: %{instruction: %{"kind" => "stop", "id" => id}}} = ctx,
+        opts
+      ) do
+    with :ok <- Drive.repo_clear(opts, ctx),
+         :ok <- verify_continue_stop(opts, ctx, id) do
+      done(instruct(opts, ctx, ["stop", ctx.ticket, id], id))
+    end
   end
 
-  def run({:log_hold, _}, ctx, opts), do: log(opts, ctx)
+  def run({:instruct_stop, _}, _ctx, _opts), do: {:ok, []}
+
+  def run({:instruct_resume, _}, ctx, opts) do
+    steps = [{"recorded", "seen"}, {"seen", "acting"}, {"acting", "done"}]
+    id = ctx.data.resume.id
+
+    steps
+    |> Enum.drop_while(fn {from, _} -> from != ctx.data.resume.status end)
+    |> Enum.reduce_while({:ok, []}, fn {from, to}, _ ->
+      with :ok <- Drive.repo_clear(opts, ctx),
+           true <- Records.current?(ctx.repo, ctx.ticket, ctx.record),
+           {:ok, fresh} <- current_resume(opts, ctx, id),
+           true <- BuildGuards.check(:matching_owner_stop, fresh, nil),
+           true <- fresh.docket_hold == ctx.data.docket_hold and fresh.resume.status == from,
+           {:ok, []} <-
+             done(
+               instruct(
+                 opts,
+                 ctx,
+                 ["outcome", ctx.ticket, id, to, "--evidence", ctx.data.evidence],
+                 id
+               )
+             ) do
+        {:cont, {:ok, []}}
+      else
+        _ -> {:halt, {:error, :resume_outcome_unverified}}
+      end
+    end)
+  end
 
   def run({:docket_hold, _}, ctx, opts) do
     %{cause: cause, reason: reason} = ctx.data
@@ -176,7 +308,11 @@ defmodule Foreman.Runner.Hold do
         instruction_evidence(ctx.ticket, instruction) <> stopped_screen(opts, ctx)
 
     ctx = Map.put(ctx, :packet_evidence, evidence)
-    Drive.start_recovery(opts, ctx, head)
+
+    with {:ok, [{:agent, "recovery", address}] = notices} <- Drive.start_recovery(opts, ctx, head),
+         {:ok, []} <- link_recovery(opts, ctx, address) do
+      {:ok, notices}
+    end
   end
 
   def run({:docket_release, _}, ctx, opts) do
@@ -200,7 +336,9 @@ defmodule Foreman.Runner.Hold do
   end
 
   def run({:log_recovery, _}, ctx, opts) do
-    with {:ok, nil} <- RepoFacts.ticket_hold(opts, ctx.repo, ctx.ticket) do
+    with {:ok, nil} <- RepoFacts.ticket_hold(opts, ctx.repo, ctx.ticket),
+         :ok <- verify_completed_resume(opts, ctx),
+         :ok <- verify_answer(opts, ctx) do
       log_recovery(opts, ctx, "resume", ["--resume-at", Atom.to_string(ctx.data.return_to)])
     else
       _ -> {:error, :hold_changed}
@@ -208,15 +346,22 @@ defmodule Foreman.Runner.Hold do
   end
 
   def run({:wait, _}, ctx, opts) do
-    with :ok <- Drive.unchanged(ctx.data.result) do
-      log_recovery(opts, ctx, "owner", [])
+    with :ok <- Drive.unchanged(ctx.data.result),
+         true <- ask_state(opts, ctx, ctx.data.waits_on) in [:open, :resolved] do
+      # loop_record has no waits_on flag. Store a structured receipt, not an ID inferred from prose.
+      evidence = JSON.encode!(%{waits_on: ctx.data.waits_on, evidence: ctx.data.evidence})
+      log_recovery(opts, put_in(ctx.data.evidence, evidence), "owner", [])
+    else
+      _ -> {:error, :recovery_ask_unverified}
     end
   end
 
   def run({:log_end, _}, ctx, opts) do
     with :ok <- Drive.repo_clear(opts, ctx),
          address when is_binary(address) <- Drive.terminal(opts),
-         evidence when is_binary(evidence) and evidence != "" <- ctx.data[:evidence] do
+         {:ok, fact} <- Records.owner_abandonment(ctx.record, ctx.ticket) do
+      evidence = JSON.encode!(%{owner_abandonment: fact})
+
       done(
         Commands.script(
           opts,
@@ -239,14 +384,59 @@ defmodule Foreman.Runner.Hold do
       )
     else
       {:error, _} = error -> error
-      _ -> {:error, :missing_abandon_evidence}
+      _ -> {:error, :owner_abandonment_unverified}
     end
   end
 
-  def run({:retire_keep, _}, _ctx, _opts),
-    do:
-      {:error,
-       {:retire_keep_unavailable, "closeout.py requires --step, --question or --waits-on"}}
+  def run({:retire_keep, _}, ctx, opts) do
+    with :ok <- Drive.repo_clear(opts, ctx),
+         {:ok, fact, status} <- Records.abandonment_end(ctx.repo, ctx.ticket) do
+      case status do
+        "retired" ->
+          {:ok, []}
+
+        "attempted" ->
+          {:error, {:result_unknown, "Check interrupted abandon retirement for #{ctx.ticket}"}}
+
+        nil ->
+          timeouts = Map.put_new(Keyword.get(opts, :script_timeouts, %{}), "closeout.py", 180_000)
+
+          with {:ok, []} <- retire_receipt(opts, ctx, "attempted"),
+               :ok <- Drive.repo_clear(opts, ctx),
+               {:ok, ^fact, "attempted"} <- Records.abandonment_end(ctx.repo, ctx.ticket),
+               {:ok, []} <-
+                 done(
+                   Commands.script(
+                     Keyword.put(opts, :script_timeouts, timeouts),
+                     ctx.repo,
+                     "closeout.py",
+                     ["retire", ctx.ticket, "--keep", fact["reason"], "--abandon"],
+                     {:may_act, "abandon retirement for #{ctx.ticket}"}
+                   )
+                 ) do
+            retire_receipt(opts, ctx, "retired")
+          else
+            {:error, _} = error -> error
+            _ -> {:error, :abandon_end_changed}
+          end
+      end
+    end
+  end
+
+  defp retire_receipt(opts, ctx, outcome) do
+    path = Packet.loop(ctx)
+    fields = JSON.encode!(%{worker: "retire-keep", path: path, outcome: outcome})
+
+    done(
+      Commands.script(
+        opts,
+        ctx.repo,
+        "loop_record.py",
+        ["runner", ctx.ticket, "result", fields],
+        {:may_act, "#{path} abandon retirement #{outcome}"}
+      )
+    )
+  end
 
   defp log_recovery(opts, ctx, outcome, extra) do
     event(opts, ctx, "recovery", [
@@ -306,6 +496,158 @@ defmodule Foreman.Runner.Hold do
     else
       nil -> {:error, :missing_foreman_address}
       error -> error
+    end
+  end
+
+  def link_recovery(opts, ctx, address) do
+    with {:ok, record} <- Records.active_hold(ctx.repo, ctx.ticket),
+         %{"terminal" => ^address} <- Enum.find(record.hold_runner, &recovery_agent?/1),
+         {:ok, docket} <- RepoFacts.ticket_hold(opts, ctx.repo, ctx.ticket),
+         true <- linkable_hold?(record.hold, docket) do
+      case record.hold["recovery"] do
+        ^address ->
+          {:ok, []}
+
+        nil ->
+          event(opts, ctx, "hold-recovery", [
+            "--hold-index",
+            Integer.to_string(record.hold_index),
+            "--recovery",
+            address
+          ])
+
+        _ ->
+          {:error, :recovery_link_conflict}
+      end
+    else
+      _ -> {:error, :recovery_link_unverified}
+    end
+  end
+
+  defp linkable_hold?(_record, nil), do: true
+
+  defp linkable_hold?(record, docket) do
+    runner_hold?(record, docket) and record["foreman"] == docket["by"]
+  end
+
+  defp verify_answer(opts, %{data: %{waits_on: id}} = ctx) do
+    if waiting_on(ctx.record) == {:ask, id} and ask_state(opts, ctx, id) == :resolved,
+      do: :ok,
+      else: {:error, :recovery_ask_unverified}
+  end
+
+  defp verify_answer(_opts, %{from: :held, record: record}) do
+    if waiting_on(record) == :unlinked, do: :ok, else: {:error, :recovery_ask_unverified}
+  end
+
+  defp verify_answer(_opts, _ctx), do: :ok
+
+  defp instruct(opts, ctx, args, id) do
+    timeouts = Map.put_new(Keyword.get(opts, :script_timeouts, %{}), "instruct.py", 180_000)
+
+    Commands.script(
+      Keyword.put(opts, :script_timeouts, timeouts),
+      ctx.repo,
+      "instruct.py",
+      args,
+      {:may_act, "instruction #{id} status and Docket hold for #{ctx.ticket}"}
+    )
+  end
+
+  defp verify_completed_resume(opts, %{data: %{resume: %{id: id}}} = ctx) do
+    with true <- Records.current?(ctx.repo, ctx.ticket, ctx.record),
+         {:ok, %{docket_hold: nil} = facts} <- current_resume(opts, ctx, id),
+         true <- BuildGuards.matching_completed_resume?(facts) do
+      :ok
+    else
+      _ -> {:error, :resume_outcome_unverified}
+    end
+  end
+
+  defp verify_completed_resume(_opts, %{
+         record: %{hold: %{"cause" => "owner", "fact" => "stop instruction " <> _}}
+       }),
+       do: {:error, :resume_outcome_unverified}
+
+  defp verify_completed_resume(_opts, _ctx), do: :ok
+
+  defp continue_stop(
+         %{docket_hold: nil, hold: %{"cause" => "owner", "fact" => "stop instruction " <> id}} =
+           record,
+         id
+       ) do
+    with {:ok, notes} <- RepoFacts.instruction_notes(record[:ticket]),
+         %{status: status, kind: "stop", terminal: terminal, round: round} <- notes[id],
+         true <- status in ["recorded", "seen"],
+         %{terminal: ^terminal, round: ^round} <- stopped_build(record.fields),
+         %{} = instruction <-
+           Enum.find(record.instructions, &match?(%{"id" => ^id, "kind" => "stop"}, &1)) do
+      {:owner_hold, %{instruction: instruction, continue_stop: true}}
+    else
+      _ -> nil
+    end
+  end
+
+  defp continue_stop(_record, _id), do: nil
+
+  defp verify_continue_stop(opts, %{data: %{continue_stop: true}} = ctx, id) do
+    with true <- Records.current?(ctx.repo, ctx.ticket, ctx.record),
+         {:ok, ticket} <- RepoFacts.ticket(opts, ctx.repo, ctx.ticket),
+         {:ok, nil} <- RepoFacts.ticket_hold(opts, ctx.repo, ctx.ticket),
+         {:owner_hold, _} <- continue_stop(%{ctx.record | ticket: ticket, docket_hold: nil}, id) do
+      :ok
+    else
+      _ -> {:error, :owner_stop_changed}
+    end
+  end
+
+  defp verify_continue_stop(_opts, _ctx, _id), do: :ok
+
+  defp current_resume(opts, ctx, id) do
+    with {:ok, ticket} <- RepoFacts.ticket(opts, ctx.repo, ctx.ticket),
+         {:ok, hold} <- RepoFacts.ticket_hold(opts, ctx.repo, ctx.ticket),
+         record = %{ctx.record | ticket: ticket, docket_hold: hold},
+         %{} = facts <- Enum.find(resume_candidates(record, ctx.ticket), &(&1.resume.id == id)) do
+      {:ok, facts}
+    else
+      _ -> {:error, :instruction_history_unavailable}
+    end
+  end
+
+  defp resume_candidates(
+         %{hold: %{"fact" => "stop instruction " <> id}, fields: fields} = record,
+         ticket
+       ) do
+    with {:ok, notes} <- RepoFacts.instruction_notes(record[:ticket]),
+         %{kind: "stop"} = stop <- notes[id],
+         %{} = build <- stopped_build(fields) do
+      newer_stop? =
+        Enum.any?(notes, fn {_, row} -> row.kind == "stop" and row.first > stop.first end)
+
+      for {_, resume} <- Enum.sort_by(notes, fn {_, row} -> row.first end),
+          resume.kind == "resume" do
+        %{
+          ticket: ticket,
+          build: build,
+          hold: record.hold,
+          docket_hold: record.docket_hold,
+          return_to: return_to(record.hold),
+          stop: stop,
+          resume: resume,
+          newer_stop?: newer_stop?
+        }
+      end
+    else
+      _ -> []
+    end
+  end
+
+  defp stopped_build(fields) do
+    with {round, ""} when round >= 0 <- Integer.parse(fields["Fix rounds"] || ""),
+         [terminal | _] <- String.split(fields["Terminal"] || "") do
+      %{round: round + 1, terminal: terminal}
+    else
+      _ -> nil
     end
   end
 

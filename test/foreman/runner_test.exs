@@ -2275,7 +2275,10 @@ defmodule Foreman.RunnerTest do
     File.write!(result, "Outcome: presented\nHead: #{head}\n\nPreview and recording evidence\n")
     assert poll(runner)[ctx.repo].builds["demo-1"].state == :trying
     respond(ctx.repo, %{"hc get t10 --json" => %{address: "t10", state: "finished"}})
-    assert poll(runner)[ctx.repo].builds["demo-1"].state == :writing_pr
+    recovery_fixture(ctx, path)
+
+    assert %{state: :held, return_to: :writing_pr, error: {:not_implemented, :start_pr_writer}} =
+             poll(runner)[ctx.repo].builds["demo-1"]
 
     assert Enum.filter(calls(ctx.repo), &(&1 in [try_it, start, publish])) == [
              try_it,
@@ -2285,19 +2288,15 @@ defmodule Foreman.RunnerTest do
 
     refute Enum.any?(calls(ctx.repo), &String.starts_with?(&1, "launch.py worker writer"))
     :ok = stop_supervised!(Runner)
-    recovery_fixture(ctx, path)
-    expired = fn -> DateTime.add(DateTime.utc_now(), 2000, :second) end
-    opts = Keyword.put(drive_opts(ctx), :clock, expired)
 
-    assert %{state: :held, cause: "timeout", return_to: :writing_pr, local: false} =
-             view(start_supervised!({Runner, opts}), ctx)
+    assert %{state: :held, cause: "missing-rule", return_to: :writing_pr} =
+             view(start_supervised!({Runner, drive_opts(ctx)}), ctx)
 
-    assert [%{"state" => "writing_pr", "cause" => "timeout"}] = hold_entries(path)
+    assert [%{"state" => "writing_pr", "cause" => "missing-rule", "reason" => reason}] =
+             hold_entries(path)
+
+    assert reason =~ "start_pr_writer"
     assert_one_recovery(ctx.repo)
-
-    assert Enum.any?(drain_lines(), fn {:line, line} ->
-             line =~ "the table did not start a PR writer"
-           end)
   end
 
   test "design captures start a presenter and the stopped prototype report starts mockup review",
@@ -2372,7 +2371,7 @@ defmodule Foreman.RunnerTest do
     assert %{state: :held, return_to: :design_review, error: reason, local: false} =
              poll(runner)[ctx.repo].builds["demo-1"]
 
-    assert reason =~ "requires an open or answered design question"
+    assert reason == {:not_implemented, :start_design_question_writer}
     assert File.read!(path) =~ ~s("outcome": "pass")
     assert [%{"state" => "design_review", "cause" => "missing-rule"}] = hold_entries(path)
     assert_one_recovery(ctx.repo)
@@ -2822,6 +2821,36 @@ defmodule Foreman.RunnerTest do
     })
   end
 
+  for {phase, event, effect} <- [
+        {:writing_design_question, :design_question_written, :file_design_question},
+        {:filing_design_question, :design_question_open, :retire_design_round}
+      ] do
+    @tag unavailable_phase: phase, unavailable_event: event, unavailable_effect: effect
+    test "unavailable #{effect} records a hold without advancing", ctx do
+      {path, _, _} = design_fixture(ctx)
+      recovery_fixture(ctx, path)
+      opts = drive_opts(ctx)
+      {:ok, record} = Runner.Records.read(opts, ctx.repo, :driving)["demo-1"]
+      build = start_supervised!({Runner.Build, {ctx.repo, "demo-1", opts}})
+
+      assert nil ==
+               Runner.Build.observe(build, {:ok, %{record | state: ctx.unavailable_phase}}, false)
+
+      assert {:error, {:not_implemented, effect}} =
+               Runner.Build.step(build, ctx.unavailable_event, %{clear: true})
+
+      assert effect == ctx.unavailable_effect
+      assert [%{"state" => phase, "reason" => reason}] = hold_entries(path)
+      assert phase == Atom.to_string(ctx.unavailable_phase)
+      assert reason =~ Atom.to_string(effect)
+
+      refute Enum.any?(
+               calls(ctx.repo),
+               &String.starts_with?(&1, ["closeout.py retire", "file-design-question.py"])
+             )
+    end
+  end
+
   test "a closed pull records a missing-rule hold and starts one recovery worker", ctx do
     path = closed_pull_fixture(ctx)
     runner = start_supervised!({Runner, drive_opts(ctx)})
@@ -2833,6 +2862,10 @@ defmodule Foreman.RunnerTest do
              hold_entries(path)
 
     assert fact =~ "no_row (world)"
+    assert [%{"recovery" => "t80", "hold_index" => 2}] = event_entries(path, "hold-recovery")
+
+    assert {:ok, %{hold: %{"recovery" => "t80"}}} =
+             Foreman.Runner.Records.read(drive_opts(ctx), ctx.repo, :driving)["demo-1"]
 
     assert read_answers(ctx.repo)["docket hold --list --json"]["demo-1"]["reason"] =~
              "missing-rule: pull closed"
@@ -2845,6 +2878,42 @@ defmodule Foreman.RunnerTest do
 
     assert Enum.count(calls(ctx.repo), &String.starts_with?(&1, "launch.py worker recovery ")) ==
              1
+  end
+
+  test "restart links an already launched recovery without another worker", ctx do
+    path = closed_pull_fixture(ctx)
+    respond(ctx.repo, %{"$refuse_hold_link" => true})
+    opts = drive_opts(ctx)
+    runner = start_supervised!({Runner, opts})
+    assert view(runner, ctx).state == :held
+    assert event_entries(path, "hold-recovery") == []
+    assert_one_recovery(ctx.repo)
+    :ok = stop_supervised!(Runner)
+
+    respond(ctx.repo, %{"$refuse_hold_link" => false})
+    runner = start_supervised!({Runner, opts})
+    assert view(runner, ctx).state == :held
+    assert poll(runner)[ctx.repo].builds["demo-1"].state == :held
+    assert [%{"recovery" => "t80"}] = event_entries(path, "hold-recovery")
+    assert_one_recovery(ctx.repo)
+  end
+
+  test "an approval attempt holds without reissuing approval", ctx do
+    {path, _, approved} = integration_fixture(ctx)
+    recovery_fixture(ctx, path)
+    head = Runner.Packet.fields_in(File.read!(path))["Base SHA"]
+    attempt = JSON.encode!(%{pull: @pull, head: head, status: "started"})
+    File.write!(path, "- Approval attempt: " <> attempt <> "\n", [:append])
+
+    runner = start_supervised!({Runner, drive_opts(ctx)})
+
+    assert %{state: :held, return_to: :awaiting_approve, cause: "result-unknown"} =
+             view(runner, ctx)
+
+    assert [%{"reason" => reason}] = hold_entries(path)
+    assert reason =~ @pull
+    assert reason =~ head
+    refute approved in calls(ctx.repo)
   end
 
   for {target, outcome, expected} <- [
@@ -2880,7 +2949,7 @@ defmodule Foreman.RunnerTest do
         _ = poll(runner)
 
         if ctx.outcome == "owner" do
-          assert [%{"outcome" => "owner"}] = event_entries(path, "recovery")
+          assert event_entries(path, "recovery") == []
         else
           assert event_entries(path, "recovery") == []
 
@@ -2891,6 +2960,56 @@ defmodule Foreman.RunnerTest do
 
         assert length(hold_entries(path)) == 1
       end
+    end
+  end
+
+  for {kind, infix, field, resolved} <- [
+        {"question", "q", "status", "answered"},
+        {"step", "s", "state", "done"}
+      ] do
+    @tag ask_kind: kind,
+         ask_infix: infix,
+         ask_state: field,
+         ask_resolved: resolved,
+         timeout: 120_000
+    test "recovery waits for the exact Docket #{kind} across restart", ctx do
+      path = closed_pull_fixture(ctx)
+      opts = drive_opts(ctx)
+      runner = start_supervised!({Runner, opts})
+      assert view(runner, ctx).state == :held
+      id = "demo-#{ctx.ask_infix}-0123456789abcdef"
+      ask = %{"id" => id, "ticket" => "demo-1", ctx.ask_state => "open"}
+      ask_read = "docket #{ctx.ask_kind} show #{id} --json"
+      respond(ctx.repo, %{ask_read => ask, "docket hold --list --json" => %{}})
+
+      recovery_result(ctx, path, %{
+        outcome: "owner",
+        reason: "Needs owner input",
+        evidence: "Filed Docket ask",
+        waits_on: id
+      })
+
+      assert poll(runner)[ctx.repo].builds["demo-1"].state == :held
+      assert [%{"outcome" => "owner", "evidence" => evidence}] = event_entries(path, "recovery")
+      assert %{"waits_on" => ^id} = JSON.decode!(evidence)
+      :ok = stop_supervised!(Runner)
+
+      respond(ctx.repo, %{
+        "docket hold --list --json" => %{},
+        "docket question ls --json" => [
+          %{id: "demo-q-aaaaaaaaaaaaaaaa", ticket: "demo-1", status: "answered"}
+        ]
+      })
+
+      runner = start_supervised!({Runner, opts})
+      assert view(runner, ctx).state == :held
+      done = Map.put(ask, ctx.ask_state, ctx.ask_resolved)
+      respond(ctx.repo, %{ask_read => %{done | "ticket" => "demo-2"}})
+      assert poll(runner)[ctx.repo].builds["demo-1"].state == :held
+      respond(ctx.repo, %{ask_read => done})
+      assert poll(runner)[ctx.repo].builds["demo-1"].state == :awaiting_approve
+      assert [%{"outcome" => "owner"}, %{"outcome" => "resume"}] = event_entries(path, "recovery")
+      refute "docket release demo-1 --json" in calls(ctx.repo)
     end
   end
 
@@ -2946,7 +3065,13 @@ defmodule Foreman.RunnerTest do
     assert %{state: :held, cause: "owner", return_to: :awaiting_approve} = view(runner, ctx)
     assert [%{"cause" => "owner", "fact" => fact}] = hold_entries(path)
     assert fact =~ id
-    assert stop in calls(ctx.repo)
+
+    assert ["loop_record.py event demo-1 hold " <> _, ^stop] =
+             Enum.filter(
+               calls(ctx.repo),
+               &(&1 == stop or String.starts_with?(&1, "loop_record.py event demo-1 hold "))
+             )
+
     refute approved in calls(ctx.repo)
     :ok = stop_supervised!(Runner)
 
@@ -2954,6 +3079,159 @@ defmodule Foreman.RunnerTest do
     assert view(runner, ctx).state == :held
     assert Enum.count(calls(ctx.repo), &(&1 == stop)) == 1
     assert length(hold_entries(path)) == 1
+  end
+
+  test "restart completes a recorded owner hold whose stop was not attempted", ctx do
+    {path, _, _} = integration_fixture(ctx)
+    recovery_fixture(ctx, path)
+    id = "123456abcdef"
+    stop = "instruct.py stop demo-1 #{id}"
+    fields = "- Fix rounds: 0\n- Terminal: t9\n"
+
+    hold = %{
+      kind: "event",
+      event: "hold",
+      cause: "owner",
+      state: "awaiting_approve",
+      reason: "Owner stop instruction #{id}",
+      fact: "stop instruction #{id}"
+    }
+
+    File.write!(path, fields <> "- Stage log: " <> JSON.encode!(hold) <> "\n", [:append])
+    note = "- 2026-12-21 user: [instruction #{id} stop round 1 terminal t9] stop\n"
+    row = fn body -> [%{id: "demo-1", status: "in_progress", body: body}] end
+    docket_hold = %{"demo-1" => %{reason: "Owner stop", waits_on: "instruction:#{id}"}}
+
+    pending(ctx, [%{id: id, ticket: "demo-1", kind: "stop"}], %{
+      "docket ls --json" => row.(note),
+      stop => %{
+        "$raw" => "done #{id}\n",
+        "$merge_answers" => %{
+          "docket ls --json" =>
+            row.(note <> "- 2026-12-21 user: [instruction #{id} done] verified\n"),
+          "docket hold --list --json" => docket_hold
+        }
+      }
+    })
+
+    runner = start_supervised!({Runner, drive_opts(ctx)})
+    assert view(runner, ctx).state == :held
+    assert poll(runner)[ctx.repo].builds["demo-1"].state == :held
+    assert Enum.count(calls(ctx.repo), &(&1 == stop)) == 1
+    assert length(hold_entries(path)) == 1
+  end
+
+  for status <- ["recorded", "seen", "acting", "done"] do
+    @tag resume_status: status, timeout: 150_000
+    test "owner resume reconciles after restart from #{status}", ctx do
+      {path, _, approved} = integration_fixture(ctx)
+      recovery_fixture(ctx, path)
+      File.write!(path, "- Fix rounds: 0\n- Terminal: t9\n", [:append])
+      stop_id = "123456abcdef"
+      resume_id = "abcdef123456"
+      stop_call = "instruct.py stop demo-1 #{stop_id}"
+      hold = %{"demo-1" => %{reason: "Owner stop", waits_on: "instruction:#{stop_id}"}}
+      note = fn text -> "- 2026-12-21 user: #{text}\n" end
+      stop_note = note.("[instruction #{stop_id} stop round 1 terminal t9] stop")
+
+      stop_done =
+        stop_note <> note.("[instruction #{stop_id} done] t9 state=live status=idle held")
+
+      ticket = fn body -> %{"id" => "demo-1", "status" => "in_progress", "body" => body} end
+      stop_row = %{id: stop_id, ticket: "demo-1", kind: "stop"}
+      resume_row = %{id: resume_id, ticket: "demo-1", kind: "resume"}
+
+      pending(ctx, [stop_row], %{
+        "docket ls --json" => [ticket.(stop_note)],
+        stop_call => %{
+          "$raw" => "done #{stop_id}\n",
+          "$merge_answers" => %{"docket hold --list --json" => hold}
+        }
+      })
+
+      opts = drive_opts(ctx)
+      runner = start_supervised!({Runner, opts})
+      assert view(runner, ctx).state == :held
+      :ok = stop_supervised!(Runner)
+      assert [%{"state" => "awaiting_approve", "cause" => "owner"}] = hold_entries(path)
+
+      # Other instructions and an unverifiable resume cannot move this build.
+      pending(ctx, [resume_row], %{"docket ls --json" => [ticket.(stop_done)]})
+      runner = start_supervised!({Runner, opts})
+      assert view(runner, ctx).state == :held
+      refute Enum.any?(calls(ctx.repo), &String.starts_with?(&1, "instruct.py outcome"))
+      :ok = stop_supervised!(Runner)
+
+      base = stop_done <> note.("[instruction #{resume_id}] resume demo-1")
+
+      text = fn
+        "recorded" -> base
+        status -> base <> note.("[instruction #{resume_id} #{status}] verified stop #{stop_id}")
+      end
+
+      steps = ~w(seen acting done)
+      completed? = ctx.resume_status == "done"
+      go = read_answers(ctx.repo)["go-state.py"]["body"]
+      empty_pending = %{"$exit" => 4, "body" => Map.put(go, "pending_instructions", [])}
+
+      responses =
+        Map.new(steps, fn status ->
+          command =
+            "instruct.py outcome demo-1 #{resume_id} #{status} --evidence verified stop #{stop_id}"
+
+          updates = %{"docket ls --json" => [ticket.(text.(status))]}
+
+          updates =
+            if status == "done",
+              do:
+                Map.merge(updates, %{
+                  "docket hold --list --json" => %{},
+                  "go-state.py" => empty_pending
+                }),
+              else: updates
+
+          {command, %{"$raw" => "#{status} #{resume_id}\n", "$merge_answers" => updates}}
+        end)
+
+      pending(
+        ctx,
+        if(completed?, do: [], else: [resume_row]),
+        Map.put(responses, "docket ls --json", [ticket.(text.(ctx.resume_status))])
+      )
+
+      runner = start_supervised!({Runner, opts})
+
+      if completed? do
+        assert view(runner, ctx).state == :held
+        _ = poll(runner)
+
+        assert Enum.count(drain_lines(), fn {:line, line} ->
+                 line =~ "#{resume_id}" and line =~ "instruction:#{stop_id}"
+               end) == 1
+
+        refute Enum.any?(calls(ctx.repo), &String.starts_with?(&1, "instruct.py outcome"))
+        respond(ctx.repo, %{"docket hold --list --json" => %{}})
+        assert poll(runner)[ctx.repo].builds["demo-1"].state == :awaiting_approve
+      else
+        assert view(runner, ctx).state == :awaiting_approve
+      end
+
+      assert [%{"outcome" => "resume", "resume_at" => "awaiting_approve"}] =
+               event_entries(path, "recovery")
+
+      expected =
+        Enum.drop(steps, Enum.find_index(["recorded" | steps], &(&1 == ctx.resume_status)))
+
+      assert Enum.filter(calls(ctx.repo), &String.starts_with?(&1, "instruct.py outcome")) ==
+               Enum.map(
+                 expected,
+                 &"instruct.py outcome demo-1 #{resume_id} #{&1} --evidence verified stop #{stop_id}"
+               )
+
+      assert Enum.count(calls(ctx.repo), &(&1 == stop_call)) == 1
+      refute "docket release demo-1 --json" in calls(ctx.repo)
+      refute approved in calls(ctx.repo)
+    end
   end
 
   test "ordinary instruction on a live build wins over Approve and reaches recovery once", ctx do
@@ -3198,7 +3476,7 @@ defmodule Foreman.RunnerTest do
     assert briefer in calls(ctx.repo)
   end
 
-  test "an explicit abandon logs end and does not retry unavailable retire", ctx do
+  test "abandon retirement resumes after the recorded end, once", ctx do
     path = closed_pull_fixture(ctx)
     runner = start_supervised!({Runner, drive_opts(ctx)})
     assert view(runner, ctx).state == :held
@@ -3211,20 +3489,40 @@ defmodule Foreman.RunnerTest do
 
     _ = poll(runner)
 
-    end_command =
-      "loop_record.py stage demo-1 --to end --reason owner abandoned --evidence scratch owner fact --foreman t75"
-
-    respond(ctx.repo, %{
-      end_command =>
-        append_reply(path, stage_line("merge-approval", "end", "recorded", "owner abandoned"))
-    })
-
-    assert {:error, {:retire_keep_unavailable, _}} =
+    assert {:error, :owner_abandonment_unverified} =
              Runner.Build.step(build, :abandoned, %{evidence: "scratch owner fact"})
 
-    assert poll(runner)[ctx.repo].builds["demo-1"].state == :abandoned
-    assert Enum.count(calls(ctx.repo), &(&1 == end_command)) == 1
-    refute Enum.any?(calls(ctx.repo), &String.starts_with?(&1, "closeout.py retire "))
+    refute Enum.any?(
+             calls(ctx.repo),
+             &String.starts_with?(&1, "loop_record.py stage demo-1 --to end")
+           )
+
+    :ok = stop_supervised!(Runner)
+
+    {:ok, record} = Foreman.Runner.Records.read(drive_opts(ctx), ctx.repo, :driving)["demo-1"]
+    at = record.stage["at"]
+
+    fact = %{
+      "kind" => "abandon",
+      "ticket" => "demo-1",
+      "build_started_at" => at,
+      "reason" => "Owner stopped this scratch build",
+      "evidence" => "typed scratch owner action"
+    }
+
+    # Simulate power loss after a successful row 34 end write, before retire.
+    evidence = JSON.encode!(%{"owner_abandonment" => fact})
+    File.write!(path, stage_line("merge-approval", "end", evidence, "owner abandoned"), [:append])
+    retire = "closeout.py retire demo-1 --keep Owner stopped this scratch build --abandon"
+    respond(ctx.repo, %{retire => %{"$raw" => "remove_branch demo-1: ok\n"}})
+
+    runner = start_supervised!({Runner, drive_opts(ctx)})
+    assert view(runner, ctx).state == :abandoned
+    assert Enum.count(calls(ctx.repo), &(&1 == retire)) == 1
+    :ok = stop_supervised!(Runner)
+    runner = start_supervised!({Runner, drive_opts(ctx)})
+    assert view(runner, ctx).state == :abandoned
+    assert Enum.count(calls(ctx.repo), &(&1 == retire)) == 1
     assert length(hold_entries(path)) == 1
   end
 
