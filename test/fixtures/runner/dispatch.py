@@ -23,6 +23,31 @@ if name == "loop_record.py" and args[:1] == ["runner"]:
     sys.exit(0)
 with open("answers.json", encoding="utf-8") as stream:
     answers = json.load(stream)
+if answers.get("$hold_fixture"):
+    if name == "loop_record.py" and args[:1] == ["event"]:
+        _, ticket, event, *flags = args
+        options = {key[2:].replace("-", "_"): value
+                   for key, value in zip(flags[::2], flags[1::2], strict=True)}
+        entry = dict(options, kind="event", event=event, at=datetime.now(timezone.utc).isoformat())
+        with open(Path("builds", ticket, "loop.md"), "a", encoding="utf-8") as record:
+            record.write("- Stage log: " + json.dumps(entry) + "\n")
+        print(f"{ticket}: event {event}")
+        sys.exit(0)
+    if name == "docket" and args[0] in ("hold", "release") and args[1] != "--list":
+        ticket = args[1]
+        holds = answers["docket hold --list --json"]
+        if args[0] == "hold":
+            options = args[2:-1]
+            hold = {flag[2:].replace("-", "_"): value
+                    for flag, value in zip(options[::2], options[1::2], strict=True)}
+            holds[ticket] = dict(hold, waits_on=hold.get("waits_on", "rescope"),
+                                 by=answers.get("$foreman", "t75"))
+        else:
+            assert ticket in holds
+            del holds[ticket]
+        Path("answers.json").write_text(json.dumps(answers), encoding="utf-8")
+        print(json.dumps(holds[ticket] if args[0] == "hold" else ticket))
+        sys.exit(0)
 if name == "docket" and args[:1] == ["new"]:
     _, title, *options, output = args
     assert output == "--json"
