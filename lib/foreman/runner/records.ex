@@ -85,6 +85,8 @@ defmodule Foreman.Runner.Records do
          stage: log.stage,
          stages: Enum.reverse(log.stages),
          hold: log.hold,
+         hold_index: log.hold_index,
+         approval_attempt: log.approval_attempt,
          hold_runner: log.hold_runner,
          recovery: log.recovery,
          runner: log.runner,
@@ -102,6 +104,10 @@ defmodule Foreman.Runner.Records do
       stage: nil,
       stages: [],
       hold: nil,
+      hold_index: nil,
+      hold_links: %{},
+      stage_index: 0,
+      approval_attempt: nil,
       hold_runner: [],
       recovery: nil,
       runner: [],
@@ -139,7 +145,33 @@ defmodule Foreman.Runner.Records do
     end
   end
 
+  defp parse_line("- Approval attempt: " <> line, log) do
+    case JSON.decode(line) do
+      {:ok, %{"pull" => pull, "head" => head, "status" => status}}
+      when is_binary(pull) and is_binary(head) ->
+        pin = %{pull: pull, head: head}
+
+        cond do
+          status == "started" and Regex.match?(@pull, pull) and
+              Regex.match?(~r/\A[0-9a-f]{40}\z/, head) ->
+            {:ok, %{log | approval_attempt: pin}}
+
+          status == "cleared" and log.approval_attempt == pin ->
+            {:ok, %{log | approval_attempt: nil}}
+
+          true ->
+            {:error, "invalid Approval attempt line in loop.md"}
+        end
+
+      _ ->
+        {:error, "invalid Approval attempt line in loop.md"}
+    end
+  end
+
   defp parse_line("- Stage log: " <> line, log) do
+    index = log.stage_index + 1
+    log = %{log | stage_index: index}
+
     case JSON.decode(line) do
       {:ok, %{"kind" => "stage", "graph" => "allowed", "from" => from, "to" => to} = stage}
       when is_binary(from) and is_binary(to) ->
@@ -151,6 +183,7 @@ defmodule Foreman.Runner.Records do
                 log
                 | stage: stage,
                   stages: [stage | log.stages],
+                  approval_attempt: unresolved_approval(log.approval_attempt, stage),
                   phase_runner: [],
                   hold: if(from == "start" or to == "end", do: nil, else: log.hold),
                   recovery: nil,
@@ -159,7 +192,36 @@ defmodule Foreman.Runner.Records do
            else: {:error, "discontinuous stage log in loop.md"}
 
       {:ok, %{"kind" => "event", "event" => "hold"} = hold} ->
-        {:ok, %{log | hold: hold, hold_runner: [], recovery: nil}}
+        {:ok,
+         %{
+           log
+           | hold: hold,
+             hold_index: index,
+             hold_runner: [],
+             recovery: nil,
+             hold_links: Map.put(log.hold_links, index, hold["recovery"])
+         }}
+
+      {:ok,
+       %{
+         "kind" => "event",
+         "event" => "hold-recovery",
+         "hold_index" => target,
+         "recovery" => address
+       }}
+      when is_integer(target) and is_binary(address) ->
+        case Map.fetch(log.hold_links, target) do
+          {:ok, prior} when prior in [nil, address] ->
+            hold =
+              if log.hold && log.hold_index == target,
+                do: Map.put(log.hold, "recovery", address),
+                else: log.hold
+
+            {:ok, %{log | hold: hold, hold_links: Map.put(log.hold_links, target, address)}}
+
+          _ ->
+            {:error, "invalid hold-recovery link in loop.md"}
+        end
 
       {:ok, %{"kind" => "event", "event" => "recovery", "outcome" => "resume"} = recovery} ->
         {:ok,
@@ -182,6 +244,15 @@ defmodule Foreman.Runner.Records do
   end
 
   defp parse_line(_, log), do: {:ok, log}
+
+  defp unresolved_approval(
+         %{pull: pull, head: head} = pin,
+         %{"from" => "merge-approval", "to" => "integrate"} = stage
+       ) do
+    if stage["evidence"] == "#{pull} at #{head}", do: nil, else: pin
+  end
+
+  defp unresolved_approval(pin, _stage), do: pin
 
   defp resume_phase(%{hold: %{"state" => state}, phase_runner: phase}, %{"resume_at" => state})
        when state in ["designing", "building", "correcting"],
@@ -254,10 +325,86 @@ defmodule Foreman.Runner.Records do
        }),
        do: :publishing
 
+  defp recovered_state(state, %{
+         "resume_at" => name,
+         hold: %{"cause" => "owner", "fact" => "stop instruction " <> _, "state" => name} = hold
+       }) do
+    Foreman.Runner.Hold.return_to(hold) || state
+  end
+
   defp recovered_state(state, _recovery), do: state
 
+  def active_hold(repo, ticket) do
+    path = loop_path(repo, ticket)
+
+    with true <- safe_parent?(Path.dirname(path)) and regular?(path),
+         {:ok, text} <- File.read(path),
+         {:ok, %{hold: %{}, hold_index: index} = log} <- parse_log(text) do
+      {:ok, Map.take(log, [:hold, :hold_runner]) |> Map.put(:hold_index, index)}
+    else
+      _ -> {:error, :hold_record_unavailable}
+    end
+  end
+
+  def owner_abandonment(record, ticket) do
+    verified_abandonment(record[:owner_abandonment], ticket, build_start(record[:stages] || []))
+  end
+
+  def abandonment_end(repo, ticket) do
+    path = loop_path(repo, ticket)
+
+    with true <- safe_parent?(Path.dirname(path)) and regular?(path),
+         {:ok, text} <- File.read(path),
+         {:ok,
+          %{stage: %{"to" => "end", "reason" => "owner abandoned", "evidence" => evidence}} = log} <-
+           parse_log(text),
+         true <- is_binary(evidence),
+         {:ok, %{"owner_abandonment" => fact}} <- JSON.decode(evidence),
+         {:ok, fact} <- verified_abandonment(fact, ticket, build_start(Enum.reverse(log.stages))) do
+      status =
+        Enum.find_value(log.runner, fn
+          %{"kind" => "result", "worker" => "retire-keep", "path" => ^path, "outcome" => outcome}
+          when outcome in ["attempted", "retired"] ->
+            outcome
+
+          _ ->
+            nil
+        end)
+
+      {:ok, fact, status}
+    else
+      _ -> {:error, :owner_abandonment_unverified}
+    end
+  end
+
+  defp verified_abandonment(
+         %{
+           "kind" => "abandon",
+           "ticket" => ticket,
+           "build_started_at" => started,
+           "reason" => reason,
+           "evidence" => evidence
+         } = fact,
+         ticket,
+         %{"at" => started}
+       )
+       when is_binary(started) and is_binary(reason) and is_binary(evidence) do
+    if started != "" and String.trim(reason) != "" and String.trim(evidence) != "" and
+         not Regex.match?(~r/[\r\n\x00]/, reason) do
+      {:ok, Map.take(fact, ~w(kind ticket build_started_at reason evidence))}
+    else
+      {:error, :owner_abandonment_unverified}
+    end
+  end
+
+  defp verified_abandonment(_, _, _), do: {:error, :owner_abandonment_unverified}
+
+  defp build_start(stages) do
+    Enum.find(Enum.reverse(stages), &(&1["from"] == "start")) || List.first(stages)
+  end
+
   defp current_facts(state, log, opts, repo, ticket, dir) do
-    if log.hold && !opts[:observe_only],
+    if (log.hold || log.approval_attempt) && !opts[:observe_only],
       do: {:ok, %{}},
       else: stage_facts(state, log, opts, repo, ticket, dir)
   end

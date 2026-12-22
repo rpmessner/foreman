@@ -1,10 +1,10 @@
-# Generated from skills 07ac1ce87acdef92ee3ef9590092029100a8d27b. Do not edit; run mix foreman.factory.generate.
-# Blueprint SHA-256: 44f709c8f8f9b188c54e7d10136f7a864ac7de0a1ee61ffc2a4e614ff7cb2bb5
+# Generated from skills 4ab2ad2f613cb61d29cd84bf83f20599a81c0fa2. Do not edit; run mix foreman.factory.generate.
+# Blueprint SHA-256: 0d214acd98a9854f7652fe72f08ccd23c0a6ffd4424013b9ca036a586af57116
 defmodule Foreman.BuildMachine do
   @moduledoc "Generated per-build transition table."
   use Foreman.Fsm
-  def pin, do: "07ac1ce87acdef92ee3ef9590092029100a8d27b"
-  def digest, do: "44f709c8f8f9b188c54e7d10136f7a864ac7de0a1ee61ffc2a4e614ff7cb2bb5"
+  def pin, do: "4ab2ad2f613cb61d29cd84bf83f20599a81c0fa2"
+  def digest, do: "0d214acd98a9854f7652fe72f08ccd23c0a6ffd4424013b9ca036a586af57116"
 
   initial(:waiting)
   state(:waiting)
@@ -12,6 +12,8 @@ defmodule Foreman.BuildMachine do
   state(:launching)
   state(:designing)
   state(:design_review)
+  state(:writing_design_question)
+  state(:filing_design_question)
   state(:design_pick)
   state(:rebriefing)
   state(:relaunching)
@@ -34,6 +36,8 @@ defmodule Foreman.BuildMachine do
   event(:images, source: :observed)
   event(:reported, source: :observed)
   event(:verdict_pass, source: :observed)
+  event(:design_question_written, source: :observed)
+  event(:design_question_open, source: :claimed)
   event(:verdict_findings, source: :observed)
   event(:picked, source: :observed)
   event(:revise, source: :observed)
@@ -44,6 +48,7 @@ defmodule Foreman.BuildMachine do
   event(:presented, source: :observed)
   event(:try_failed, source: :observed)
   event(:pr_written, source: :observed)
+  event(:routing_requires_review, source: :claimed)
   event(:published, source: :claimed)
   event(:gate_failed, source: :claimed)
   event(:conflict, source: :claimed)
@@ -66,6 +71,7 @@ defmodule Foreman.BuildMachine do
   event(:recovery_resume, source: :observed)
   event(:recovery_owner, source: :observed)
   event(:owner_released, source: :observed)
+  event(:owner_resume, source: :observed)
   guard(:go_unclaimed_slot_free_and_digest_matches)
   guard(:clear)
   guard(:not_visible_or_picked_or_specified)
@@ -78,6 +84,7 @@ defmodule Foreman.BuildMachine do
   guard(:regate_passes)
   guard(:regate_fails)
   guard(:return_to_only)
+  guard(:matching_owner_stop)
 
   effects([
     :launch_prepare,
@@ -86,8 +93,9 @@ defmodule Foreman.BuildMachine do
     :launch_start,
     :start_presenter_for_images,
     :start_mockup_reviewer,
-    :retire_design_round,
     :start_design_question_writer,
+    :file_design_question,
+    :retire_design_round,
     :launch_round,
     :start_build_briefer,
     :launch_design_round,
@@ -116,9 +124,11 @@ defmodule Foreman.BuildMachine do
     :log_hold,
     :docket_hold,
     :start_recovery,
+    :instruct_stop,
     :docket_release,
     :log_recovery,
-    :wait
+    :wait,
+    :instruct_resume
   ])
 
   transition(:go_ready,
@@ -168,9 +178,24 @@ defmodule Foreman.BuildMachine do
 
   transition(:verdict_pass,
     from: :design_review,
-    to: :design_pick,
-    do: [retire_design_round: nil, start_design_question_writer: nil],
+    to: :writing_design_question,
+    do: [start_design_question_writer: nil],
     notes: [actor: :agent]
+  )
+
+  transition(:design_question_written,
+    from: :writing_design_question,
+    to: :filing_design_question,
+    do: [file_design_question: nil],
+    notes: [actor: :agent]
+  )
+
+  transition(:design_question_open,
+    from: :filing_design_question,
+    to: :design_pick,
+    guard: :clear,
+    do: [retire_design_round: nil],
+    notes: [actor: :runner]
   )
 
   transition(:verdict_findings,
@@ -286,7 +311,7 @@ defmodule Foreman.BuildMachine do
   transition(:presented,
     from: :trying,
     to: :writing_pr,
-    do: [log_publish: nil],
+    do: [log_publish: nil, start_pr_writer: nil],
     notes: [actor: :agent]
   )
 
@@ -302,6 +327,14 @@ defmodule Foreman.BuildMachine do
     to: :publishing,
     do: [publish_with_brief_gates: nil],
     notes: [actor: :agent]
+  )
+
+  transition(:routing_requires_review,
+    from: :writing_pr,
+    to: :reviewing,
+    guard: :clear,
+    do: [log_review: nil, start_reviewer: nil],
+    notes: [actor: :runner]
   )
 
   transition(:published,
@@ -374,6 +407,8 @@ defmodule Foreman.BuildMachine do
       :launching,
       :designing,
       :design_review,
+      :writing_design_question,
+      :filing_design_question,
       :design_pick,
       :rebriefing,
       :relaunching,
@@ -409,6 +444,8 @@ defmodule Foreman.BuildMachine do
       :launching,
       :designing,
       :design_review,
+      :writing_design_question,
+      :filing_design_question,
       :design_pick,
       :rebriefing,
       :relaunching,
@@ -435,6 +472,8 @@ defmodule Foreman.BuildMachine do
       :launching,
       :designing,
       :design_review,
+      :writing_design_question,
+      :filing_design_question,
       :design_pick,
       :rebriefing,
       :relaunching,
@@ -451,7 +490,7 @@ defmodule Foreman.BuildMachine do
       :held
     ],
     to: :held,
-    do: [],
+    do: [log_hold: nil, instruct_stop: nil],
     notes: [actor: :owner]
   )
 
@@ -464,6 +503,8 @@ defmodule Foreman.BuildMachine do
          :launching,
          :designing,
          :design_review,
+         :writing_design_question,
+         :filing_design_question,
          :design_pick,
          :rebriefing,
          :relaunching,
@@ -493,6 +534,8 @@ defmodule Foreman.BuildMachine do
          :launching,
          :designing,
          :design_review,
+         :writing_design_question,
+         :filing_design_question,
          :design_pick,
          :rebriefing,
          :relaunching,
@@ -510,13 +553,44 @@ defmodule Foreman.BuildMachine do
     notes: [actor: :owner]
   )
 
+  transition(:owner_resume,
+    from: :held,
+    to:
+      {:data, :return_to,
+       [
+         :briefing,
+         :launching,
+         :designing,
+         :design_review,
+         :writing_design_question,
+         :filing_design_question,
+         :design_pick,
+         :rebriefing,
+         :relaunching,
+         :building,
+         :reviewing,
+         :correcting,
+         :trying,
+         :writing_pr,
+         :publishing,
+         :awaiting_approve,
+         :merging,
+         :closing
+       ]},
+    guard: :matching_owner_stop,
+    do: [instruct_resume: nil, log_recovery: nil],
+    notes: [actor: :owner]
+  )
+
   # Generated coverage: observed misses use spec row 35 where it can hold.
-  transition([:go_ready, :approved, :recovery_resume],
+  transition([:go_ready, :approved, :recovery_resume, :owner_resume],
     from: [
       :briefing,
       :launching,
       :designing,
       :design_review,
+      :writing_design_question,
+      :filing_design_question,
       :design_pick,
       :rebriefing,
       :relaunching,
@@ -544,6 +618,7 @@ defmodule Foreman.BuildMachine do
       :images,
       :reported,
       :verdict_pass,
+      :design_question_written,
       :verdict_findings,
       :picked,
       :revise,
@@ -569,7 +644,8 @@ defmodule Foreman.BuildMachine do
       :owner_hold,
       :recovery_resume,
       :recovery_owner,
-      :owner_released
+      :owner_released,
+      :owner_resume
     ],
     from: [:waiting, :done, :abandoned]
   )
@@ -579,6 +655,8 @@ defmodule Foreman.BuildMachine do
       :launching,
       :designing,
       :design_review,
+      :writing_design_question,
+      :filing_design_question,
       :design_pick,
       :relaunching,
       :building,
@@ -599,13 +677,25 @@ defmodule Foreman.BuildMachine do
   )
 
   invalid(
-    [:started, :published, :gate_failed, :conflict, :merge_failed, :merge_verified, :retired],
+    [
+      :started,
+      :design_question_open,
+      :routing_requires_review,
+      :published,
+      :gate_failed,
+      :conflict,
+      :merge_failed,
+      :merge_verified,
+      :retired
+    ],
     from: [
       :waiting,
       :briefing,
       :launching,
       :designing,
       :design_review,
+      :writing_design_question,
+      :filing_design_question,
       :design_pick,
       :rebriefing,
       :relaunching,
@@ -630,6 +720,8 @@ defmodule Foreman.BuildMachine do
       :briefing,
       :launching,
       :design_review,
+      :writing_design_question,
+      :filing_design_question,
       :design_pick,
       :rebriefing,
       :relaunching,
@@ -655,6 +747,8 @@ defmodule Foreman.BuildMachine do
       :briefing,
       :launching,
       :design_review,
+      :writing_design_question,
+      :filing_design_question,
       :design_pick,
       :rebriefing,
       :relaunching,
@@ -679,6 +773,35 @@ defmodule Foreman.BuildMachine do
       :briefing,
       :launching,
       :designing,
+      :writing_design_question,
+      :filing_design_question,
+      :design_pick,
+      :rebriefing,
+      :relaunching,
+      :building,
+      :reviewing,
+      :correcting,
+      :trying,
+      :writing_pr,
+      :publishing,
+      :awaiting_approve,
+      :merging,
+      :closing,
+      :asked,
+      :held
+    ],
+    to: :held,
+    do: [log_hold: nil, docket_hold: nil, start_recovery: nil],
+    notes: [generated_from: "spec row 35"]
+  )
+
+  transition([:design_question_written],
+    from: [
+      :briefing,
+      :launching,
+      :designing,
+      :design_review,
+      :filing_design_question,
       :design_pick,
       :rebriefing,
       :relaunching,
@@ -704,6 +827,8 @@ defmodule Foreman.BuildMachine do
       :briefing,
       :launching,
       :designing,
+      :writing_design_question,
+      :filing_design_question,
       :design_pick,
       :rebriefing,
       :relaunching,
@@ -729,6 +854,8 @@ defmodule Foreman.BuildMachine do
       :launching,
       :designing,
       :design_review,
+      :writing_design_question,
+      :filing_design_question,
       :rebriefing,
       :relaunching,
       :building,
@@ -753,6 +880,8 @@ defmodule Foreman.BuildMachine do
       :briefing,
       :launching,
       :design_review,
+      :writing_design_question,
+      :filing_design_question,
       :design_pick,
       :rebriefing,
       :relaunching,
@@ -777,6 +906,8 @@ defmodule Foreman.BuildMachine do
       :launching,
       :designing,
       :design_review,
+      :writing_design_question,
+      :filing_design_question,
       :design_pick,
       :rebriefing,
       :relaunching,
@@ -802,6 +933,8 @@ defmodule Foreman.BuildMachine do
       :launching,
       :designing,
       :design_review,
+      :writing_design_question,
+      :filing_design_question,
       :design_pick,
       :rebriefing,
       :relaunching,
@@ -826,6 +959,8 @@ defmodule Foreman.BuildMachine do
       :launching,
       :designing,
       :design_review,
+      :writing_design_question,
+      :filing_design_question,
       :design_pick,
       :rebriefing,
       :relaunching,
@@ -851,6 +986,8 @@ defmodule Foreman.BuildMachine do
       :launching,
       :designing,
       :design_review,
+      :writing_design_question,
+      :filing_design_question,
       :design_pick,
       :rebriefing,
       :relaunching,
@@ -876,6 +1013,8 @@ defmodule Foreman.BuildMachine do
       :launching,
       :designing,
       :design_review,
+      :writing_design_question,
+      :filing_design_question,
       :design_pick,
       :rebriefing,
       :relaunching,
@@ -901,6 +1040,8 @@ defmodule Foreman.BuildMachine do
       :launching,
       :designing,
       :design_review,
+      :writing_design_question,
+      :filing_design_question,
       :design_pick,
       :rebriefing,
       :relaunching,
@@ -926,6 +1067,8 @@ defmodule Foreman.BuildMachine do
       :launching,
       :designing,
       :design_review,
+      :writing_design_question,
+      :filing_design_question,
       :design_pick,
       :rebriefing,
       :relaunching,
@@ -951,6 +1094,8 @@ defmodule Foreman.BuildMachine do
       :launching,
       :designing,
       :design_review,
+      :writing_design_question,
+      :filing_design_question,
       :design_pick,
       :rebriefing,
       :relaunching,
@@ -996,4 +1141,7 @@ defmodule Foreman.BuildMachine do
   def regate_passes(data, payload), do: Foreman.BuildGuards.check(:regate_passes, data, payload)
   def regate_fails(data, payload), do: Foreman.BuildGuards.check(:regate_fails, data, payload)
   def return_to_only(data, payload), do: Foreman.BuildGuards.check(:return_to_only, data, payload)
+
+  def matching_owner_stop(data, payload),
+    do: Foreman.BuildGuards.check(:matching_owner_stop, data, payload)
 end

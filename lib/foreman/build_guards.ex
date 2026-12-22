@@ -35,5 +35,44 @@ defmodule Foreman.BuildGuards do
       data[:target] == data[:return_to] and
         data[:return_to] in Foreman.BuildMachine.__fsm__(:states)
 
+  def check(:matching_owner_stop, data, _payload) do
+    with true <- matching_stop?(data),
+         %{"waits_on" => "instruction:" <> id} <- data[:docket_hold] do
+      data.stop.id == id and data.resume.status in ["recorded", "seen", "acting"]
+    else
+      _ -> false
+    end
+  end
+
   def check(name, _data, _payload), do: raise("runner guard #{name}/2 is not implemented")
+
+  def matching_completed_resume?(data),
+    do: matching_stop?(data) and data.resume.status == "done"
+
+  defp matching_stop?(%{
+         ticket: ticket,
+         build: %{terminal: terminal, round: round},
+         hold: %{"cause" => "owner", "fact" => "stop instruction " <> id, "state" => state},
+         return_to: target,
+         stop: %{
+           id: id,
+           ticket: ticket,
+           kind: "stop",
+           terminal: terminal,
+           round: round,
+           status: "done",
+           last: last
+         },
+         resume: %{id: resume, ticket: ticket, kind: "resume", status: _, first: first},
+         newer_stop?: false
+       })
+       when is_binary(ticket) and is_binary(terminal) and is_integer(round) and round > 0 and
+              is_binary(resume) and id != resume and is_integer(last) and is_integer(first) and
+              last >= 0 and first > last and is_atom(target) and is_binary(state) do
+    state == Atom.to_string(target) and
+      Regex.match?(~r/\At[a-zA-Z0-9]+\z/, terminal) and
+      Enum.all?([id, resume], &Regex.match?(~r/\A[0-9a-f]{12}\z/, &1))
+  end
+
+  defp matching_stop?(_), do: false
 end

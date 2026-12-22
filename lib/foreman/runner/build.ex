@@ -11,6 +11,8 @@ defmodule Foreman.Runner.Build do
     launching: "prepare",
     designing: "design",
     design_review: "design",
+    writing_design_question: "design",
+    filing_design_question: "design",
     design_pick: "design",
     rebriefing: "design",
     relaunching: "design",
@@ -130,12 +132,35 @@ defmodule Foreman.Runner.Build do
 
   def handle_call(:snapshot, _from, state), do: {:reply, state.view, state}
 
+  defp advance(%{view: %{state: :abandoned}} = state, :finish_abandon_retirement, data) do
+    case execute(state, :abandoned, [retire_keep: nil], data) do
+      {:ok, _} -> {:reply, :ok, state}
+      {:error, reason} -> {:reply, {:error, reason}, state}
+    end
+  end
+
+  defp advance(state, :abandoned, data) do
+    with {:ok, _} <- Records.owner_abandonment(state.record, state.ticket) do
+      transition(state, :abandoned, data)
+    else
+      {:error, _} = error -> {:reply, error, state}
+    end
+  end
+
+  # Finish the durable receipt for a recovery launch that already happened.
+  defp advance(%{view: %{state: :held}} = state, :link_recovery, %{address: address} = data) do
+    result = Hold.link_recovery(state.opts, effect_context(state, :held, data), address)
+    {:reply, result, state}
+  end
+
   defp advance(%{view: %{state: :held}} = state, event, _data)
        when event not in [
               :recovery_resume,
               :recovery_owner,
               :owner_released,
               :owner_answered,
+              :owner_resume,
+              :owner_hold,
               :abandoned
             ],
        do: {:reply, {:error, :held}, state}
@@ -175,7 +200,7 @@ defmodule Foreman.Runner.Build do
   end
 
   defp advance(%{view: %{state: :held, return_to: return_to}} = state, event, data)
-       when event in [:recovery_resume, :owner_released, :owner_answered] do
+       when event in [:recovery_resume, :owner_released, :owner_answered, :owner_resume] do
     if event == :recovery_resume and data[:target] != return_to do
       {:reply, {:error, :wrong_return_to}, state}
     else
@@ -187,25 +212,18 @@ defmodule Foreman.Runner.Build do
 
   defp transition(state, event, data) do
     case BuildMachine.step(state.view.state, event, data) do
+      {:held, [{:log_hold, _} | _] = effects}
+      when state.view.state == :held and event == :owner_hold and is_map_key(data, :continue_stop) ->
+        case execute(state, :held, effects, data) do
+          {:ok, _} -> {:reply, :ok, state}
+          {:error, reason} -> {:reply, {:error, reason}, state}
+        end
+
       {:held, [{:log_hold, _} | _]} when state.view.state == :held ->
         {:reply, {:error, :held}, state}
 
       {:held, [{:log_hold, _} | _] = effects} ->
         enter_hold(state, state.view.state, event, data, effects, nil)
-
-      {:held, []} when event == :owner_hold ->
-        return_to = interrupted_state(state, state.view.state)
-        ctx = effect_context(state, :held, Map.put(data, :return_to, return_to))
-
-        case Hold.owner(state.opts, ctx) do
-          {:ok, []} ->
-            Lines.hold(state.opts, state.repo, state.ticket, "owner", data.reason)
-            view = %{state: :held, cause: "owner", return_to: return_to}
-            {:reply, :ok, %{state | view: view, pending: %{}}}
-
-          {:error, reason} ->
-            held(state, "owner", data.reason, reason)
-        end
 
       {next, effects} when is_atom(next) and is_list(effects) ->
         case execute(state, next, effects, data) do
@@ -224,11 +242,10 @@ defmodule Foreman.Runner.Build do
 
             {:reply, :ok, %{state | view: view, pending: pending}}
 
-          {:error, {:retire_keep_unavailable, _} = reason} when next == :abandoned ->
-            log_transition(state, event, next, "owner abandoned; retirement unavailable")
-
-            {:reply, {:error, reason},
-             %{state | view: %{state: :abandoned, error: reason}, pending: %{}}}
+          {:error, reason} when next == :abandoned ->
+            # The recorded end, if present, owns restart. Abandon must never create an ask or hold.
+            Lines.recovery_notice(state.opts, state.repo, state.ticket, message(reason))
+            {:reply, {:error, reason}, state}
 
           {:error, reason} when state.view.state == :held ->
             {:reply, {:error, reason}, state}
@@ -247,9 +264,11 @@ defmodule Foreman.Runner.Build do
     {fault, text} = effect_failure(reason)
 
     interrupted =
-      if fault == :result_unknown and next in [:publishing, :merging],
-        do: next,
-        else: state.view.state
+      cond do
+        reason == {:not_implemented, :start_pr_writer} and state.view.state == :trying -> next
+        fault == :result_unknown and next in [:publishing, :merging] -> next
+        true -> state.view.state
+      end
 
     case BuildMachine.step(interrupted, fault, %{}) do
       {:held, [{:log_hold, _} | _] = effects} when state.view.state != :held ->
@@ -372,6 +391,29 @@ defmodule Foreman.Runner.Build do
     %{state | view: view, record: record}
   end
 
+  defp next_observation(%{view: %{state: :abandoned}} = state, question) do
+    ignore_question(state, question, "build is abandoned")
+
+    case Records.abandonment_end(state.repo, state.ticket) do
+      {:ok, _, nil} ->
+        {:finish_abandon_retirement, state}
+
+      {:ok, _, "attempted"} ->
+        recovery_notice(state, "Check interrupted abandon retirement for #{state.ticket}")
+
+      _ ->
+        {nil, state}
+    end
+  end
+
+  defp next_observation(
+         %{view: %{state: :held}, record: %{owner_abandonment: %{}}} = state,
+         question
+       ) do
+    ignore_question(state, question, "build is held")
+    {priority_event(state), state}
+  end
+
   defp next_observation(%{view: %{state: :held, return_to: return_to}} = state, question) do
     ignore_question(state, question, "build is held")
 
@@ -382,10 +424,7 @@ defmodule Foreman.Runner.Build do
            return_to: return_to
          }) do
       {:notice, text} ->
-        if state.recovery_notice != text,
-          do: Lines.recovery_notice(state.opts, state.repo, state.ticket, text)
-
-        {nil, %{state | recovery_notice: text}}
+        recovery_notice(state, text)
 
       event ->
         {event, state}
@@ -420,10 +459,23 @@ defmodule Foreman.Runner.Build do
     {event, %{state | recovery_notice: nil}}
   end
 
+  defp recovery_notice(state, text) do
+    if state.recovery_notice != text,
+      do: Lines.recovery_notice(state.opts, state.repo, state.ticket, text)
+
+    {nil, %{state | recovery_notice: text}}
+  end
+
   defp ignore_question(state, question, reason) when is_binary(question),
     do: Lines.question_ignored(state.opts, state.repo, state.ticket, reason)
 
   defp ignore_question(_state, nil, _reason), do: :ok
+
+  defp priority_event(%{view: %{state: phase}, record: %{owner_abandonment: %{}}} = state)
+       when phase not in [:waiting, :done, :abandoned] do
+    if match?({:ok, _}, Records.owner_abandonment(state.record, state.ticket)),
+      do: {:abandoned, %{}}
+  end
 
   defp priority_event(%{
          view: %{state: phase},
@@ -447,6 +499,18 @@ defmodule Foreman.Runner.Build do
 
     {:no_row,
      %{instruction: instruction, reason: reason, fact: "instruction #{instruction["id"]} (owner)"}}
+  end
+
+  defp priority_event(%{
+         view: %{state: phase},
+         record: %{approval_attempt: %{pull: pull, head: head}}
+       })
+       when phase not in [:waiting, :done, :abandoned, :held] do
+    {:result_unknown,
+     %{
+       reason: "Interrupted approval attempt for #{pull} at #{head}",
+       fact: "approval-attempt (records)"
+     }}
   end
 
   defp priority_event(_state), do: nil
@@ -482,7 +546,8 @@ defmodule Foreman.Runner.Build do
        when phase in [:held, :waiting] do
     deferred =
       Enum.reduce(instructions, state.deferred_instructions, fn
-        %{"kind" => kind, "id" => id}, seen when kind == "ordinary" or phase == :waiting ->
+        %{"kind" => kind, "id" => id}, seen
+        when kind in ["ordinary", "stop"] or phase == :waiting ->
           unless MapSet.member?(seen, id),
             do: Lines.pending_instruction(state.opts, state.repo, state.ticket, id, phase)
 
@@ -499,6 +564,8 @@ defmodule Foreman.Runner.Build do
 
   defp event_for(%{view: %{state: :waiting}, record: %{instructions: [_ | _]}}), do: nil
   defp event_for(%{view: %{state: :waiting}}), do: :go_ready
+
+  defp event_for(%{record: %{instructions: [%{"kind" => "resume"} | _]}}), do: nil
 
   defp event_for(%{view: %{state: :building}, record: %{report?: true}} = state),
     do: Drive.reported(state.opts, state.repo, state.ticket)
@@ -619,6 +686,7 @@ defmodule Foreman.Runner.Build do
 
   defp log_stage(_state, _next, _reason), do: :ok
 
+  defp hold_cause(:owner_hold), do: "owner"
   defp hold_cause(event), do: Map.get(@hold_causes, event, "missing-rule")
 
   defp effect_failure({event, text}) when is_map_key(@hold_causes, event), do: {event, text}

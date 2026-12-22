@@ -20,6 +20,8 @@ defmodule Foreman.Runner.Replay do
     launching: "prepare",
     designing: "design",
     design_review: "design",
+    writing_design_question: "design",
+    filing_design_question: "design",
     design_pick: "design",
     rebriefing: "design",
     relaunching: "design",
@@ -181,7 +183,7 @@ defmodule Foreman.Runner.Replay do
     do: stage_input(previous, @empty, location)
 
   defp stage_input(%{"from" => from, "to" => "end", "reason" => reason}, _, _)
-       when reason in ["abandoned", "retired without a pull request"],
+       when reason in ["abandoned", "owner abandoned", "retired without a pull request"],
        do: {default_state(from), :abandoned, %{}, ["abandon recorded"]}
 
   defp stage_input(%{"from" => from, "reason" => @verified_merge}, _, _)

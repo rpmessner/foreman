@@ -28,6 +28,10 @@ if answers.get("$hold_fixture"):
         _, ticket, event, *flags = args
         options = {key[2:].replace("-", "_"): value
                    for key, value in zip(flags[::2], flags[1::2], strict=True)}
+        if event == "hold-recovery":
+            if answers.get("$refuse_hold_link"):
+                sys.exit("scratch hold-recovery append refused")
+            options["hold_index"] = int(options["hold_index"])
         entry = dict(options, kind="event", event=event, at=datetime.now(timezone.utc).isoformat())
         with open(Path("builds", ticket, "loop.md"), "a", encoding="utf-8") as record:
             record.write("- Stage log: " + json.dumps(entry) + "\n")
