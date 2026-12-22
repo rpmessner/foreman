@@ -7,6 +7,7 @@ defmodule Foreman.Runner.Drive do
   alias Foreman.Runner.{
     AgentResult,
     Commands,
+    Design,
     Effects,
     Hold,
     Integration,
@@ -37,8 +38,76 @@ defmodule Foreman.Runner.Drive do
     end
   end
 
-  def observe(_opts, %{from: :launching, record: %{state: :building} = record}),
-    do: {:started, visibility(record[:ticket])}
+  def observe(opts, %{from: :launching, record: %{state: state}} = ctx)
+      when state in [:building, :designing] do
+    case Design.initial(opts, ctx) do
+      {:ok, line, facts, _shown} ->
+        recorded = get_in(ctx.record, [:fields, "Design"])
+        expected_stage = if line == Design.mockups(), do: :designing, else: :building
+
+        if state == expected_stage and (is_nil(line) or line == recorded),
+          do: {:started, facts},
+          else:
+            {:launch_failed, %{reason: "launch stage disagrees with the docket design decision"}}
+
+      {:error, reason} ->
+        {:launch_failed, %{reason: reason}}
+    end
+  end
+
+  def observe(opts, %{from: :designing} = ctx), do: observe_mockups(opts, ctx)
+
+  def observe(opts, %{from: :design_pick} = ctx) do
+    with "/" <> _ = tree <- get_in(ctx.record, [:fields, "Worktree"]),
+         {:error, :enoent} <- File.lstat(tree) do
+      case Design.decision(opts, ctx) do
+        {:picked, line} -> {:picked, %{design: line}}
+        :revise -> {:revise, %{}}
+        _ -> nil
+      end
+    else
+      _ -> nil
+    end
+  end
+
+  def observe(opts, %{from: :rebriefing} = ctx) do
+    case job_result(opts, ctx, "briefer", "picked build", :phase_runner) do
+      {:result, result} -> {:brief_written, %{result: result}}
+      {:failure, event, reason} -> {event, %{reason: reason}}
+      :not_started -> phase_timeout(opts, ctx, "missing picked-build briefer receipt")
+      :waiting -> nil
+    end
+  end
+
+  def observe(opts, %{from: :relaunching, record: %{state: :building}} = ctx) do
+    with {:ok, line, %{picked: true}, _shown} <- Design.initial(opts, ctx),
+         ^line <- get_in(ctx.record, [:fields, "Design"]) do
+      {:started, %{}}
+    else
+      _ -> {:launch_failed, %{reason: "real launch does not record the current owner pick"}}
+    end
+  end
+
+  def observe(opts, %{from: :relaunching} = ctx),
+    do: phase_timeout(opts, ctx, "no confirmed build stage after picked-design launch")
+
+  def observe(opts, %{from: :design_review} = ctx) do
+    case job_result(opts, ctx, "reviewer", "mockups", :phase_runner) do
+      {:result, result} ->
+        if recorded?(ctx, "reviewer", result, "findings"),
+          do: {:result_unknown, %{reason: "check whether the mockup findings round launched"}},
+          else: verdict(opts, ctx, result)
+
+      {:failure, event, reason} ->
+        {event, %{reason: reason}}
+
+      :not_started ->
+        phase_timeout(opts, ctx, "missing mockup reviewer receipt")
+
+      :waiting ->
+        nil
+    end
+  end
 
   def observe(opts, %{from: from, record: record} = ctx) when from in [:building, :correcting] do
     terminal = get_in(record, [:fields, "Terminal"]) || ""
@@ -69,28 +138,34 @@ defmodule Foreman.Runner.Drive do
     end
   end
 
-  def observe(opts, %{from: :writing_pr} = ctx) do
-    case writer_result(opts, ctx, "publish") do
+  def observe(opts, %{from: :trying} = ctx) do
+    case job_result(opts, ctx, "presenter", "try-it", :phase_runner) do
       {:result, result} ->
-        cond do
-          recorded?(ctx, "writer", result, "pr-written") ->
-            {:result_unknown, %{reason: "result unknown: check publication for #{ctx.ticket}"}}
-
-          ctx.record.stage["to"] == "build" and not may_still_skip_review?(opts, ctx) ->
-            {:no_row,
-             %{reason: "review routing or visibility no longer allows publishing without review"}}
-
-          true ->
-            {:pr_written, %{result: result}}
-        end
+        if Enum.any?(["presented", "try-failed"], &recorded?(ctx, "presenter", result, &1)),
+          do:
+            {:result_unknown,
+             %{reason: "check the recorded try-it outcome before retrying its effect"}},
+          else: try_result(opts, ctx, result)
 
       {:failure, event, reason} ->
         {event, %{reason: reason}}
 
-      _ ->
+      :not_started ->
+        phase_timeout(opts, ctx, "missing try-it presenter receipt")
+
+      :waiting ->
         nil
     end
   end
+
+  def observe(opts, %{from: :writing_pr, record: %{stage: %{"from" => "try-it"}}} = ctx) do
+    case try_head(opts, ctx) do
+      {:ok, _} -> observe_pr_writer(opts, ctx)
+      {:error, reason} -> {:no_row, %{reason: reason}}
+    end
+  end
+
+  def observe(opts, %{from: :writing_pr} = ctx), do: observe_pr_writer(opts, ctx)
 
   def observe(_opts, %{from: :publishing, record: %{state: :awaiting_approve, approval: approval}}),
       do: {:published, %{url: approval["pull"]}}
@@ -119,6 +194,79 @@ defmodule Foreman.Runner.Drive do
   end
 
   def observe(opts, ctx), do: Integration.observe(opts, ctx)
+
+  defp observe_pr_writer(opts, ctx) do
+    case job_result(opts, ctx, "writer", "publish", :phase_runner) do
+      {:result, result} ->
+        cond do
+          recorded?(ctx, "writer", result, "pr-written") ->
+            {:result_unknown, %{reason: "result unknown: check publication for #{ctx.ticket}"}}
+
+          ctx.record.stage["to"] == "build" and not may_still_skip_review?(opts, ctx) ->
+            {:no_row,
+             %{reason: "review routing or visibility no longer allows publishing without review"}}
+
+          true ->
+            {:pr_written, %{result: result}}
+        end
+
+      {:failure, event, reason} ->
+        {event, %{reason: reason}}
+
+      :not_started ->
+        if ctx.record.stage["from"] == "try-it",
+          do: phase_timeout(opts, ctx, "try-it passed but the table did not start a PR writer")
+
+      :waiting ->
+        nil
+    end
+  end
+
+  defp observe_mockups(opts, ctx) do
+    report = get_in(ctx.record, [:fields, "Report"])
+    key = report && Path.basename(report)
+    dir = Packet.dir(ctx)
+    pack = Path.join(dir, "evidence/design-pack.md")
+
+    scope =
+      Enum.filter(ctx.record.phase_runner, fn
+        %{"inputs" => ["mockup images", ^key | _]} -> true
+        _ -> false
+      end)
+
+    narrowed = put_in(ctx.record.phase_runner, scope)
+
+    case job_result(opts, narrowed, "presenter", "mockup images", :phase_runner) do
+      {:result, result} ->
+        if ctx.record[:report?],
+          do: {:reported, %{images: result}},
+          else: wait_for_mockup_builder(opts, ctx)
+
+      {:failure, event, reason} ->
+        {event, %{reason: reason}}
+
+      :not_started ->
+        with "Design round: mockups only" <- get_in(ctx.record, [:fields, "Design"]),
+             true <- is_binary(key),
+             [_ | _] = captures <- Design.captures(ctx),
+             :ok <- Design.current_captures(ctx, pack, captures),
+             {:ok, head} <- head(opts, ctx) do
+          {:images, %{head: head, captures: captures, pack: pack, key: key}}
+        else
+          _ -> wait_for_mockup_builder(opts, ctx)
+        end
+
+      :waiting ->
+        nil
+    end
+  end
+
+  defp wait_for_mockup_builder(opts, ctx) do
+    case get_in(ctx.record, [:fields, "Terminal"]) do
+      address when is_binary(address) -> builder_status(opts, ctx, address)
+      _ -> {:result_unknown, %{reason: "design stage has no confirmed mockup launch"}}
+    end
+  end
 
   defp builder_status(opts, ctx, address) do
     current = Keyword.get(opts, :clock, &DateTime.utc_now/0).()
@@ -158,11 +306,50 @@ defmodule Foreman.Runner.Drive do
     end
   end
 
-  defp writer_result(opts, ctx, job) do
-    AgentResult.read(opts, ctx, "writer", fn row ->
-      match?(%{"kind" => "agent", "worker" => "writer", "inputs" => [_ | _]}, row) and
-        hd(row["inputs"]) == job
+  defp writer_result(opts, ctx, job), do: job_result(opts, ctx, "writer", job, :runner)
+
+  defp job_result(opts, ctx, worker, job, scope) do
+    record = Map.put(ctx.record, :runner, ctx.record[scope] || [])
+
+    AgentResult.read(opts, %{ctx | record: record}, worker, fn row ->
+      match?(%{"kind" => "agent", "worker" => ^worker, "inputs" => [^job | _]}, row)
     end)
+  end
+
+  defp phase_timeout(opts, ctx, reason) do
+    now = Keyword.get(opts, :clock, &DateTime.utc_now/0).()
+    deadline = Keyword.get(opts, :phase_timeout, 1800)
+
+    case DateTime.from_iso8601(ctx.record.stage["at"] || "") do
+      {:ok, at, _} ->
+        if DateTime.diff(now, at, :second) >= deadline, do: {:timeout, %{reason: reason}}
+
+      _ ->
+        {:result_unknown, %{reason: reason}}
+    end
+  end
+
+  defp try_result(opts, ctx, result) do
+    reviewed = result.agent["head"]
+
+    case String.split(result.text, ~r/\r?\n/, parts: 4) do
+      ["Outcome: " <> outcome, "Head: " <> ^reviewed, "", evidence]
+      when outcome in ["presented", "try_failed"] ->
+        with true <- String.trim(evidence) != "",
+             {:ok, current} <- head(opts, ctx) do
+          data = %{result: result, head: reviewed}
+
+          if outcome == "presented" and current == reviewed,
+            do: {:presented, data},
+            else: {:try_failed, data}
+        else
+          _ ->
+            {:agent_failed, %{reason: "missing try-it evidence or branch head", result: result}}
+        end
+
+      _ ->
+        {:agent_failed, %{reason: "invalid try-it outcome or head", result: result}}
+    end
   end
 
   defp verdict(opts, ctx, result) do
@@ -196,16 +383,17 @@ defmodule Foreman.Runner.Drive do
              "model" => result.agent["model"]
            },
          {:ok, head} <- head(opts, ctx) do
-      data = Map.merge(visibility(ctx.record[:ticket]), %{result: result, head: head})
+      data = %{result: result, head: head}
 
       if reviewed == head and reviewed == result.agent["head"] do
         case verdict do
-          "pass" -> {:verdict_pass, data}
+          "pass" -> review_pass(opts, ctx, data)
           "findings" -> {:verdict_findings, data}
           "sent-back" -> {:verdict_sent_back, data}
         end
       else
-        if stale_results(ctx) < 1 or recorded?(ctx, "reviewer", result, "stale") do
+        if ctx.from == :reviewing and
+             (stale_results(ctx) < 1 or recorded?(ctx, "reviewer", result, "stale")) do
           {:retry_review, data}
         else
           {:agent_failed, %{reason: "second stale reviewer verdict", result: result}}
@@ -220,6 +408,15 @@ defmodule Foreman.Runner.Drive do
          %{reason: "invalid review verdict or unverified branch head", result: result}}
     end
   end
+
+  defp review_pass(opts, %{from: :reviewing} = ctx, data) do
+    case Design.ticket(opts, ctx.repo, ctx.ticket) do
+      {:ok, shown} -> {:verdict_pass, Map.merge(data, Design.visibility(shown))}
+      {:error, reason} -> {:no_row, %{reason: reason}}
+    end
+  end
+
+  defp review_pass(_opts, _ctx, data), do: {:verdict_pass, data}
 
   defp stale_results(ctx) do
     ctx.record[:runner]
@@ -238,12 +435,10 @@ defmodule Foreman.Runner.Drive do
   def reported(opts, repo, ticket) do
     needs_review = RepoFacts.needs_review(opts, repo)
 
-    # Unlike `docket ls`, `show` includes the parsed visibility of the ticket.
     visual =
       with false <- needs_review,
-           {:ok, %{"id" => ^ticket} = shown} <-
-             Commands.docket(opts, repo, ["show", ticket, "--json"]) do
-        visibility(shown)
+           {:ok, shown} <- Design.ticket(opts, repo, ticket) do
+        Design.visibility(shown)
       else
         _ -> %{}
       end
@@ -255,11 +450,6 @@ defmodule Foreman.Runner.Drive do
     {:reported, data} = reported(opts, ctx.repo, ctx.ticket)
     BuildGuards.check(:review_not_required_and_non_visible, data, nil)
   end
-
-  defp visibility(%{"visual" => "no"}), do: %{visible: false}
-  defp visibility(%{"visual" => "specified"}), do: %{visible: true, specified: true}
-  defp visibility(%{"visual" => "yes"}), do: %{visible: true}
-  defp visibility(_), do: %{}
 
   defp agent_result(opts, ctx, worker),
     do:
@@ -294,34 +484,61 @@ defmodule Foreman.Runner.Drive do
   end
 
   def run({:start_briefer, _}, ctx, opts) do
-    with {:ok, fields} <- Packet.fields(ctx) do
-      template =
-        Path.join(Keyword.fetch!(opts, :dispatch), "../brief-template.md") |> Path.expand()
-
+    with {:ok, line, _, shown} <- Design.initial(opts, ctx),
+         {:ok, fields} <- Packet.fields(ctx) do
       brief = Path.join(Packet.dir(ctx), Path.basename(fields["Brief"] || "brief.md"))
+      start_briefer(opts, ctx, fields, line, [brief], shown)
+    end
+  end
 
-      ticket =
-        case Commands.docket(opts, ctx.repo, ["show", ctx.ticket, "--json"]) do
-          {:ok, %{"id" => id} = row} when id == ctx.ticket ->
-            "## Ticket record\n\n```json\n#{JSON.encode!(row)}\n```\nRead the approved spec named in the ticket before filling."
+  def run({:start_build_briefer, _}, ctx, opts) do
+    with {:ok, line, %{picked: true}, shown} when line == ctx.data.design <-
+           Design.initial(opts, ctx),
+         {:ok, fields} <- Packet.fields(ctx) do
+      start_briefer(opts, ctx, fields, line, ["picked build", line], shown)
+    else
+      _ -> {:error, {:agent_failed, "owner design decision changed before rebriefing"}}
+    end
+  end
 
-          _ ->
-            "Read docket show #{ctx.ticket} and the approved spec it names before filling."
-        end
+  def run({:launch_prepare, _}, %{from: :rebriefing, data: %{result: result}} = ctx, opts) do
+    with :ok <- unchanged(result),
+         {:ok, line, %{picked: true}, _shown} <- Design.initial(opts, ctx),
+         ["picked build", ^line | _] <- result.agent["inputs"],
+         :ok <- Design.verify_fills(result.text, line),
+         {:ok, %{"Build name" => name, "Branch" => branch}} <- Packet.fields(ctx),
+         {:ok, _} <- record_result(opts, ctx, "briefer", result, "written") do
+      launch(opts, ctx, ["prepare", ctx.ticket, "--name", name, "--branch", branch]) |> done()
+    else
+      error ->
+        failure(
+          error,
+          {:agent_failed, "picked brief or current owner decision could not be verified"}
+        )
+    end
+  end
 
-      start_worker(
-        opts,
-        Map.put(ctx, :packet_evidence, ticket),
-        "briefer",
-        1,
-        fields["Base SHA"],
-        [Packet.loop(ctx), brief, template]
-      )
+  def run({:launch_design_round, _}, ctx, opts) do
+    with :revise <- Design.decision(opts, ctx),
+         {:ok, %{"Build name" => name, "Branch" => branch}} <- Packet.fields(ctx),
+         {:ok, path} <- previous_mockup_fills(ctx) do
+      launch(opts, ctx, ["go", ctx.ticket, "--name", name, "--branch", branch, "--from", path])
+      |> done()
+    else
+      _ -> {:error, {:agent_failed, "no verified prior mockup fills for the requested revision"}}
+    end
+  end
+
+  def run({:launch_fill, _}, %{from: :rebriefing, data: %{result: result}} = ctx, opts) do
+    with :ok <- unchanged(result) do
+      launch(opts, ctx, ["fill", ctx.ticket, "--from", result.path]) |> done()
     end
   end
 
   def run({:launch_fill, _}, %{from: :briefing, data: %{result: result}} = ctx, opts) do
     with :ok <- unchanged(result),
+         {:ok, line, _, _shown} <- Design.initial(opts, ctx),
+         :ok <- Design.verify_fills(result.text, line),
          {:ok, fields} <- Packet.fields(ctx),
          :ok <- adopt_prepared(opts, ctx, fields),
          {:ok, _} <- record_result(opts, ctx, "briefer", result, "written") do
@@ -338,7 +555,7 @@ defmodule Foreman.Runner.Drive do
     end
   end
 
-  def run({:launch_start, _}, %{from: :briefing} = ctx, opts) do
+  def run({:launch_start, _}, %{from: from} = ctx, opts) when from in [:briefing, :rebriefing] do
     case launch(opts, ctx, ["start", ctx.ticket]) do
       {:failed, %{status: status, stderr: "launch: usage limit on " <> _ = err}}
       when status in [1, 2] ->
@@ -349,6 +566,75 @@ defmodule Foreman.Runner.Drive do
 
       reply ->
         done(reply)
+    end
+  end
+
+  def run({:start_presenter_for_images, _}, ctx, opts) do
+    worktree = get_in(ctx.record, [:fields, "Worktree"])
+    terminal = get_in(ctx.record, [:fields, "Terminal"])
+
+    inputs = [
+      "mockup images",
+      ctx.data.key,
+      Packet.loop(ctx),
+      ctx.data.pack,
+      worktree,
+      terminal | ctx.data.captures
+    ]
+
+    with true <- is_binary(worktree) and is_binary(terminal),
+         {:ok, current} when current == ctx.data.head <- head(opts, ctx),
+         true <- Design.captures(ctx) == ctx.data.captures,
+         :ok <- Design.current_captures(ctx, ctx.data.pack, ctx.data.captures) do
+      start_worker(opts, ctx, "presenter", next_round(ctx, "presenter"), current, inputs)
+    else
+      _ -> {:error, {:agent_failed, "mockup captures or head changed before presenter start"}}
+    end
+  end
+
+  def run({:start_mockup_reviewer, _}, ctx, opts) do
+    result = ctx.data.images
+
+    with :ok <- unchanged(result),
+         :ok <- Design.verify_pins(ctx.ticket, result),
+         {:ok, _} <- record_result(opts, ctx, "presenter", result, "images-published") do
+      ctx = put_in(ctx.data[:image_result], result.path)
+      start_reviewer(opts, ctx)
+    else
+      error -> failure(error, {:agent_failed, "invalid mockup images result"})
+    end
+  end
+
+  def run({:retire_design_round, _} = effect, ctx, opts) do
+    result = ctx.data.result
+
+    with :ok <- unchanged(result),
+         {:ok, _} <- record_result(opts, ctx, "reviewer", result, "pass") do
+      Effects.Unavailable.run(effect, ctx, nil)
+    else
+      error -> failure(error, error)
+    end
+  end
+
+  def run({:launch_round, _}, %{from: :design_review} = ctx, opts),
+    do: fix_round(opts, ctx, "findings", [])
+
+  def run({:launch_round, _}, %{from: :trying} = ctx, opts) do
+    result = ctx.data.result
+
+    path =
+      Path.join(Packet.dir(ctx), "evidence/runner-presenter-#{result.agent["round"]}-round.md")
+
+    text =
+      "## This round\nTry-it failed or its evidence no longer names the current head. Read #{result.path}, then correct any findings and report the new head for review and try-it.\n"
+
+    with :ok <- unchanged(result),
+         :ok <- clear(opts, ctx),
+         {:ok, _} <- record_result(opts, ctx, "presenter", result, "try-failed"),
+         :ok <- File.write(path, text, [:exclusive]) do
+      launch(opts, ctx, ["round", ctx.ticket, "--from", path]) |> done()
+    else
+      error -> failure(error, error)
     end
   end
 
@@ -397,6 +683,59 @@ defmodule Foreman.Runner.Drive do
     end
   end
 
+  def run({:log_try_it, _}, ctx, opts) do
+    result = ctx.data.result
+
+    with false <- recorded?(ctx, "reviewer", result, "pass"),
+         :ok <- unchanged(result),
+         {:ok, current} when current == ctx.data.head <- head(opts, ctx),
+         {:ok, _} <- record_result(opts, ctx, "reviewer", result, "pass") do
+      stage(opts, ctx, "try-it", "review passed; preparing try-it", "head #{current}", [
+        "--head",
+        current,
+        "--review-result",
+        "pass",
+        "--review-evidence",
+        result.path
+      ])
+      |> done()
+    else
+      true -> {:error, {:result_unknown, "check whether review entered try-it before retrying"}}
+      error -> failure(error, {:agent_failed, "review head changed before try-it"})
+    end
+  end
+
+  def run({:start_presenter, _}, ctx, opts) do
+    dir = Packet.dir(ctx)
+    report = Path.basename(get_in(ctx.record, [:fields, "Report"]) || "report.md")
+    worktree = get_in(ctx.record, [:fields, "Worktree"])
+
+    inputs = [
+      "try-it",
+      Packet.loop(ctx),
+      Path.join(dir, report),
+      Path.join(dir, "walkthrough.json")
+    ]
+
+    inputs = if is_binary(worktree), do: inputs ++ [worktree], else: inputs
+
+    start_worker(opts, ctx, "presenter", next_round(ctx, "presenter"), ctx.data.head, inputs)
+  end
+
+  def run({:log_publish, _}, %{from: :trying} = ctx, opts) do
+    result = ctx.data.result
+
+    with :ok <- unchanged(result),
+         {:ok, current} when current == ctx.data.head <- head(opts, ctx),
+         {:ok, _} <- record_result(opts, ctx, "presenter", result, "presented"),
+         {:ok, ^current} <- head(opts, ctx) do
+      stage(opts, ctx, "publish", "try-it presented", "head #{current}; #{result.path}", [])
+      |> done()
+    else
+      error -> failure(error, {:agent_failed, "branch head changed before try-it was accepted"})
+    end
+  end
+
   def run({:start_pr_writer, _}, %{from: :building} = ctx, opts) do
     with {:ok, head} <- head(opts, ctx) do
       start_publish_writer(opts, ctx, head, [])
@@ -412,6 +751,7 @@ defmodule Foreman.Runner.Drive do
     with :ok <- unchanged(result),
          {:ok, title, body} <- pr_text(result.text),
          {:ok, gates} <- gates(ctx),
+         :ok <- verify_try_it(opts, ctx, result.agent["head"]),
          :ok <- verify_writer_head(opts, ctx, result),
          :ok <- clear(opts, ctx),
          :ok <- write_pr(ctx, body),
@@ -557,6 +897,44 @@ defmodule Foreman.Runner.Drive do
     end
   end
 
+  defp previous_mockup_fills(ctx) do
+    ctx.record.runner
+    |> Enum.find_value(:not_found, fn
+      %{"kind" => "result", "worker" => "briefer", "path" => path, "outcome" => "written"}
+      when is_binary(path) ->
+        prefix = Path.join(Packet.dir(ctx), "evidence")
+
+        with true <- Path.dirname(path) == prefix,
+             true <- Regex.match?(~r/\Arunner-briefer-\d+-result\.md\z/, Path.basename(path)),
+             {:ok, %{type: :regular, size: size}} when size <= 1_048_576 <- File.lstat(path),
+             {:ok, text} <- File.read(path),
+             :ok <- Design.verify_fills(text, Design.mockups()) do
+          {:ok, path}
+        else
+          _ -> nil
+        end
+
+      _ ->
+        nil
+    end)
+  end
+
+  defp start_briefer(opts, ctx, fields, line, job_inputs, shown) do
+    template = Path.join(Keyword.fetch!(opts, :dispatch), "../brief-template.md") |> Path.expand()
+
+    ticket =
+      "## Ticket record\n\n```json\n#{JSON.encode!(shown)}\n```\nRead the approved spec named in the ticket before filling."
+
+    start_worker(
+      opts,
+      Map.merge(ctx, %{packet_evidence: ticket, design_line: line}),
+      "briefer",
+      next_round(ctx, "briefer"),
+      fields["Base SHA"],
+      job_inputs ++ [Packet.loop(ctx), template]
+    )
+  end
+
   defp start_publish_writer(opts, ctx, head, review_inputs) do
     dir = Packet.dir(ctx)
     report = Path.basename(get_in(ctx.record, [:fields, "Report"]) || "report.md")
@@ -594,12 +972,21 @@ defmodule Foreman.Runner.Drive do
           "Base: #{base}\n\n## Diff against base\n\n````\n#{diff}\n````"
         )
 
-      start_worker(opts, ctx, "reviewer", round, head, [
-        Packet.loop(ctx),
-        brief,
-        report,
-        gates | logs
-      ])
+      inputs =
+        if ctx.to == :design_review do
+          [
+            "mockups",
+            report,
+            Packet.loop(ctx),
+            brief,
+            Path.join(dir, "evidence/design-pack.md"),
+            ctx.data.image_result
+          ]
+        else
+          [Packet.loop(ctx), brief, report, gates | logs]
+        end
+
+      start_worker(opts, ctx, "reviewer", round, head, inputs)
     else
       error -> failure(error, {:invalid_review_inputs, error})
     end
@@ -617,7 +1004,13 @@ defmodule Foreman.Runner.Drive do
     with :ok <- unchanged(result),
          {:ok, _} <- record_result(opts, ctx, "reviewer", result, outcome),
          :ok <- File.write(path, text, [:exclusive]) do
-      launch(opts, ctx, ["round", ctx.ticket, "--from", path | flags]) |> done()
+      case launch(opts, ctx, ["round", ctx.ticket, "--from", path | flags]) do
+        {:failed, %{stderr: err}} when ctx.from == :design_review ->
+          {:error, {:launch_failed, String.trim(err)}}
+
+        reply ->
+          done(reply)
+      end
     else
       error -> failure(error, error)
     end
@@ -661,6 +1054,50 @@ defmodule Foreman.Runner.Drive do
 
       _ ->
         {:error, {:agent_failed, "PR result needs Title and body"}}
+    end
+  end
+
+  defp try_head(opts, ctx) do
+    with "head " <> evidence <- ctx.record.stage["evidence"],
+         [expected, _path] <- String.split(evidence, "; ", parts: 2),
+         {:ok, ^expected} <- head(opts, ctx) do
+      {:ok, expected}
+    else
+      _ ->
+        {:error,
+         "head changed after try-it or its receipt is missing; review and try the current head"}
+    end
+  end
+
+  defp verify_try_it(opts, ctx, writer_head) do
+    case Design.ticket(opts, ctx.repo, ctx.ticket) do
+      {:ok, %{"visual" => "no"}} -> :ok
+      {:ok, _shown} -> verify_try_it_receipt(opts, ctx, writer_head)
+      {:error, reason} -> {:error, {:agent_failed, reason}}
+    end
+  end
+
+  defp verify_try_it_receipt(opts, ctx, writer_head) do
+    with "try-it" <- ctx.record.stage["from"],
+         {:ok, ^writer_head} <- try_head(opts, ctx),
+         %{"round" => round} <-
+           Enum.find(ctx.record.runner, fn row ->
+             match?(
+               %{
+                 "kind" => "agent",
+                 "worker" => "presenter",
+                 "head" => ^writer_head,
+                 "inputs" => ["try-it" | _]
+               },
+               row
+             )
+           end),
+         path = Packet.result(ctx, "presenter", round),
+         true <- ctx.record.stage["evidence"] == "head #{writer_head}; #{path}",
+         true <- recorded?(ctx, "presenter", %{path: path}, "presented") do
+      :ok
+    else
+      _ -> {:error, {:agent_failed, "no accepted try-it for the head being published"}}
     end
   end
 
@@ -718,12 +1155,16 @@ defmodule Foreman.Runner.Drive do
   defp sha?(value), do: is_binary(value) and Regex.match?(~r/\A[0-9a-f]{40}\z/, value)
 
   defp next_round(ctx, worker) do
-    (ctx.record[:runner] || [])
-    |> Enum.find_value(0, fn
-      %{"kind" => "agent", "worker" => ^worker, "round" => round} when is_integer(round) -> round
-      _ -> nil
-    end)
-    |> Kernel.+(1)
+    recorded =
+      Enum.find_value(ctx.record[:runner] || [], 0, fn
+        %{"kind" => "agent", "worker" => ^worker, "round" => round} when is_integer(round) ->
+          round
+
+        _ ->
+          nil
+      end)
+
+    max(recorded, Packet.last_result_round(ctx, worker)) + 1
   end
 
   defp already_filled?(ctx, fields) do

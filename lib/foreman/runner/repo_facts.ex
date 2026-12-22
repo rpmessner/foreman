@@ -109,8 +109,17 @@ defmodule Foreman.Runner.RepoFacts do
 
     slot_free =
       case {row["pickup"], capacity} do
-        {"granted", %{"granted" => grants}} when is_list(grants) ->
-          Enum.any?(grants, &match?(%{"ticket" => ^ticket, "job" => "new"}, &1))
+        {pickup, %{"granted" => grants}}
+        when pickup in ["granted", "needs_design"] and is_list(grants) ->
+          Enum.any?(grants, fn
+            %{"ticket" => ^ticket, "job" => "design_round"} -> true
+            %{"ticket" => ^ticket, "job" => "new"} -> pickup == "granted"
+            _ -> false
+          end)
+
+        {"needs_design", %{"status" => "available", "remaining" => remaining} = report}
+        when is_integer(remaining) and remaining > 0 ->
+          not Map.has_key?(report, "granted")
 
         {"unclaimed",
          %{"total" => nil, "limit" => nil, "status" => "global limit unset"} = report} ->
@@ -132,10 +141,16 @@ defmodule Foreman.Runner.RepoFacts do
 
     %{
       go: go,
-      unclaimed: row["pickup"] in ["granted", "unclaimed"] and row["pulls_checked"] == true,
+      unclaimed:
+        (row["pickup"] in ["granted", "unclaimed"] or design_can_start?(row)) and
+          row["pulls_checked"] == true,
       slot_free: slot_free
     }
   end
+
+  def design_can_start?(row),
+    do:
+      row["pickup"] == "needs_design" and row["why"] in ["missing", "incomplete", "not_approved"]
 
   defp route(%{"source" => "parked"}), do: {:ok, %{parked: true, coordinator: false}}
 

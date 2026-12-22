@@ -71,7 +71,8 @@ defmodule Foreman.Runner.Records do
     with {:ok, %{type: :regular}} <- File.lstat(path),
          {:ok, text} <- File.read(path),
          {:ok, log} <- parse_log(text),
-         {:ok, stage_state} <- stage_state(log),
+         fields = Foreman.Runner.Packet.fields_in(text),
+         {:ok, stage_state} <- stage_state(log, fields),
          {internal, question} <- internal_state(stage_state, log, opts),
          state = recovered_state(internal, log.recovery),
          {:ok, extra} <- current_facts(state, log, opts, repo, ticket, dir) do
@@ -79,7 +80,7 @@ defmodule Foreman.Runner.Records do
        Map.merge(Map.merge(extra, question), %{
          state: state,
          follow_up_pending?: state == :done and follow_up_pending?(log.runner),
-         fields: Foreman.Runner.Packet.fields_in(text),
+         fields: fields,
          phase_runner: log.phase_runner,
          stage: log.stage,
          stages: Enum.reverse(log.stages),
@@ -201,12 +202,40 @@ defmodule Foreman.Runner.Records do
       )
   end
 
-  defp stage_state(%{stage: nil}), do: {:error, "no stage in loop.md"}
+  defp stage_state(%{stage: nil}, _fields), do: {:error, "no stage in loop.md"}
 
-  defp stage_state(%{stage: %{"to" => "end", "reason" => "owner abandoned"}}),
+  defp stage_state(%{stage: %{"to" => "design"}} = log, fields) do
+    cond do
+      is_binary(fields["Retiring design tip"]) ->
+        if Enum.any?(
+             log.phase_runner,
+             &match?(
+               %{"kind" => "agent", "worker" => "briefer", "inputs" => ["picked build" | _]},
+               &1
+             )
+           ),
+           do: {:ok, :rebriefing},
+           else: {:ok, :design_pick}
+
+      Enum.any?(log.phase_runner, fn
+        %{"kind" => "agent", "worker" => "reviewer", "inputs" => ["mockups", report | _]}
+        when is_binary(report) ->
+          Path.basename(report) == Path.basename(log.report || "")
+
+        _ ->
+          false
+      end) ->
+        {:ok, :design_review}
+
+      true ->
+        {:ok, :designing}
+    end
+  end
+
+  defp stage_state(%{stage: %{"to" => "end", "reason" => "owner abandoned"}}, _fields),
     do: {:ok, :abandoned}
 
-  defp stage_state(%{stage: %{"to" => to}}) do
+  defp stage_state(%{stage: %{"to" => to}}, _fields) do
     case Map.fetch(@stage_states, to) do
       :error -> {:error, "unknown stage in loop.md: #{to}"}
       ok -> ok
@@ -271,7 +300,8 @@ defmodule Foreman.Runner.Records do
     awaiting_approval(log, opts, repo)
   end
 
-  defp stage_facts(state, log, opts, repo, ticket, dir) when state in [:building, :correcting] do
+  defp stage_facts(state, log, opts, repo, ticket, dir)
+       when state in [:building, :correcting, :designing] do
     stopped_builder_report(log, opts, repo, ticket, dir)
   end
 

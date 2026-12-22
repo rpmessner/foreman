@@ -24,6 +24,37 @@ defmodule Foreman.Runner.Packet do
   def result(ctx, worker, round),
     do: Path.join([dir(ctx), "evidence", "runner-#{worker}-#{round}-result.md"])
 
+  def last_result_round(ctx, "reviewer" = worker) do
+    result_rounds(ctx, worker, dir(ctx), ~r/\Areview(?:-r(\d+))?\.md\z/)
+  end
+
+  def last_result_round(ctx, worker) do
+    pattern = Regex.compile!("\\Arunner-#{Regex.escape(worker)}-(\\d+)-result\\.md\\z")
+    result_rounds(ctx, worker, Path.join(dir(ctx), "evidence"), pattern)
+  end
+
+  defp result_rounds(ctx, worker, folder, pattern) do
+    with {:ok, %{type: :directory}} <- File.lstat(folder),
+         {:ok, names} <- File.ls(folder) do
+      Enum.reduce(names, 0, fn name, max_round ->
+        case Regex.run(pattern, name, capture: :all_but_first) do
+          nil ->
+            max_round
+
+          digits ->
+            round = (List.first(digits) || "1") |> String.to_integer()
+            # prepare preserves old result files but not their receipts. A surviving packet
+            # can be an unrecorded launch; leave that round occupied and let write refuse it.
+            if File.lstat(packet_path(ctx, worker, round)) == {:error, :enoent},
+              do: max(round, max_round),
+              else: max_round
+        end
+      end)
+    else
+      _ -> 0
+    end
+  end
+
   def discard(ctx, worker, round) do
     path = packet_path(ctx, worker, round)
 
@@ -67,9 +98,15 @@ defmodule Foreman.Runner.Packet do
   def packet_path(ctx, worker, round),
     do: Path.join([dir(ctx), "evidence", "runner-#{worker}-#{round}.md"])
 
-  defp instructions("briefer", _ctx) do
+  defp instructions("briefer", ctx) do
+    design =
+      if is_binary(ctx[:design_line]),
+        do: "\nUnder `## Design` write exactly:\n\n#{ctx.design_line}\n",
+        else: ""
+
     "Write a fills file for launch.py fill; do not launch the build. In Done when, " <>
-      "include each authorized gate as a separate line in order, for example: Gate: `mix precommit`."
+      "include each authorized gate as a separate line in order, for example: Gate: `mix precommit`." <>
+      design
   end
 
   defp instructions("writer", %{to: :writing_pr}) do
@@ -79,6 +116,26 @@ defmodule Foreman.Runner.Packet do
 
   defp instructions("writer", %{to: :closing}),
     do: "Write plain close-out evidence for the ticket close reason. Do not retire the build."
+
+  defp instructions("presenter", %{to: :designing}) do
+    "Review only the named PNGs against the design pack. Publish only those captures via " <>
+      "the pr skill's pr-assets procedure; never push or change the prototype branch. " <>
+      "At the result path write one `Image: <pinned raw URL>` line per capture and nothing else. " <>
+      "After verifying the pins send the full pr-assets commit SHA to the listed builder terminal."
+  end
+
+  defp instructions("presenter", %{to: :trying, ticket: ticket}) do
+    "Prepare and record try-it from the listed worktree at the packet Head, using owner " <>
+      "`try-it-#{ticket}` and the report's try-it inputs. Leave the preview running. Do not publish. " <>
+      "Write `Outcome: presented` (or `Outcome: try_failed` if it could not be demonstrated), then " <>
+      "`Head: <packet Head>` on the second line, a blank line, and the evidence or failure details."
+  end
+
+  defp instructions("reviewer", %{to: :design_review} = ctx) do
+    "Review the mockups against the design pack, pinned captures, spec, brief and report. " <>
+      "Do not require product build gates or edit the prototype. Use the standard verdict format " <>
+      "for ticket #{ctx.ticket}, the exact head and base, and your own reviewer terminal."
+  end
 
   defp instructions("reviewer", ctx) do
     "Review the exact head and base in this packet. Assign the verdict to ticket #{ctx.ticket}. " <>

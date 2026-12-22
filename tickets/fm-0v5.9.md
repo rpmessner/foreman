@@ -2,7 +2,7 @@
 id: fm-0v5.9
 title: "Drive: holds, recovery and owner instructions"
 type: task
-status: open
+status: closed
 priority: 0
 parent: fm-0v5
 blocked_by: ["fm-0v5.7"]
@@ -11,9 +11,9 @@ supersedes: []
 discovered_from: null
 labels: []
 created: 2026-12-19
-closed: null
-close_reason: null
-stage: "review"
+closed: 2026-12-22
+close_reason: "Merged in pull request 20 (merge commit 8d79ab5) after owner approval; mix precommit passed before the push. Remaining fail-closed cases are taken up in fm-0v5.20."
+stage: "end"
 ---
 
 ## For you
