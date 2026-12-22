@@ -55,7 +55,7 @@ Nothing to try by hand: no repo is set to drive, and the release refuses new sel
 - **Before:** `unknown routing holds a direct-path writer once and rebuilds the hold after restart` got `:building`.
   **After:** held, cause `missing-rule`, `return_to: :writing_pr`, one hold, one recovery start, no publish.
 - Suites: 207 tests, 0 failures, twice in parallel and once serial.
-- **Gate:** `mix precommit` exit 0 at `75e3250`.
+- **Gate:** `mix precommit` exit 0 at `75e3250`. After main `89724b6` was merged in, it failed on one test, `a pending instruction defers Go pickup before there is a loop`, which still expected the build name from before fm-0v5.17. `743220d` corrects that expectation; no runner code changed. With it, the static steps and all 213 tests pass (run as four parallel shards), and `mix precommit` runs again in full before this branch is pushed.
 - Five of the seven cause tests (timeout, agent-failed, launch-failed, result-unknown, install-failed) were not seen red on their own; they passed once the shared hold interpreter existed, which was seen red through `missing-rule` and `usage-limit`.
 
 Not verified: a live hold in docket's window, a real recovery agent, any real repo in drive mode.

@@ -81,3 +81,15 @@ Reviewed `75e3250` (merge of main `1d12701` into `aaad170`). Reviewer: repo coor
 ## Result
 
 Pass. No findings. Publish.
+
+# Review: fm-0v5.9 after the failed publish gate
+
+Reviewed `743220d` (one line in `test/foreman/runner_test.exs`) on top of the merge of main `89724b6`. Reviewer: global coordinator `t1dx`, who also wrote the fix.
+
+- Cause: fm-0v5.17 names a build from its ticket and title. The deferred-pickup test still stubbed `--name demo-1`, so prepare missed the stub and the build was held. It failed alone too, so it was not a timing failure.
+- Fix: the stub expects `demo-1-build`, the fallback for a ticket with no title. No runner code changed.
+- Static gate steps exit 0; 213 of 213 tests pass in four parallel shards. `publish` runs `mix precommit` in full on the committed head.
+
+## Result
+
+Pass. No findings. Publish.
