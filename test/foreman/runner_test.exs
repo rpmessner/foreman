@@ -2211,7 +2211,7 @@ defmodule Foreman.RunnerTest do
     mode(ctx.repo, "drive")
     select(ctx.repo, "demo-1")
     id = "123456abcdef"
-    prepare = "launch.py prepare demo-1 --name demo-1 --branch feat/demo-1"
+    prepare = "launch.py prepare demo-1 --name demo-1-build --branch feat/demo-1"
     dir = Path.join([ctx.repo, "builds", "demo-1"])
     path = Path.join(dir, "loop.md")
     File.mkdir_p!(dir)
