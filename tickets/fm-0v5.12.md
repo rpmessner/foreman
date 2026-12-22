@@ -41,3 +41,4 @@ Spec: docs/specs/factory-runner.md in the skills repo (merged in PR 234), with i
 
 ## Notes
 - 2026-12-19 docket: Backlog: Created without an approved epic
+- 2026-12-20 user: From fm-0v5.6: the watcher writes watch lines and files disagreement bugs in every repo in watch mode it discovers. Decision 29 gives only skills a watch phase. Phase W is scoped to the skills checkout by the discovery root; before the runner discovers all repos here, restrict watch writes to repos in phase W.
