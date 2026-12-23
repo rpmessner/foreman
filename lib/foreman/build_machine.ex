@@ -1,10 +1,10 @@
-# Generated from skills 4ab2ad2f613cb61d29cd84bf83f20599a81c0fa2. Do not edit; run mix foreman.factory.generate.
-# Blueprint SHA-256: 0d214acd98a9854f7652fe72f08ccd23c0a6ffd4424013b9ca036a586af57116
+# Generated from skills 1c66e6fbb3940e5b1cd1f5000d3ee5c1ef4de67d. Do not edit; run mix foreman.factory.generate.
+# Blueprint SHA-256: 4abb15f3eae2e2ee51a5d9b56304bf753a11a5d39f1881dfed3f7ec9a9578b69
 defmodule Foreman.BuildMachine do
   @moduledoc "Generated per-build transition table."
   use Foreman.Fsm
-  def pin, do: "4ab2ad2f613cb61d29cd84bf83f20599a81c0fa2"
-  def digest, do: "0d214acd98a9854f7652fe72f08ccd23c0a6ffd4424013b9ca036a586af57116"
+  def pin, do: "1c66e6fbb3940e5b1cd1f5000d3ee5c1ef4de67d"
+  def digest, do: "4abb15f3eae2e2ee51a5d9b56304bf753a11a5d39f1881dfed3f7ec9a9578b69"
 
   initial(:waiting)
   state(:waiting)
@@ -44,6 +44,7 @@ defmodule Foreman.BuildMachine do
   event(:question, source: :observed)
   event(:answered, source: :observed)
   event(:owner_answered, source: :observed)
+  event(:research_accepted, source: :observed)
   event(:verdict_sent_back, source: :observed)
   event(:presented, source: :observed)
   event(:try_failed, source: :observed)
@@ -80,6 +81,7 @@ defmodule Foreman.BuildMachine do
   guard(:review_not_required_and_non_visible)
   guard(:visible)
   guard(:not_visible)
+  guard(:research_ticket)
   guard(:approve_names_current_head)
   guard(:regate_passes)
   guard(:regate_fails)
@@ -107,6 +109,7 @@ defmodule Foreman.BuildMachine do
     :log_try_it,
     :start_presenter,
     :log_publish,
+    :retire_research,
     :launch_fix_round_with_stuck_review_model_policy,
     :launch_sent_back_round,
     :publish_with_brief_gates,
@@ -285,6 +288,14 @@ defmodule Foreman.BuildMachine do
     guard: :not_visible,
     do: [log_publish: nil, start_pr_writer: nil],
     notes: [actor: :agent]
+  )
+
+  transition(:research_accepted,
+    from: :reviewing,
+    to: :closing,
+    guard: :research_ticket,
+    do: [retire_research: nil],
+    notes: [actor: :owner]
   )
 
   transition(:verdict_findings,
@@ -583,7 +594,7 @@ defmodule Foreman.BuildMachine do
   )
 
   # Generated coverage: observed misses use spec row 35 where it can hold.
-  transition([:go_ready, :approved, :recovery_resume, :owner_resume],
+  transition([:go_ready, :research_accepted, :approved, :recovery_resume, :owner_resume],
     from: [
       :briefing,
       :launching,
@@ -625,6 +636,7 @@ defmodule Foreman.BuildMachine do
       :question,
       :answered,
       :owner_answered,
+      :research_accepted,
       :verdict_sent_back,
       :presented,
       :try_failed,
@@ -1134,6 +1146,9 @@ defmodule Foreman.BuildMachine do
 
   def visible(data, payload), do: Foreman.BuildGuards.check(:visible, data, payload)
   def not_visible(data, payload), do: Foreman.BuildGuards.check(:not_visible, data, payload)
+
+  def research_ticket(data, payload),
+    do: Foreman.BuildGuards.check(:research_ticket, data, payload)
 
   def approve_names_current_head(data, payload),
     do: Foreman.BuildGuards.check(:approve_names_current_head, data, payload)

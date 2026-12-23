@@ -110,6 +110,27 @@ defmodule Foreman.FactoryGeneratorTest do
     end
   end
 
+  test "research retirement requires a verified research label on this ticket" do
+    for {shown, expected} <- [
+          {%{"id" => "fm-1", "labels" => ["wayfinder:research"]}, true},
+          {%{"id" => "fm-1", "labels" => ["code"]}, false},
+          {%{"id" => "fm-1", "labels" => "wayfinder:research"}, false},
+          {%{"id" => "fm-1"}, false},
+          {%{"id" => "fm-2", "labels" => ["wayfinder:research"]}, false},
+          {nil, false}
+        ] do
+      data = %{ticket: "fm-1", ticket_record: shown}
+      assert BuildMachine.research_ticket(data, nil) == expected
+
+      if expected do
+        assert BuildMachine.step(:reviewing, :research_accepted, data) ==
+                 {:closing, [retire_research: nil]}
+      else
+        assert {:held, _} = BuildMachine.step(:reviewing, :research_accepted, data)
+      end
+    end
+  end
+
   test "a passing regate retries approval without a regate effect" do
     assert BuildMachine.step(:merging, :merge_failed, %{clear: true, regate: "pass"}) ==
              {:merging, [approved: nil]}

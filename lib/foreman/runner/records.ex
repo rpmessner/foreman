@@ -1,6 +1,8 @@
 defmodule Foreman.Runner.Records do
   @moduledoc false
-  alias Foreman.Runner.Commands
+  alias Foreman.Runner.{Commands, RepoFacts}
+
+  @research_reason "owner accepted the research results"
 
   @stage_states %{
     "select" => :briefing,
@@ -23,19 +25,26 @@ defmodule Foreman.Runner.Records do
 
   def ticket?(ticket), do: is_binary(ticket) and Regex.match?(@ticket, ticket)
 
-  def read(opts, repo, mode) do
+  def read(opts, repo, mode, tickets \\ %{}) do
     opts = Keyword.put(opts, :observe_only, mode != :driving)
     root = Path.join(repo, "builds")
 
     with {:ok, %{type: :directory}} <- File.lstat(root),
-         {:ok, tickets} <- File.ls(root) do
-      for ticket <- tickets,
+         {:ok, dirs} <- File.ls(root) do
+      for ticket <- dirs,
           ticket?(ticket),
           dir = Path.join(root, ticket),
           match?({:ok, %{type: :directory}}, File.lstat(dir)),
           path = Path.join(dir, "loop.md"),
           File.lstat(path) != {:error, :enoent},
           into: %{} do
+        opts =
+          Keyword.put(
+            opts,
+            :research_ticket?,
+            RepoFacts.research_ticket?(ticket, tickets[ticket])
+          )
+
         {ticket, read_build(opts, repo, ticket, dir, path)}
       end
     else
@@ -53,6 +62,38 @@ defmodule Foreman.Runner.Records do
 
     safe_parent?(Path.dirname(path)) and regular?(path) and File.read(path) == {:ok, expected} and
       (not is_binary(record[:report]) or regular?(record.report))
+  end
+
+  def research_closeout(%{
+        "from" => "review",
+        "to" => "close-out",
+        "reason" => @research_reason,
+        "evidence" => id
+      }) do
+    if RepoFacts.research_review_id?(id), do: id
+  end
+
+  def research_closeout(_), do: nil
+
+  def research_retired?(repo, ticket, review) do
+    path = loop_path(repo, ticket)
+
+    with true <- safe_parent?(Path.dirname(path)) and regular?(path),
+         {:ok, text} <- File.read(path),
+         {:ok, %{stages: [ending, closing | _]}} <- parse_log(text),
+         ^review <- research_closeout(closing) do
+      match?(
+        %{
+          "from" => "close-out",
+          "to" => "end",
+          "reason" => @research_reason,
+          "evidence" => ^review
+        },
+        ending
+      )
+    else
+      _ -> false
+    end
   end
 
   defp loop_path(repo, ticket), do: Path.join([repo, "builds", ticket, "loop.md"])
@@ -421,6 +462,14 @@ defmodule Foreman.Runner.Records do
     end
   end
 
+  defp internal_state(:closing, log, opts) do
+    # The close-out line may survive a failed end append. Resume the same
+    # table effect; dispatch recognizes this prefix and writes only end.
+    if not opts[:observe_only] and research_closeout(log.stage),
+      do: {:reviewing, %{}},
+      else: {:closing, %{}}
+  end
+
   defp internal_state(state, log, opts), do: question_state(state, log, opts)
 
   defp question_state(state, log, opts) when state in [:designing, :building, :correcting] do
@@ -435,8 +484,7 @@ defmodule Foreman.Runner.Records do
   defp question_state(state, _log, _opts), do: {state, %{}}
 
   defp stage_facts(:reviewing, log, opts, repo, ticket, dir) do
-    if not opts[:observe_only] and not Keyword.has_key?(opts, :effects) and
-         Enum.any?(log.phase_runner, &match?(%{"kind" => "agent", "worker" => "reviewer"}, &1)) do
+    if not opts[:observe_only] and (opts[:research_ticket?] or runner_reviewer?(log, opts)) do
       {:ok, %{report: report(dir, log.report), head: stage_head(log.stage)}}
     else
       reviewed_records(log, opts, repo, ticket, dir)
@@ -453,6 +501,11 @@ defmodule Foreman.Runner.Records do
   end
 
   defp stage_facts(_, _log, _opts, _repo, _ticket, _dir), do: {:ok, %{}}
+
+  defp runner_reviewer?(log, opts) do
+    not Keyword.has_key?(opts, :effects) and
+      Enum.any?(log.phase_runner, &match?(%{"kind" => "agent", "worker" => "reviewer"}, &1))
+  end
 
   defp reviewed_records(log, opts, repo, ticket, dir) do
     with {:ok, %{"terminals" => reviewers}} when is_list(reviewers) <-

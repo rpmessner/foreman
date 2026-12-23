@@ -667,6 +667,14 @@ defmodule Foreman.Runner.Build do
   # The writer starts before the publish gates; dispatch records publish after they pass.
   defp log_transition(%{view: %{state: :building}}, :reported, :writing_pr, _reason), do: :ok
 
+  defp log_transition(
+         %{record: %{stage: %{"to" => "close-out"}}},
+         :research_accepted,
+         :closing,
+         _reason
+       ),
+       do: :ok
+
   defp log_transition(state, _event, next, reason), do: log_stage(state, next, reason)
 
   defp log_stage(

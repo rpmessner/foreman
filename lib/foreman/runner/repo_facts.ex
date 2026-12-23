@@ -1,6 +1,9 @@
 defmodule Foreman.Runner.RepoFacts do
   @moduledoc false
+  alias Foreman.BuildGuards
   alias Foreman.Runner.Commands
+
+  @review_id ~r/\A[a-z0-9][a-z0-9_.-]*-q-[0-9a-f]{16}\z/
 
   # Match dispatch/instruct.py's note wire format, retaining the creation and
   # latest outcome positions separately. The pending projection omits both.
@@ -59,6 +62,49 @@ defmodule Foreman.Runner.RepoFacts do
       _ -> {:error, :repo_observations}
     end
   end
+
+  def research_questions(opts, repo) do
+    with {:ok, rows} when is_list(rows) <-
+           Commands.docket(opts, repo, ["question", "ls", "--json"]),
+         true <- Enum.all?(rows, &is_map/1) do
+      {:ok, rows}
+    else
+      _ -> {:error, :questions_unavailable}
+    end
+  end
+
+  def research_ticket?(ticket, record),
+    do: BuildGuards.check(:research_ticket, %{ticket: ticket, ticket_record: record}, nil)
+
+  def research_review_id?(id), do: is_binary(id) and Regex.match?(@review_id, id)
+
+  def research_accept(opts, repo, ticket, questions) do
+    reviews = Enum.filter(questions, &match?(%{"kind" => "review", "ticket" => ^ticket}, &1))
+
+    # Use the same persisted (created, id) order as dispatch, not answer time.
+    with true <- Enum.all?(reviews, &known_settled_review?/1),
+         %{
+           "id" => id,
+           "status" => "answered",
+           "answer" => %{"review" => %{"decision" => "accept"}}
+         } <-
+           Enum.max_by(reviews, &{&1["created"], &1["id"]}, fn -> nil end),
+         1 <- Enum.count(reviews, &(&1["id"] == id)),
+         {:ok, %{"id" => ^ticket, "status" => "closed"} = shown} <-
+           Commands.docket(opts, repo, ["show", ticket, "--json"]),
+         true <- research_ticket?(ticket, shown) do
+      {:ok, %{ticket: ticket, ticket_record: shown, research_review: id}}
+    else
+      _ -> :unverified
+    end
+  end
+
+  defp known_settled_review?(%{"id" => id, "created" => created, "status" => status})
+       when is_binary(created) and status in ["answered", "withdrawn"] do
+    research_review_id?(id) and match?({:ok, _, _}, DateTime.from_iso8601(created))
+  end
+
+  defp known_settled_review?(_), do: false
 
   def held?(opts, repo, ticket) do
     ticket_hold(opts, repo, ticket) != {:ok, nil}
