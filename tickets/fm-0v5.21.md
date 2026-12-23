@@ -2,7 +2,7 @@
 id: fm-0v5.21
 title: "Bump the blueprint pin for the research close-out row"
 type: task
-status: in_progress
+status: closed
 priority: 0
 parent: fm-0v5
 blocked_by: []
@@ -11,9 +11,9 @@ supersedes: []
 discovered_from: null
 labels: []
 created: 2026-12-22
-closed: null
-close_reason: null
-stage: "review"
+closed: 2026-12-22
+close_reason: "PR 24 merged (b0f099e); mix precommit passed on the published tree; pin is skills 1c66e6f and matches the live blueprint digest; research close-out row tabled"
+stage: "end"
 ---
 
 ## For you
