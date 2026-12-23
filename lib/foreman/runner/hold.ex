@@ -1,7 +1,7 @@
 defmodule Foreman.Runner.Hold do
   @moduledoc false
   alias Foreman.{BuildGuards, BuildMachine}
-  alias Foreman.Runner.{AgentResult, Commands, Drive, Packet, Records, RepoFacts}
+  alias Foreman.Runner.{AgentResult, Commands, Drive, Lines, Packet, Records, RepoFacts}
 
   defp observe_resume(ctx) do
     ctx.record
@@ -10,16 +10,14 @@ defmodule Foreman.Runner.Hold do
       id = data.resume.id
       reason = "Owner resume instruction #{id}"
       evidence = "verified stop #{data.stop.id}"
-      link = "instruction:#{data.stop.id}"
       data = Map.merge(data, %{reason: reason, evidence: evidence, return_to: ctx.return_to})
 
       cond do
         BuildGuards.matching_completed_resume?(data) and is_nil(data.docket_hold) ->
           {:owner_released, data}
 
-        BuildGuards.matching_completed_resume?(data) and
-            match?(%{"waits_on" => ^link}, data.docket_hold) ->
-          {:notice, "Resume #{id} is done but hold #{data.docket_hold["waits_on"]} remains"}
+        replayable_resume?(data) and not replay_attempted?(ctx.record, id) ->
+          {:owner_released, Map.put(data, :replay_done, true)}
 
         BuildGuards.check(:matching_owner_stop, data, nil) and
             Enum.any?(ctx.record.instructions, &match?(%{"id" => ^id, "kind" => "resume"}, &1)) ->
@@ -344,7 +342,8 @@ defmodule Foreman.Runner.Hold do
   end
 
   def run({:log_recovery, _}, ctx, opts) do
-    with {:ok, nil} <- RepoFacts.ticket_hold(opts, ctx.repo, ctx.ticket),
+    with {:ok, ctx} <- complete_resume_release(opts, ctx),
+         {:ok, nil} <- RepoFacts.ticket_hold(opts, ctx.repo, ctx.ticket),
          :ok <- verify_completed_resume(opts, ctx),
          :ok <- verify_answer(opts, ctx) do
       log_recovery(opts, ctx, "resume", ["--resume-at", Atom.to_string(ctx.data.return_to)])
@@ -562,6 +561,87 @@ defmodule Foreman.Runner.Hold do
     )
   end
 
+  defp complete_resume_release(opts, %{data: %{replay_done: true, resume: %{id: id}}} = ctx) do
+    with false <- replay_attempted?(ctx.record, id),
+         :ok <- Drive.repo_clear(opts, ctx),
+         true <- current_replay?(opts, ctx, id),
+         {:ok, claimed} <- claim_resume_replay(opts, ctx, id),
+         :ok <- Drive.repo_clear(opts, claimed),
+         true <- current_replay?(opts, claimed, id) do
+      instruct(
+        opts,
+        claimed,
+        ["outcome", ctx.ticket, id, "done", "--evidence", ctx.data.evidence],
+        id
+      )
+
+      case RepoFacts.ticket_hold(opts, ctx.repo, ctx.ticket) do
+        {:ok, nil} ->
+          {:ok, claimed}
+
+        _ ->
+          link = ctx.data.docket_hold["waits_on"]
+
+          Lines.recovery_notice(
+            opts,
+            ctx.repo,
+            ctx.ticket,
+            "Resume #{id} is done but hold #{link} remains"
+          )
+
+          {:error, :hold_changed}
+      end
+    else
+      _ -> {:error, :resume_outcome_unverified}
+    end
+  end
+
+  defp complete_resume_release(_opts, ctx), do: {:ok, ctx}
+
+  defp current_replay?(opts, ctx, id) do
+    with {:ok, fresh} <- current_resume(opts, ctx, id) do
+      replayable_resume?(fresh) and fresh.docket_hold == ctx.data.docket_hold and
+        Records.current?(ctx.repo, ctx.ticket, ctx.record)
+    else
+      _ -> false
+    end
+  end
+
+  defp replay_attempted?(record, id) do
+    outcome = "attempted:#{id}"
+
+    Enum.any?(
+      record.hold_runner,
+      &match?(%{"kind" => "result", "worker" => "resume-release", "outcome" => ^outcome}, &1)
+    )
+  end
+
+  defp claim_resume_replay(opts, ctx, id) do
+    path = Packet.loop(ctx)
+    fields = %{"worker" => "resume-release", "path" => path, "outcome" => "attempted:#{id}"}
+    previous = ctx.record.loop_bytes
+    separator = if String.ends_with?(previous, "\n"), do: "", else: "\n"
+    prefix = previous <> separator <> "- Runner: "
+    size = byte_size(prefix)
+
+    # loop_record.py appends without comparing the prior bytes. Reject any other loop change.
+    with {:ok, _} <-
+           Commands.script(
+             opts,
+             ctx.repo,
+             "loop_record.py",
+             ["runner", ctx.ticket, "result", JSON.encode!(fields)],
+             {:may_act, "#{path} resume release attempt"}
+           ),
+         {:ok, <<^prefix::binary-size(size), json::binary>> = bytes} <- File.read(path),
+         {:ok, %{"kind" => "result"} = receipt} <- JSON.decode(json),
+         ^fields <- Map.take(receipt, Map.keys(fields)) do
+      {:ok, put_in(ctx.record.loop_bytes, bytes)}
+    else
+      _ -> {:error, :resume_attempt_unverified}
+    end
+  end
+
   defp verify_completed_resume(opts, %{data: %{resume: %{id: id}}} = ctx) do
     with true <- Records.current?(ctx.repo, ctx.ticket, ctx.record),
          {:ok, %{docket_hold: nil} = facts} <- current_resume(opts, ctx, id),
@@ -610,6 +690,11 @@ defmodule Foreman.Runner.Hold do
   end
 
   defp verify_continue_stop(_opts, _ctx, _id), do: :ok
+
+  defp replayable_resume?(%{stop: %{id: stop}, docket_hold: hold} = data) do
+    link = "instruction:#{stop}"
+    BuildGuards.matching_completed_resume?(data) and match?(%{"waits_on" => ^link}, hold)
+  end
 
   defp current_resume(opts, ctx, id) do
     with {:ok, ticket} <- RepoFacts.ticket(opts, ctx.repo, ctx.ticket),
