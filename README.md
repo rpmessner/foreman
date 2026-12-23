@@ -1,6 +1,6 @@
 # Foreman
 
-Foreman is the Elixir factory runner. It rebuilds each tracked repo's builds from dispatch, Docket, and Herdr records. In drive mode it runs the nonvisual build path through dispatch. The visible path can launch and review mockups, resume from an owner pick after prototype retirement, and try the reviewed head. Foreman holds at the pictured design-question writer and at the PR writer after try-it; those effects are not wired yet. Builds can ask questions and receive replies from verified records or the owner. Do not enable drive in a live repo until rollout approval. The former Phoenix app lives on the `legacy` branch.
+Foreman is the Elixir factory runner. It rebuilds each tracked repo's builds from dispatch, Docket, and Herdr records. In drive mode it runs the nonvisual build path through dispatch. The visible path launches and reviews mockups, files the pictured question, and retires the prototype before waiting for the owner’s pick. It reviews and tries the product build at its current head before writing and publishing the PR. An unconfirmed filing, retirement, or launch holds for recovery rather than running again. Builds can ask questions and receive replies from verified records or the owner. Do not enable drive in a live repo until rollout approval. The former Phoenix app lives on the `legacy` branch.
 
 ## Build and run the release
 

@@ -1388,42 +1388,52 @@ defmodule Foreman.RunnerTest do
     refute command in calls(ctx.repo)
   end
 
-  test "unknown routing holds a direct-path writer once and rebuilds the hold after restart",
-       ctx do
+  test "unknown routing sends a direct-path writer back to review without publishing", ctx do
     {path, command} = publish_fixture(ctx, %{"$raw" => ""}, "build")
     routing = "docket repo review-routing --json"
-    recovery_fixture(ctx, path)
-    respond(ctx.repo, %{routing => %{"needs_review" => nil}})
+    review = "launch.py review-start demo-1"
+    reviewer = review_start(Path.dirname(path), 1)
 
-    opts = drive_opts(ctx)
-    runner = start_supervised!({Runner, opts})
-    assert %{state: :held, cause: "missing-rule", return_to: :writing_pr} = view(runner, ctx)
+    respond(ctx.repo, %{
+      routing => %{"needs_review" => nil},
+      review => append_reply(path, stage_line("build", "review")),
+      reviewer => worker_reply("reviewer", 1, "t11")
+    })
 
-    assert [%{"cause" => "missing-rule", "state" => "writing_pr", "reason" => reason}] =
-             hold_entries(path)
+    runner = start_supervised!({Runner, drive_opts(ctx)})
+    assert %{state: :reviewing} = view(runner, ctx)
 
-    assert reason =~ "no longer allows publishing without review"
+    assert Enum.filter(calls(ctx.repo), &(&1 in [review, reviewer, command])) == [
+             review,
+             reviewer
+           ]
 
-    assert %{"demo-1" => %{"reason" => "missing-rule: " <> _}} =
-             read_answers(ctx.repo)["docket hold --list --json"]
-
-    assert File.read!(Path.join(Path.dirname(path), "evidence/runner-recovery-1.md")) =~ path
-    doc(ctx.repo, "demo-1", "report.md", "An updated report while held\n")
-    assert %{state: :held, return_to: :writing_pr} = poll(runner)[ctx.repo].builds["demo-1"]
-    :ok = stop_supervised!(Runner)
-    runner = start_supervised!({Runner, opts})
-    assert %{state: :held, cause: "missing-rule", return_to: :writing_pr} = view(runner, ctx)
-
-    log = calls(ctx.repo)
-    assert Enum.count(log, &(&1 == routing)) == 1
-    assert Enum.count(log, &String.starts_with?(&1, "docket hold demo-1 ")) == 1
-
-    assert ["launch.py worker recovery " <> _] =
-             Enum.filter(log, &String.starts_with?(&1, "launch.py "))
-
-    assert length(hold_entries(path)) == 1
-    refute command in log
     refute File.exists?(Path.join(Path.dirname(path), "pr.md"))
+  end
+
+  test "the closeout routing refusal returns to review without treating it as a gate failure",
+       ctx do
+    refusal =
+      "failed at gates feat/demo-1: no review recorded for this head; run review before publishing\ncompleted: gates\n"
+
+    {path, command} = publish_fixture(ctx, failed_reply(1, refusal), "build")
+    review = "launch.py review-start demo-1"
+    reviewer = review_start(Path.dirname(path), 1)
+
+    respond(ctx.repo, %{
+      "docket repo review-routing --json" => %{"needs_review" => false},
+      review => append_reply(path, stage_line("build", "review")),
+      reviewer => worker_reply("reviewer", 1, "t11")
+    })
+
+    runner = start_supervised!({Runner, drive_opts(ctx)})
+    assert %{state: :reviewing} = view(runner, ctx)
+
+    assert Enum.filter(calls(ctx.repo), &(&1 in [command, review, reviewer])) == [
+             command,
+             review,
+             reviewer
+           ]
   end
 
   test "PR writer result reaches closeout publish with the brief gate", ctx do
@@ -2703,28 +2713,39 @@ defmodule Foreman.RunnerTest do
     File.write!(result, "Outcome: presented\nHead: #{head}\n\nPreview and recording evidence\n")
     assert poll(runner)[ctx.repo].builds["demo-1"].state == :trying
     respond(ctx.repo, %{"hc get t10 --json" => %{address: "t10", state: "finished"}})
-    recovery_fixture(ctx, path)
 
-    assert %{state: :held, return_to: :writing_pr, error: {:not_implemented, :start_pr_writer}} =
-             poll(runner)[ctx.repo].builds["demo-1"]
+    writer =
+      "launch.py worker writer demo-1 --round 1 --packet #{dir}/evidence/runner-writer-1.md"
 
-    assert Enum.filter(calls(ctx.repo), &(&1 in [try_it, start, publish])) == [
-             try_it,
-             start,
-             publish
-           ]
+    submit = "closeout.py publish demo-1 --title Demo --gate mix precommit"
+    File.write!(path, "- Brief: builds/demo-1/brief.md\n", [:append])
+    doc(ctx.repo, "demo-1", "brief.md", "## Done when\nGate: `mix precommit`\n")
 
-    refute Enum.any?(calls(ctx.repo), &String.starts_with?(&1, "launch.py worker writer"))
+    respond(ctx.repo, %{
+      writer => worker_reply("writer", 1, "t12"),
+      "hc get t12 --json" => %{address: "t12", state: "live", status: %{state: "working"}},
+      submit => %{"$raw" => @pull <> "\n"}
+    })
+
+    assert %{state: :writing_pr} = poll(runner)[ctx.repo].builds["demo-1"]
+    assert File.read!("#{dir}/evidence/runner-writer-1.md") =~ result
+
+    worker = Path.join(ctx.root, "factory/workers/writer/worker.md")
+    File.mkdir_p!(Path.dirname(worker))
+    File.write!(worker, "---\nx-house:\n  timeoutSeconds: 1800\n---\n")
     :ok = stop_supervised!(Runner)
+    runner = start_supervised!({Runner, drive_opts(ctx)})
+    assert view(runner, ctx).state == :writing_pr
+    refute submit in calls(ctx.repo)
 
-    assert %{state: :held, cause: "missing-rule", return_to: :writing_pr} =
-             view(start_supervised!({Runner, drive_opts(ctx)}), ctx)
+    body = "## Summary\nDemo\n\n## Evidence\nPreview and recording\n\n## Merge Danger\nNone\n"
+    doc(ctx.repo, "demo-1", "evidence/runner-writer-1-result.md", "Title: Demo\n\n" <> body)
+    respond(ctx.repo, %{"hc get t12 --json" => %{address: "t12", state: "finished"}})
+    assert %{state: :publishing} = poll(runner)[ctx.repo].builds["demo-1"]
+    assert File.read!("#{dir}/pr.md") == body
 
-    assert [%{"state" => "writing_pr", "cause" => "missing-rule", "reason" => reason}] =
-             hold_entries(path)
-
-    assert reason =~ "start_pr_writer"
-    assert_one_recovery(ctx.repo)
+    assert Enum.filter(calls(ctx.repo), &(&1 in [try_it, start, publish, writer, submit])) ==
+             [try_it, start, publish, writer, submit]
   end
 
   test "design captures start a presenter and the stopped prototype report starts mockup review",
@@ -2773,7 +2794,8 @@ defmodule Foreman.RunnerTest do
       "Image: https://github.com/example/scratch/blob/#{@head}/demo-1/Blue/default.png?raw=true\n"
     )
 
-    doc(ctx.repo, "demo-1", "report.md", "Mockups report\n")
+    pins = File.read!("#{dir}/evidence/runner-presenter-1-result.md")
+    doc(ctx.repo, "demo-1", "report.md", "Mockups report\n" <> pins)
     assert poll(runner)[ctx.repo].builds["demo-1"].state == :design_review
     assert reviewer in calls(ctx.repo)
     assert File.read!("#{dir}/evidence/runner-reviewer-1.md") =~ "mockups"
@@ -2794,16 +2816,68 @@ defmodule Foreman.RunnerTest do
       "hc get t11 --json" => %{address: "t11", state: "finished"}
     })
 
-    recovery_fixture(ctx, path)
+    writer =
+      "launch.py worker writer demo-1 --round 1 --packet #{dir}/evidence/runner-writer-1.md"
 
-    assert %{state: :held, return_to: :design_review, error: reason, local: false} =
-             poll(runner)[ctx.repo].builds["demo-1"]
+    draft = "#{dir}/evidence/runner-writer-1-result.json"
+    file = "file-design-question.py demo-1 --draft #{draft} --report #{dir}/report.md"
+    retire = "closeout.py retire demo-1 --design-round"
+    File.cp!(@fixture, Path.join(ctx.opts[:dispatch], "file-design-question.py"))
+    worker = Path.join(ctx.root, "factory/workers/writer/worker.md")
+    File.mkdir_p!(Path.dirname(worker))
+    File.write!(worker, "---\nx-house:\n  timeoutSeconds: 1800\n---\n")
 
-    assert reason == {:not_implemented, :start_design_question_writer}
-    assert File.read!(path) =~ ~s("outcome": "pass")
-    assert [%{"state" => "design_review", "cause" => "missing-rule"}] = hold_entries(path)
-    assert_one_recovery(ctx.repo)
-    refute Enum.any?(calls(ctx.repo), &String.starts_with?(&1, "closeout.py retire"))
+    question = %{id: "demo-q-owner", ticket: "demo-1", kind: "design", status: "open"}
+
+    respond(ctx.repo, %{
+      writer => worker_reply("writer", 1, "t12"),
+      "hc get t12 --json" => %{address: "t12", state: "live", status: %{state: "working"}},
+      file => %{
+        "$raw" => JSON.encode!(Map.take(question, [:id, :ticket, :status])),
+        "$merge_answers" => %{
+          "docket question ls --json" => [question],
+          "docket question show demo-q-owner --json" => question
+        }
+      },
+      retire =>
+        append_reply(path, "- Retiring design tip: #{head}\n- Worktree: #{ctx.root}/retired\n")
+    })
+
+    assert %{state: :writing_design_question} = poll(runner)[ctx.repo].builds["demo-1"]
+    packet = File.read!("#{dir}/evidence/runner-writer-1.md")
+    assert packet =~ draft
+    assert packet =~ "#{dir}/report.md"
+    assert packet =~ "#{dir}/review.md"
+    :ok = stop_supervised!(Runner)
+    runner = start_supervised!({Runner, opts})
+    assert view(runner, ctx).state == :writing_design_question
+    refute file in calls(ctx.repo)
+    refute retire in calls(ctx.repo)
+
+    capture = String.trim_leading(String.trim(pins), "Image: ")
+
+    File.write!(
+      draft,
+      JSON.encode!(%{
+        title: "Pick a layout",
+        ask: "Which layout?",
+        design_options: %{
+          "Expanded Blue" => %{"Blue" => %{after: capture}},
+          "Revise" => %{}
+        }
+      })
+    )
+
+    respond(ctx.repo, %{"hc get t12 --json" => %{address: "t12", state: "finished"}})
+    assert %{state: :filing_design_question} = poll(runner)[ctx.repo].builds["demo-1"]
+    refute retire in calls(ctx.repo)
+    :ok = stop_supervised!(Runner)
+    runner = start_supervised!({Runner, opts})
+    assert view(runner, ctx).state == :design_pick
+    :ok = stop_supervised!(Runner)
+    assert view(start_supervised!({Runner, opts}), ctx).state == :design_pick
+    assert Enum.filter(calls(ctx.repo), &(&1 in [writer, file, retire])) == [writer, file, retire]
+    assert hold_entries(path) == []
   end
 
   test "an open pictured question waits; its owner pick supplies the real brief after restart",
@@ -2822,7 +2896,7 @@ defmodule Foreman.RunnerTest do
 
     pick = "demo-1 #{question.id} #{question.proposal} Expanded Blue"
     fills = "#{dir}/evidence/runner-briefer-1-result.md"
-    prepare = "launch.py prepare demo-1 --name demo-1-build --branch feat/demo-1"
+    prepare = "launch.py prepare demo-1 --name demo-1-build --branch feat/demo-1 --from #{fills}"
 
     briefer =
       "launch.py worker briefer demo-1 --round 1 --packet #{dir}/evidence/runner-briefer-1.md"
@@ -2833,12 +2907,17 @@ defmodule Foreman.RunnerTest do
       briefer => worker_reply("briefer", 1, "t10"),
       "hc get t10 --json" => %{address: "t10", state: "live", status: %{state: "working"}},
       prepare => %{
-        "$write" => [path, stage_line("prepare", "design") <> "- Coordinator: t75\n"],
-        "body" => %{}
+        "$raw" => "",
+        "$merge_answers" => %{
+          "docket capacity --json" => capacity([%{"ticket" => "demo-1", "job" => "after_pick"}]),
+          "launch.py start demo-1" => %{
+            "$append" => [path, "- Design: #{pick}\n" <> stage_line("design", "build")],
+            "$merge_answers" => %{"docket capacity --json" => capacity([])},
+            "$raw" => ""
+          }
+        }
       },
-      fill => %{},
-      "launch.py start demo-1" =>
-        append_reply(path, "- Design: #{pick}\n" <> stage_line("design", "build"))
+      fill => %{}
     })
 
     put_design_question(ctx, "answered")
@@ -2851,6 +2930,7 @@ defmodule Foreman.RunnerTest do
     runner = start_supervised!({Runner, opts})
     assert view(runner, ctx).state == :relaunching
     assert poll(runner)[ctx.repo].builds["demo-1"].state == :building
+    assert read_answers(ctx.repo)["docket capacity --json"]["granted"] == []
 
     assert Enum.filter(calls(ctx.repo), &String.starts_with?(&1, "launch.py")) == [
              briefer,
@@ -2883,7 +2963,7 @@ defmodule Foreman.RunnerTest do
 
     respond(ctx.repo, %{
       "hc get t10 --json" => %{address: "t10", state: "finished"},
-      "launch.py prepare demo-1 --name demo-1-build --branch feat/demo-1" => %{
+      "launch.py prepare demo-1 --name demo-1-build --branch feat/demo-1 --from #{fills}" => %{
         "$write" => [path, stage_line("prepare", "design") <> "- Coordinator: t75\n"],
         "body" => %{}
       },
@@ -3078,27 +3158,72 @@ defmodule Foreman.RunnerTest do
     end
   end
 
-  test "a corrected head after an accepted try-it cannot use its publish receipt", ctx do
+  test "a corrected head after an accepted try-it returns to review and needs a fresh try-it",
+       ctx do
     mode(ctx.repo, "drive")
     first = scratch_head(ctx.repo)
     path = loop(ctx.repo, "demo-1", "try-it", "head #{first}")
+    dir = Path.dirname(path)
     visible(ctx.repo)
-    File.write!(path, "- Branch: feat/demo-1\n", [:append])
+    File.write!(path, "- Branch: feat/demo-1\n- Base SHA: #{first}\n", [:append])
+    doc(ctx.repo, "demo-1", "evidence/runner-presenter-1-result.md", "Old try-it evidence\n")
 
     log(
       path,
       "try-it",
       "publish",
       "try-it presented",
-      "head #{first}; #{Path.dirname(path)}/evidence/runner-presenter-1-result.md"
+      "head #{first}; #{dir}/evidence/runner-presenter-1-result.md"
     )
 
-    _ = advance_head(ctx.repo)
+    second = advance_head(ctx.repo)
+    File.cp!(@fixture, Path.join(ctx.opts[:dispatch], "validate_result.py"))
+
+    reviewer = review_start(dir, 1)
+    review_start = "launch.py review-start demo-1"
+
+    try_it =
+      "loop_record.py stage demo-1 --to try-it --reason review passed; preparing try-it --evidence head #{second} --foreman t75 --head #{second} --review-result pass --review-evidence #{dir}/review.md"
+
+    presenter =
+      "launch.py worker presenter demo-1 --round 2 --packet #{dir}/evidence/runner-presenter-2.md"
+
+    respond(ctx.repo, %{
+      review_start =>
+        append_reply(path, stage_line("publish", "review", %{evidence: "branch HEAD #{second}"})),
+      reviewer => worker_reply("reviewer", 1, "t11"),
+      try_it => append_reply(path, stage_line("review", "try-it", %{evidence: "head #{second}"})),
+      presenter => worker_reply("presenter", 2, "t12")
+    })
 
     runner = start_supervised!({Runner, drive_opts(ctx)})
-    assert %{state: :held, cause: "missing-rule"} = view(runner, ctx)
-    assert Enum.any?(drain_lines(), fn {:line, line} -> line =~ "head changed after try-it" end)
-    refute Enum.any?(calls(ctx.repo), &String.starts_with?(&1, "closeout.py publish"))
+    assert %{state: :reviewing} = view(runner, ctx)
+    assert File.read!("#{dir}/evidence/runner-reviewer-1.md") =~ "Head: #{second}"
+
+    doc(ctx.repo, "demo-1", "review.md", "Fresh verdict\n")
+
+    respond(ctx.repo, %{
+      "hc get t11 --json" => %{address: "t11", state: "finished"},
+      "validate_result.py verdict #{dir}/review.md" => %{
+        ticket: "demo-1",
+        round: 1,
+        head: second,
+        base: first,
+        verdict: "pass",
+        reviewer: %{worker: "reviewer", terminal: "t11", model: "provider/model", harness: "pi"}
+      }
+    })
+
+    assert %{state: :trying} = poll(runner)[ctx.repo].builds["demo-1"]
+    assert File.read!("#{dir}/evidence/runner-presenter-2.md") =~ "Head: #{second}"
+
+    assert Enum.filter(calls(ctx.repo), &(&1 in [review_start, reviewer, try_it, presenter])) ==
+             [review_start, reviewer, try_it, presenter]
+
+    refute Enum.any?(
+             calls(ctx.repo),
+             &String.starts_with?(&1, ["closeout.py publish", "launch.py worker writer"])
+           )
   end
 
   for outcome <- ["try_failed", "presented"] do
@@ -3144,7 +3269,7 @@ defmodule Foreman.RunnerTest do
       :ok = stop_supervised!(Runner)
       assert view(start_supervised!({Runner, opts}), ctx).state == :building
       assert Enum.count(calls(ctx.repo), &(&1 == round)) == 1
-      refute Enum.any?(calls(ctx.repo), &String.contains?(&1, "--to publish"))
+      refute Enum.any?(calls(ctx.repo), &String.contains?(&1, ["--to publish", "worker writer"]))
       assert File.regular?(result)
     end
   end
@@ -3222,7 +3347,7 @@ defmodule Foreman.RunnerTest do
 
     File.write!(
       path,
-      "- Branch: feat/demo-1\n- Base SHA: #{head}\n- Worktree: #{ctx.repo}\n- Build name: demo-1-build\n- Design: Design round: mockups only\n- Terminal: t8\n- Coordinator: t75\n",
+      "- Branch: feat/demo-1\n- Base SHA: #{head}\n- Worktree: #{ctx.repo}\n- Build name: demo-1-build\n- Tickets: demo-1\n- Design: Design round: mockups only\n- Terminal: t8\n- Coordinator: t75\n",
       [:append]
     )
 
@@ -3249,28 +3374,59 @@ defmodule Foreman.RunnerTest do
     })
   end
 
-  for {phase, event, effect} <- [
-        {:writing_design_question, :design_question_written, :file_design_question},
-        {:filing_design_question, :design_question_open, :retire_design_round}
+  for {effect, attempt} <- [
+        file_design_question: "design-filing",
+        retire_design_round: "design-retiring"
       ] do
-    @tag unavailable_phase: phase, unavailable_event: event, unavailable_effect: effect
-    test "unavailable #{effect} records a hold without advancing", ctx do
-      {path, _, _} = design_fixture(ctx)
+    @tag design_attempt: attempt
+    test "an unconfirmed #{effect} attempt holds after restart without repeating it", ctx do
+      {path, head, dir} = design_fixture(ctx)
       recovery_fixture(ctx, path)
+      draft = "#{dir}/evidence/runner-writer-1-result.json"
+      question = put_design_question(ctx, "open")
+
+      rows = [
+        %{
+          kind: "agent",
+          worker: "writer",
+          round: 1,
+          head: head,
+          terminal: "t12",
+          inputs: ["design question"]
+        },
+        %{kind: "result", worker: "writer", path: draft, outcome: "design-filing"}
+      ]
+
+      rows =
+        if ctx.design_attempt == "design-retiring",
+          do:
+            rows ++
+              [
+                %{
+                  kind: "result",
+                  worker: "writer",
+                  path: draft,
+                  outcome: "design-open:#{question.id}"
+                },
+                %{kind: "result", worker: "writer", path: draft, outcome: "design-retiring"}
+              ],
+          else: rows
+
+      for row <- rows, do: File.write!(path, "- Runner: " <> JSON.encode!(row) <> "\n", [:append])
+
       opts = drive_opts(ctx)
-      {:ok, record} = Runner.Records.read(opts, ctx.repo, :driving)["demo-1"]
-      build = start_supervised!({Runner.Build, {ctx.repo, "demo-1", opts}})
+      runner = start_supervised!({Runner, opts})
 
-      assert nil ==
-               Runner.Build.observe(build, {:ok, %{record | state: ctx.unavailable_phase}}, false)
+      assert %{state: :held, cause: "result-unknown", return_to: :filing_design_question} =
+               view(runner, ctx)
 
-      assert {:error, {:not_implemented, effect}} =
-               Runner.Build.step(build, ctx.unavailable_event, %{clear: true})
+      :ok = stop_supervised!(Runner)
 
-      assert effect == ctx.unavailable_effect
-      assert [%{"state" => phase, "reason" => reason}] = hold_entries(path)
-      assert phase == Atom.to_string(ctx.unavailable_phase)
-      assert reason =~ Atom.to_string(effect)
+      assert %{state: :held, cause: "result-unknown"} =
+               view(start_supervised!({Runner, opts}), ctx)
+
+      assert [%{"state" => "filing_design_question"}] = hold_entries(path)
+      assert_one_recovery(ctx.repo)
 
       refute Enum.any?(
                calls(ctx.repo),

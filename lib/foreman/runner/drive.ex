@@ -59,24 +59,37 @@ defmodule Foreman.Runner.Drive do
   def observe(opts, %{from: :designing} = ctx), do: observe_mockups(opts, ctx)
 
   def observe(opts, %{from: :design_pick} = ctx) do
-    with "/" <> _ = tree <- get_in(ctx.record, [:fields, "Worktree"]),
-         {:error, :enoent} <- File.lstat(tree) do
-      case Design.decision(opts, ctx) do
-        {:picked, line} -> {:picked, %{design: line}}
-        :revise -> {:revise, %{}}
+    if revision_attempted?(ctx) do
+      {:result_unknown, %{reason: "check the interrupted design revision launch"}}
+    else
+      with "/" <> _ = tree <- get_in(ctx.record, [:fields, "Worktree"]),
+           {:error, :enoent} <- File.lstat(tree) do
+        case Design.decision(opts, ctx) do
+          {:picked, line} -> {:picked, %{design: line}}
+          :revise -> {:revise, %{}}
+          _ -> nil
+        end
+      else
         _ -> nil
       end
-    else
-      _ -> nil
     end
   end
 
   def observe(opts, %{from: :rebriefing} = ctx) do
     case job_result(opts, ctx, "briefer", "picked build", :phase_runner) do
-      {:result, result} -> {:brief_written, %{result: result}}
-      {:failure, event, reason} -> {event, %{reason: reason}}
-      :not_started -> phase_timeout(opts, ctx, "missing picked-build briefer receipt")
-      :waiting -> nil
+      {:result, result} ->
+        if recorded?(ctx, "briefer", result, "written"),
+          do: {:result_unknown, %{reason: "check the interrupted picked-design launch"}},
+          else: {:brief_written, %{result: result}}
+
+      {:failure, event, reason} ->
+        {event, %{reason: reason}}
+
+      :not_started ->
+        phase_timeout(opts, ctx, "missing picked-build briefer receipt")
+
+      :waiting ->
+        nil
     end
   end
 
@@ -95,9 +108,16 @@ defmodule Foreman.Runner.Drive do
   def observe(opts, %{from: :design_review} = ctx) do
     case job_result(opts, ctx, "reviewer", "mockups", :phase_runner) do
       {:result, result} ->
-        if recorded?(ctx, "reviewer", result, "findings"),
-          do: {:result_unknown, %{reason: "check whether the mockup findings round launched"}},
-          else: verdict(opts, ctx, result)
+        cond do
+          recorded?(ctx, "reviewer", result, "findings") ->
+            {:result_unknown, %{reason: "check whether the mockup findings round launched"}}
+
+          recorded?(ctx, "reviewer", result, "pass") ->
+            {:result_unknown, %{reason: "check whether the design question writer launched"}}
+
+          true ->
+            verdict(opts, ctx, result)
+        end
 
       {:failure, event, reason} ->
         {event, %{reason: reason}}
@@ -107,6 +127,26 @@ defmodule Foreman.Runner.Drive do
 
       :waiting ->
         nil
+    end
+  end
+
+  def observe(opts, %{from: :writing_design_question} = ctx) do
+    case job_result(opts, ctx, "writer", "design question", :phase_runner) do
+      {:result, result} -> {:design_question_written, %{result: result}}
+      {:failure, event, reason} -> {event, %{reason: reason}}
+      :not_started -> {:result_unknown, %{reason: "missing design question writer receipt"}}
+      :waiting -> nil
+    end
+  end
+
+  def observe(opts, %{from: :filing_design_question} = ctx) do
+    with %{"round" => round, "inputs" => inputs} = agent <- Design.writer(ctx.record.phase_runner),
+         path = Packet.result(ctx, "writer", round, inputs),
+         {:open, id} <- Design.draft_status(ctx.record.phase_runner, path),
+         true <- Design.confirmed_question?(opts, ctx, id) do
+      {:design_question_open, %{design_question: id, result: %{path: path, agent: agent}}}
+    else
+      _ -> {:result_unknown, %{reason: "check the recorded design question filing or retirement"}}
     end
   end
 
@@ -169,6 +209,7 @@ defmodule Foreman.Runner.Drive do
   def observe(opts, %{from: :writing_pr, record: %{stage: %{"from" => "try-it"}}} = ctx) do
     case try_head(opts, ctx) do
       {:ok, _} -> observe_pr_writer(opts, ctx)
+      :stale -> {:routing_requires_review, %{}}
       {:error, reason} -> {:no_row, %{reason: reason}}
     end
   end
@@ -204,6 +245,15 @@ defmodule Foreman.Runner.Drive do
   def observe(opts, ctx), do: Integration.observe(opts, ctx)
 
   defp observe_pr_writer(opts, ctx) do
+    if Enum.any?(ctx.record.phase_runner, &publish_review_required?/1),
+      do: {:routing_requires_review, %{}},
+      else: observe_publish_result(opts, ctx)
+  end
+
+  defp publish_review_required?(row),
+    do: match?(%{"kind" => "result", "worker" => "writer", "outcome" => "review-required"}, row)
+
+  defp observe_publish_result(opts, ctx) do
     case job_result(opts, ctx, "writer", "publish", :phase_runner) do
       {:result, result} ->
         cond do
@@ -211,8 +261,7 @@ defmodule Foreman.Runner.Drive do
             {:result_unknown, %{reason: "result unknown: check publication for #{ctx.ticket}"}}
 
           ctx.record.stage["to"] == "build" and not may_still_skip_review?(opts, ctx) ->
-            {:no_row,
-             %{reason: "review routing or visibility no longer allows publishing without review"}}
+            {:routing_requires_review, %{}}
 
           true ->
             {:pr_written, %{result: result}}
@@ -223,7 +272,8 @@ defmodule Foreman.Runner.Drive do
 
       :not_started ->
         if ctx.record.stage["from"] == "try-it",
-          do: phase_timeout(opts, ctx, "try-it passed but the table did not start a PR writer")
+          do:
+            {:result_unknown, %{reason: "no PR writer receipt after the try-it publish attempt"}}
 
       :waiting ->
         nil
@@ -516,7 +566,17 @@ defmodule Foreman.Runner.Drive do
          :ok <- Design.verify_fills(result.text, line),
          {:ok, %{"Build name" => name, "Branch" => branch}} <- Packet.fields(ctx),
          {:ok, _} <- record_result(opts, ctx, "briefer", result, "written") do
-      launch(opts, ctx, ["prepare", ctx.ticket, "--name", name, "--branch", branch]) |> done()
+      launch(opts, ctx, [
+        "prepare",
+        ctx.ticket,
+        "--name",
+        name,
+        "--branch",
+        branch,
+        "--from",
+        result.path
+      ])
+      |> done()
     else
       error ->
         failure(
@@ -527,12 +587,20 @@ defmodule Foreman.Runner.Drive do
   end
 
   def run({:launch_design_round, _}, ctx, opts) do
-    with :revise <- Design.decision(opts, ctx),
+    with false <- revision_attempted?(ctx),
+         {:ok, ["--supersedes", _]} <- Design.filing_args(opts, ctx),
          {:ok, %{"Build name" => name, "Branch" => branch}} <- Packet.fields(ctx),
-         {:ok, path} <- previous_mockup_fills(ctx) do
+         {:ok, path} <- previous_mockup_fills(ctx),
+         {:ok, _} <-
+           runner(opts, ctx, "result", %{
+             "worker" => "design-revision",
+             "path" => path,
+             "outcome" => "attempted"
+           }) do
       launch(opts, ctx, ["go", ctx.ticket, "--name", name, "--branch", branch, "--from", path])
       |> done()
     else
+      true -> {:error, {:result_unknown, "check the interrupted design revision launch"}}
       _ -> {:error, {:agent_failed, "no verified prior mockup fills for the requested revision"}}
     end
   end
@@ -613,13 +681,76 @@ defmodule Foreman.Runner.Drive do
     end
   end
 
-  def run({:start_design_question_writer, _} = effect, ctx, opts) do
-    with %{result: result} <- ctx.data,
-         :ok <- unchanged(result),
+  def run({:start_design_question_writer, _}, ctx, opts) do
+    result = ctx.data.result
+
+    with :ok <- unchanged(result),
+         {:ok, current} when current == ctx.data.head <- head(opts, ctx),
+         true <- ctx.record.fields["Tickets"] == ctx.ticket,
+         ["mockups", report, _loop, _brief, pack, pins] <- result.agent["inputs"],
+         true <- reviewed_images?(ctx, report, pins),
+         {:ok, _} <- Design.filing_args(opts, ctx),
          {:ok, _} <- record_result(opts, ctx, "reviewer", result, "pass") do
-      Effects.Unavailable.run(effect, ctx, nil)
+      inputs = ["design question", report, pins, result.path, pack]
+      start_worker(opts, ctx, "writer", next_round(ctx, "writer"), current, inputs)
     else
-      error -> failure(error, {:not_implemented, :start_design_question_writer})
+      error ->
+        failure(error, {:agent_failed, "cannot verify the reviewed design question inputs"})
+    end
+  end
+
+  def run({:file_design_question, _}, %{data: %{result: result}} = ctx, opts) do
+    expected = result.agent["head"]
+
+    with ["design question", report, pins | _] <- result.agent["inputs"],
+         :writing <- Design.draft_status(ctx.record.phase_runner, result.path),
+         true <- ctx.record.fields["Tickets"] == ctx.ticket,
+         {:ok, ^expected} <- head(opts, ctx),
+         true <- reviewed_images?(ctx, report, pins),
+         :ok <- unchanged(result),
+         {:ok, supersedes} <- Design.filing_args(opts, ctx),
+         {:ok, _} <- record_result(opts, ctx, "writer", result, "design-filing") do
+      args = [ctx.ticket, "--draft", result.path, "--report", report] ++ supersedes
+
+      with {:ok, %{stdout: stdout}} <- script(opts, ctx, "file-design-question.py", args),
+           {:ok, %{"ticket" => ticket, "id" => id, "status" => "open"}} when ticket == ctx.ticket <-
+             JSON.decode(stdout),
+           true <- Design.confirmed_question?(opts, ctx, id),
+           {:ok, _} <- record_result(opts, ctx, "writer", result, "design-open:" <> id) do
+        {:ok, []}
+      else
+        {:failed, %{stderr: error}} ->
+          {:error, {:agent_failed, "file_design_question: #{String.trim(error)}"}}
+
+        _ ->
+          {:error, {:result_unknown, "file_design_question did not confirm an open question"}}
+      end
+    else
+      error ->
+        failure(error, {:agent_failed, "file_design_question inputs could not be verified"})
+    end
+  end
+
+  def run({:retire_design_round, _}, %{data: %{design_question: id, result: result}} = ctx, opts) do
+    expected = result.agent["head"]
+
+    with {:open, ^id} <- Design.draft_status(ctx.record.phase_runner, result.path),
+         true <- ctx.record.fields["Tickets"] == ctx.ticket,
+         {:ok, ^expected} <- head(opts, ctx),
+         true <- Design.confirmed_question?(opts, ctx, id),
+         {:ok, _} <- record_result(opts, ctx, "writer", result, "design-retiring"),
+         {:ok, _} <- closeout(opts, ctx, ["retire", ctx.ticket, "--design-round"]),
+         {:ok, %{"Retiring design tip" => ^expected, "Worktree" => "/" <> _ = tree}} <-
+           Packet.fields(ctx),
+         {:error, :enoent} <- File.lstat(tree),
+         {:ok, _} <- record_result(opts, ctx, "writer", result, "design-retired") do
+      {:ok, []}
+    else
+      {:failed, %{stderr: error}} ->
+        {:error, {:result_unknown, "retire_design_round: #{String.trim(error)}"}}
+
+      _ ->
+        {:error, {:result_unknown, "retire_design_round has no confirmed retirement"}}
     end
   end
 
@@ -753,8 +884,14 @@ defmodule Foreman.Runner.Drive do
     end
   end
 
-  def run({:start_pr_writer, _} = effect, %{from: :trying} = ctx, _opts),
-    do: Effects.Unavailable.run(effect, ctx, nil)
+  def run({:start_pr_writer, _}, %{from: :trying, data: %{result: result}} = ctx, opts) do
+    with :ok <- unchanged(result),
+         {:ok, current} when current == ctx.data.head <- head(opts, ctx) do
+      start_publish_writer(opts, ctx, current, [result.path])
+    else
+      error -> failure(error, {:agent_failed, "try-it evidence changed before PR writer start"})
+    end
+  end
 
   def run({:start_pr_writer, _}, ctx, opts),
     do: start_publish_writer(opts, ctx, ctx.data.head, [ctx.data.result.path])
@@ -774,6 +911,20 @@ defmodule Foreman.Runner.Drive do
         {:ok, _} ->
           {:ok, []}
 
+        {:failed, %{status: 1, stderr: "failed at gates " <> err}} ->
+          [first | _] = String.split(err, "\n", parts: 2)
+
+          if first ==
+               "#{ctx.record.fields["Branch"]}: no review recorded for this head; run review before publishing" do
+            with {:ok, _} <- record_result(opts, ctx, "writer", result, "review-required") do
+              {:error, :routing_requires_review}
+            else
+              _ -> {:error, {:result_unknown, "could not record the publish routing refusal"}}
+            end
+          else
+            {:ok, [], %{publish: :gate_failed}}
+          end
+
         {:failed, %{stderr: "failed at gates " <> _}} ->
           {:ok, [], %{publish: :gate_failed}}
 
@@ -789,6 +940,7 @@ defmodule Foreman.Runner.Drive do
           done(other)
       end
     else
+      :stale -> {:error, :routing_requires_review}
       error -> failure(error, error)
     end
   end
@@ -940,6 +1092,35 @@ defmodule Foreman.Runner.Drive do
     else
       error -> failure(error, error)
     end
+  end
+
+  defp reviewed_images?(ctx, report, pins) when is_binary(report) and is_binary(pins) do
+    with true <- Path.dirname(report) == Packet.dir(ctx),
+         true <- Path.basename(report) == Path.basename(ctx.record.fields["Report"] || ""),
+         true <- Path.dirname(pins) == Path.join(Packet.dir(ctx), "evidence"),
+         true <- Regex.match?(~r/\Arunner-presenter-\d+-result\.md\z/, Path.basename(pins)),
+         {:ok, reviewed} <- read_image_lines(report),
+         {:ok, [_ | _] = published} <- read_image_lines(pins) do
+      reviewed == published
+    else
+      _ -> false
+    end
+  end
+
+  defp reviewed_images?(_, _, _), do: false
+
+  defp read_image_lines(path) do
+    with {:ok, %{type: :regular, size: size}} when size <= 1_048_576 <- File.lstat(path),
+         {:ok, text} <- File.read(path),
+         true <- String.valid?(text) do
+      {:ok, text |> String.split(~r/\r?\n/) |> Enum.filter(&String.starts_with?(&1, "Image: "))}
+    end
+  end
+
+  defp revision_attempted?(ctx) do
+    Enum.any?(ctx.record.phase_runner, fn row ->
+      match?(%{"kind" => "result", "worker" => "design-revision", "outcome" => "attempted"}, row)
+    end)
   end
 
   defp previous_mockup_fills(ctx) do
@@ -1105,12 +1286,11 @@ defmodule Foreman.Runner.Drive do
   defp try_head(opts, ctx) do
     with "head " <> evidence <- ctx.record.stage["evidence"],
          [expected, _path] <- String.split(evidence, "; ", parts: 2),
-         {:ok, ^expected} <- head(opts, ctx) do
-      {:ok, expected}
+         true <- sha?(expected),
+         {:ok, current} <- head(opts, ctx) do
+      if current == expected, do: {:ok, expected}, else: :stale
     else
-      _ ->
-        {:error,
-         "head changed after try-it or its receipt is missing; review and try the current head"}
+      _ -> {:error, "try-it receipt or branch head could not be verified"}
     end
   end
 
@@ -1142,6 +1322,7 @@ defmodule Foreman.Runner.Drive do
          true <- recorded?(ctx, "presenter", %{path: path}, "presented") do
       :ok
     else
+      :stale -> :stale
       _ -> {:error, {:agent_failed, "no accepted try-it for the head being published"}}
     end
   end

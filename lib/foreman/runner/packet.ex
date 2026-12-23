@@ -24,12 +24,17 @@ defmodule Foreman.Runner.Packet do
   def result(ctx, worker, round),
     do: Path.join([dir(ctx), "evidence", "runner-#{worker}-#{round}-result.md"])
 
+  def result(ctx, "writer", round, ["design question" | _]),
+    do: Path.join(dir(ctx), "evidence/runner-writer-#{round}-result.json")
+
+  def result(ctx, worker, round, _inputs), do: result(ctx, worker, round)
+
   def last_result_round(ctx, "reviewer" = worker) do
     result_rounds(ctx, worker, dir(ctx), ~r/\Areview(?:-r(\d+))?\.md\z/)
   end
 
   def last_result_round(ctx, worker) do
-    pattern = Regex.compile!("\\Arunner-#{Regex.escape(worker)}-(\\d+)-result\\.md\\z")
+    pattern = Regex.compile!("\\Arunner-#{Regex.escape(worker)}-(\\d+)-result\\.(?:md|json)\\z")
     result_rounds(ctx, worker, Path.join(dir(ctx), "evidence"), pattern)
   end
 
@@ -67,7 +72,7 @@ defmodule Foreman.Runner.Packet do
   def write(ctx, worker, round, head, inputs) do
     path = packet_path(ctx, worker, round)
     folder = Path.dirname(path)
-    result = result(ctx, worker, round)
+    result = result(ctx, worker, round, inputs)
 
     text = """
     # #{worker} packet
@@ -109,9 +114,26 @@ defmodule Foreman.Runner.Packet do
       design
   end
 
-  defp instructions("writer", %{to: :writing_pr}) do
+  defp instructions("writer", %{to: :writing_design_question}) do
+    "Draft the pictured question as JSON with title, ask, design_options and optional " <>
+      "recommendation. In design_options write at least two named options, each mapping a change " <>
+      "name to its pinned after image and optional shared before (include a shared before only " <>
+      "on its first option). Use the reviewed report's pinned images exactly once and in order. " <>
+      "Use an empty changes map for an option requesting revision. Use plain language. " <>
+      "Draft only; do not file, answer or retire anything."
+  end
+
+  defp instructions("writer", %{to: :writing_pr, from: from}) do
+    try_it =
+      if from == :trying,
+        do:
+          " Use the supplied try-it result for the preview and recording. The visible PR " <>
+            "also needs the pr skill's final comparison and Captured line; use the build's " <>
+            "capture evidence, not the prototype's images.",
+        else: ""
+
     "Write `Title: <PR title>` on the first line, a blank line, then the complete Markdown PR body. " <>
-      "Use the pr skill, including its final attribution. Do not publish."
+      "Use the pr skill, including its final attribution. Do not publish." <> try_it
   end
 
   defp instructions("writer", %{to: :closing}),
