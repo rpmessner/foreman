@@ -153,6 +153,7 @@ defmodule Foreman.Runner.Records do
       recovery: nil,
       runner: [],
       phase_runner: [],
+      relays: %{},
       report: nil
     }
 
@@ -171,15 +172,12 @@ defmodule Foreman.Runner.Records do
   defp parse_line("- Runner: " <> line, log) do
     case JSON.decode(line) do
       {:ok, %{"kind" => kind} = entry} when kind in ["watch", "agent", "result"] ->
-        hold_runner = if log.hold, do: [entry | log.hold_runner], else: []
+        {:ok, add_runner(log, entry)}
 
-        {:ok,
-         %{
-           log
-           | runner: [entry | log.runner],
-             phase_runner: [entry | log.phase_runner],
-             hold_runner: hold_runner
-         }}
+      {:ok, %{"kind" => kind} = entry} when kind in ["relay_attempt", "relay_delivered"] ->
+        with {:ok, relays} <- replay_relay(log.relays, entry) do
+          {:ok, add_runner(%{log | relays: relays}, entry)}
+        end
 
       _ ->
         {:error, "invalid Runner line in loop.md"}
@@ -285,6 +283,53 @@ defmodule Foreman.Runner.Records do
   end
 
   defp parse_line(_, log), do: {:ok, log}
+
+  defp add_runner(log, entry) do
+    %{
+      log
+      | runner: [entry | log.runner],
+        phase_runner: [entry | log.phase_runner],
+        hold_runner: if(log.hold, do: [entry | log.hold_runner], else: [])
+    }
+  end
+
+  defp replay_relay(relays, %{"kind" => kind, "relay_id" => id, "terminal" => terminal} = entry)
+       when map_size(entry) == 4 and is_map_key(entry, "at") do
+    case {receipt_text?(id) and receipt_text?(terminal), relays[id], kind} do
+      {true, nil, "relay_attempt"} ->
+        {:ok, Map.put(relays, id, {:ambiguous, terminal})}
+
+      {true, {:ambiguous, ^terminal}, "relay_delivered"} ->
+        {:ok, Map.put(relays, id, {:delivered, terminal})}
+
+      _ ->
+        {:error, "invalid relay receipt history in loop.md"}
+    end
+  end
+
+  defp replay_relay(_relays, _entry), do: {:error, "invalid relay receipt in loop.md"}
+
+  defp receipt_text?(text) when is_binary(text),
+    do:
+      text != "" and text == String.trim(text) and not String.contains?(text, ["\r", "\n", <<0>>])
+
+  defp receipt_text?(_), do: false
+
+  def appended_runner?(repo, ticket, record, expected) do
+    path = loop_path(repo, ticket)
+    prefix = record.loop_bytes
+    prefix = if prefix == "" or String.ends_with?(prefix, "\n"), do: prefix, else: prefix <> "\n"
+    size = byte_size(prefix)
+
+    with true <- safe_parent?(Path.dirname(path)) and regular?(path),
+         {:ok, <<^prefix::binary-size(size), "- Runner: ", line::binary>>} <- File.read(path),
+         [json, ""] <- String.split(line, "\n"),
+         {:ok, %{"at" => _} = entry} <- JSON.decode(json) do
+      Map.delete(entry, "at") == expected
+    else
+      _ -> false
+    end
+  end
 
   defp unresolved_approval(
          %{pull: pull, head: head} = pin,
@@ -473,11 +518,24 @@ defmodule Foreman.Runner.Records do
   defp internal_state(state, log, opts), do: question_state(state, log, opts)
 
   defp question_state(state, log, opts) when state in [:designing, :building, :correcting] do
-    if not opts[:observe_only] and
-         Enum.any?(log.phase_runner, &answerer_agent?/1) do
-      {:asked, %{return_to: state}}
-    else
-      {state, %{}}
+    case !opts[:observe_only] && Enum.find(log.phase_runner, &answerer_agent?/1) do
+      %{"round" => round} = agent when is_integer(round) and round > 0 ->
+        id = "answerer-#{round}"
+        receipts = Enum.take_while(log.phase_runner, &(&1 != agent))
+        result = Enum.find(receipts, &match?(%{"kind" => "result", "worker" => "answerer"}, &1))
+        relay = Map.get(log.relays, id, :unsent)
+        question = %{agent: agent, id: id, result: result, relay: relay}
+
+        case relay do
+          {:delivered, _} -> {state, %{question: question}}
+          _ -> {:asked, %{return_to: state, question: question}}
+        end
+
+      agent when is_map(agent) ->
+        {:asked, %{return_to: state, question: :invalid}}
+
+      _ ->
+        {state, %{}}
     end
   end
 

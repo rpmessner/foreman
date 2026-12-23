@@ -118,12 +118,20 @@ defmodule Foreman.Runner.Hold do
 
   defp ask_kind(_), do: nil
 
-  defp ask_state(opts, ctx, id) do
+  def read_ask(opts, ctx, id) do
     ticket = ctx.ticket
 
     with kind when is_binary(kind) <- ask_kind(id),
          {:ok, %{"id" => ^id, "ticket" => ^ticket} = ask} <-
            Commands.docket(opts, ctx.repo, [kind, "show", id, "--json"]) do
+      {:ok, kind, ask}
+    else
+      _ -> :unverified
+    end
+  end
+
+  defp ask_state(opts, ctx, id) do
+    with {:ok, kind, ask} <- read_ask(opts, ctx, id) do
       case {kind, ask} do
         {"question", %{"status" => "answered"}} -> :resolved
         {"question", %{"status" => state}} when state in ["open", "needs_evidence"] -> :open

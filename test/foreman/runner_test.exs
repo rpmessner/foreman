@@ -1741,6 +1741,297 @@ defmodule Foreman.RunnerTest do
     end
   end
 
+  for {stage, state} <- [{"build", :building}, {"correct", :correcting}, {"design", :designing}] do
+    test "a cited answer is sent once and resumes #{stage}", ctx do
+      %{path: path} = question_fixture(ctx, unquote(stage))
+      opts = question_opts(ctx)
+      runner = start_supervised!({Runner, opts})
+      Runner.wake(runner, "[demo-1 question] Which parser?")
+      assert %{state: :asked} = view(runner, ctx)
+
+      message =
+        ~s([Answer to demo-1 question answerer-1] {"answer":"Use the parser.","citation":"brief.md#parser"})
+
+      finish_answerer(ctx, %{
+        outcome: "answered",
+        answer: "Use the parser.",
+        citation: "brief.md#parser"
+      })
+
+      respond(ctx.repo, %{
+        "hc send --json t9 #{message}" => %{started: true, status: "working", turn: 2}
+      })
+
+      assert %{state: :asked} = poll(runner)[ctx.repo].builds["demo-1"]
+      assert %{state: unquote(state)} = poll(runner)[ctx.repo].builds["demo-1"]
+      assert [attempt, send, delivered] = relay_calls(ctx.repo)
+      assert attempt =~ "loop_record.py runner demo-1 relay_attempt"
+      assert send == "hc send --json t9 #{message}"
+      assert delivered =~ "loop_record.py runner demo-1 relay_delivered"
+      assert File.read!(path) =~ ~s("kind": "relay_delivered")
+
+      :ok = stop_supervised!(Runner)
+      runner = start_supervised!({Runner, opts})
+      assert %{state: unquote(state)} = view(runner, ctx)
+      assert relay_calls(ctx.repo) == [attempt, send, delivered]
+    end
+  end
+
+  test "restart holds an attempted relay and never sends it again", ctx do
+    %{path: path} = question_fixture(ctx, "correct")
+    recovery_fixture(ctx, path)
+    runner = ask_parser(ctx)
+    finish_answerer(ctx, cited_answer())
+    assert poll(runner)[ctx.repo].builds["demo-1"].state == :asked
+    append_receipt(path, %{kind: "relay_attempt", relay_id: "answerer-1", terminal: "t9"})
+    assert %{state: :asked, question: %{relay: {:ambiguous, "t9"}}} = question_record(ctx)
+
+    assert {_, %{state: :held, cause: "result-unknown", return_to: :correcting}} =
+             restart_question(ctx)
+
+    assert [%{"state" => "correcting", "cause" => "result-unknown"}] = hold_entries(path)
+    assert relay_calls(ctx.repo) == []
+  end
+
+  test "an unconfirmed send leaves just the attempt, even across restart", ctx do
+    %{path: path} = question_fixture(ctx, "build")
+    recovery_fixture(ctx, path)
+    runner = ask_parser(ctx)
+    finish_answerer(ctx, cited_answer())
+    assert poll(runner)[ctx.repo].builds["demo-1"].state == :asked
+    # The stub logs the send but returns no positive acknowledgement.
+    assert %{state: :held, cause: "result-unknown", return_to: :building} =
+             poll(runner)[ctx.repo].builds["demo-1"]
+
+    assert [attempt, send] = relay_calls(ctx.repo)
+    assert attempt =~ "relay_attempt"
+    assert send =~ "hc send --json t9"
+    assert {_, %{state: :held}} = restart_question(ctx)
+    assert relay_calls(ctx.repo) == [attempt, send]
+  end
+
+  @owner_question "demo-q-0123456789abcdef"
+  test "only the answerer's Docket question can supply the owner's text after restart", ctx do
+    question_fixture(ctx, "build")
+    runner = ask_parser(ctx)
+    ask = owner_ask()
+    show = "docket question show #{@owner_question} --json"
+    finish_answerer(ctx, %{outcome: "owner", question_id: @owner_question}, %{show => ask})
+    assert relay_calls(ctx.repo) == []
+    assert %{question: %{result: nil, relay: :unsent}} = question_record(ctx)
+    assert poll(runner)[ctx.repo].builds["demo-1"].state == :asked
+
+    assert %{question: %{result: %{"outcome" => "owner:demo-q-0123456789abcdef:" <> _}}} =
+             question_record(ctx)
+
+    assert {runner, %{state: :asked}} = restart_question(ctx)
+    assert relay_calls(ctx.repo) == []
+
+    other = %{ask | id: "demo-q-1111111111111111", status: "answered", answer: %{write: "Not it"}}
+    respond(ctx.repo, %{"docket question ls --json" => [other, ask]})
+    assert poll(runner)[ctx.repo].builds["demo-1"].state == :asked
+    assert relay_calls(ctx.repo) == []
+
+    message =
+      ~S([Answer to demo-1 question answerer-1] {"answer":"Use streaming.\nKeep the CLI.","question_id":"demo-q-0123456789abcdef"})
+
+    respond(ctx.repo, %{
+      show => %{ask | status: "answered", answer: %{write: "Use streaming.\nKeep the CLI."}},
+      "hc send --json t9 #{message}" => %{started: true, status: "working", turn: 2}
+    })
+
+    assert %{state: :building} = poll(runner)[ctx.repo].builds["demo-1"]
+    assert [attempt, "hc send --json t9 " <> ^message, delivered] = relay_calls(ctx.repo)
+    assert attempt =~ "relay_attempt"
+    assert delivered =~ "relay_delivered"
+    assert %{state: :building, question: %{relay: {:delivered, "t9"}}} = question_record(ctx)
+  end
+
+  test "the loop alone rebuilds every answerer checkpoint", ctx do
+    %{path: path} = question_fixture(ctx, "design")
+    append_receipt(path, %{kind: "agent", worker: "answerer", round: 2, terminal: "t91"})
+
+    assert %{state: :asked, return_to: :designing, question: %{id: "answerer-2", result: nil}} =
+             question_record(ctx)
+
+    result = Path.join(Path.dirname(path), "evidence/runner-answerer-2-result.md")
+    owner = "owner:#{@owner_question}:" <> String.duplicate("a", 64)
+    append_receipt(path, %{kind: "result", worker: "answerer", path: result, outcome: owner})
+
+    assert %{state: :asked, question: %{result: %{"path" => ^result, "outcome" => ^owner}}} =
+             question_record(ctx)
+
+    append_receipt(path, %{kind: "relay_attempt", relay_id: "answerer-2", terminal: "t9"})
+    assert %{state: :asked, question: %{relay: {:ambiguous, "t9"}}} = question_record(ctx)
+
+    append_receipt(path, %{kind: "relay_delivered", relay_id: "answerer-2", terminal: "t9"})
+    assert %{state: :designing, question: %{relay: {:delivered, "t9"}}} = question_record(ctx)
+
+    append_receipt(path, %{kind: "relay_attempt", relay_id: "answerer-2", terminal: "t10"})
+
+    assert {:error, "invalid relay receipt history in loop.md"} =
+             Runner.Records.read(question_opts(ctx), ctx.repo, :driving)["demo-1"]
+  end
+
+  for change <- [:wrong_id, :wrong_ticket, :wrong_kind, :different_author, :malformed_id] do
+    @tag owner_change: change
+    test "owner result with #{change} holds without sending", ctx do
+      %{path: path} = question_fixture(ctx, "build")
+      recovery_fixture(ctx, path)
+      runner = ask_parser(ctx)
+      ask = %{owner_ask() | status: "answered", answer: %{write: "Wrong answer"}}
+
+      {id, ask} =
+        case ctx.owner_change do
+          :wrong_id -> {@owner_question, %{ask | id: "demo-q-9999999999999999"}}
+          :wrong_ticket -> {@owner_question, %{ask | ticket: "demo-2"}}
+          :wrong_kind -> {@owner_question, %{ask | kind: "confirm"}}
+          :different_author -> {@owner_question, %{ask | asked_by: %{address: "t8"}}}
+          :malformed_id -> {"--incorrect", %{ask | id: "--incorrect"}}
+        end
+
+      finish_answerer(ctx, %{outcome: "owner", question_id: id}, %{
+        "docket question show #{id} --json" => ask
+      })
+
+      assert %{state: :held, return_to: :building} = poll(runner)[ctx.repo].builds["demo-1"]
+      assert relay_calls(ctx.repo) == []
+    end
+  end
+
+  for bad <- [
+        :validator_rejects,
+        :rewritten_during_validation,
+        :different_round,
+        :wrong_worker_round,
+        :rewritten_after_validation
+      ] do
+    @tag bad_result: bad
+    test "#{bad} holds without sending", ctx do
+      %{path: path} = question_fixture(ctx, "build")
+      recovery_fixture(ctx, path)
+      runner = ask_parser(ctx)
+      result = finish_answerer(ctx, cited_answer())
+      validate = "validate_result.py answerer #{result}"
+
+      case ctx.bad_result do
+        :validator_rejects ->
+          respond(ctx.repo, %{validate => failed_reply(1, "bad result")})
+
+        :rewritten_during_validation ->
+          respond(ctx.repo, %{
+            validate => %{"$write" => [result, ~s({"outcome":"owner"})], "body" => cited_answer()}
+          })
+
+        :different_round ->
+          File.rename!(result, String.replace(result, "answerer-1-", "answerer-2-"))
+
+        :wrong_worker_round ->
+          respond(ctx.repo, %{"hc get t91 --json" => answerer_terminal("finished", "2")})
+
+        :rewritten_after_validation ->
+          assert poll(runner)[ctx.repo].builds["demo-1"].state == :asked
+
+          assert %{question: %{result: %{"path" => ^result, "outcome" => "answered:" <> _}}} =
+                   question_record(ctx)
+
+          bytes = JSON.encode!(%{cited_answer() | answer: "Changed answer"})
+          File.write!(result, bytes)
+          respond(ctx.repo, %{validate => %{"$raw" => bytes}})
+      end
+
+      assert %{state: :held, cause: "agent-failed", return_to: :building} =
+               poll(runner)[ctx.repo].builds["demo-1"]
+
+      assert relay_calls(ctx.repo) == []
+    end
+  end
+
+  for change <- [:finished, :changed_address, :replaced_process] do
+    @tag target_change: change
+    test "#{change} build terminal cannot receive a relay", ctx do
+      %{path: path} = question_fixture(ctx, "build")
+      recovery_fixture(ctx, path)
+      runner = ask_parser(ctx)
+      finish_answerer(ctx, cited_answer())
+      assert poll(runner)[ctx.repo].builds["demo-1"].state == :asked
+      terminal = question_terminal(ctx.repo)
+
+      case ctx.target_change do
+        :finished ->
+          respond(ctx.repo, %{"hc get t9 --json" => %{terminal | state: "finished"}})
+
+        :changed_address ->
+          File.write!(path, "- Terminal: t10\n", [:append])
+          respond(ctx.repo, %{"hc get t10 --json" => %{terminal | address: "t10"}})
+
+        :replaced_process ->
+          respond(ctx.repo, %{"hc get t9 --json" => %{terminal | pid: 1010}})
+      end
+
+      assert %{state: :held, cause: "agent-failed", return_to: :building} =
+               poll(runner)[ctx.repo].builds["demo-1"]
+
+      assert relay_calls(ctx.repo) == []
+    end
+  end
+
+  for priority <- [:hold, :stop, :ordinary] do
+    @tag relay_priority: priority
+    test "#{priority} wins over a result already ready to relay", ctx do
+      %{path: path} = question_fixture(ctx, "build")
+      recovery_fixture(ctx, path)
+      runner = ask_parser(ctx)
+      finish_answerer(ctx, cited_answer())
+      assert poll(runner)[ctx.repo].builds["demo-1"].state == :asked
+      id = "123456abcdef"
+
+      case ctx.relay_priority do
+        :hold ->
+          respond(ctx.repo, %{
+            "docket hold --list --json" => %{"demo-1" => %{reason: "Owner wait"}}
+          })
+
+        kind ->
+          pending(ctx, [%{id: id, ticket: "demo-1", kind: to_string(kind)}], %{
+            "instruct.py stop demo-1 #{id}" => %{
+              "$raw" => "done #{id} t9 state=live status=idle held\n"
+            }
+          })
+      end
+
+      assert %{state: :held, return_to: :building} = poll(runner)[ctx.repo].builds["demo-1"]
+      assert [%{"state" => "building"}] = hold_entries(path)
+      assert relay_calls(ctx.repo) == []
+    end
+  end
+
+  test "an instruction arriving during validation defers relay to the next owner-priority read",
+       ctx do
+    %{path: path} = question_fixture(ctx, "build")
+    recovery_fixture(ctx, path)
+    runner = ask_parser(ctx)
+    result = finish_answerer(ctx, cited_answer())
+    assert poll(runner)[ctx.repo].builds["demo-1"].state == :asked
+
+    instruction = %{id: "123456abcdef", ticket: "demo-1", kind: "ordinary"}
+
+    go_state =
+      Map.put(read_answers(ctx.repo)["go-state.py"], "pending_instructions", [instruction])
+
+    respond(ctx.repo, %{
+      "validate_result.py answerer #{result}" => %{
+        "$merge_answers" => %{"go-state.py" => go_state},
+        "$raw" => JSON.encode!(cited_answer())
+      }
+    })
+
+    assert %{state: :asked} = poll(runner)[ctx.repo].builds["demo-1"]
+    assert relay_calls(ctx.repo) == []
+    assert %{state: :held, return_to: :building} = poll(runner)[ctx.repo].builds["demo-1"]
+    assert relay_calls(ctx.repo) == []
+  end
+
   test "a question to a held build is ignored without starting an answerer", ctx do
     path = closed_pull_fixture(ctx)
     runner = start_supervised!({Runner, question_opts(ctx)})
@@ -1763,7 +2054,7 @@ defmodule Foreman.RunnerTest do
     Runner.wake(runner, "[demo-1 question] Which parser?")
     assert %{state: :asked, return_to: :building} = view(runner, ctx)
 
-    respond(ctx.repo, %{"hc get t91 --json" => %{address: "t91", state: "finished"}})
+    respond(ctx.repo, %{"hc get t91 --json" => answerer_terminal("finished")})
 
     assert %{state: :held, cause: "agent-failed", return_to: :building} =
              poll(runner)[ctx.repo].builds["demo-1"]
@@ -1900,13 +2191,12 @@ defmodule Foreman.RunnerTest do
     end
   end
 
-  test "stdin accepts the build's path form; result files never authorize a relay yet", ctx do
-    %{path: loop, packet: packet} = question_fixture(ctx, "build")
-    tree = Path.join(ctx.root, "worktree")
+  test "stdin accepts the build's path form; an unfinished or invalid result cannot relay", ctx do
+    %{packet: packet} = question_fixture(ctx, "build")
+    tree = ctx.repo
     file = Path.join([tree, "builds", "demo-1", "question.md"])
     File.mkdir_p!(Path.dirname(file))
     File.write!(file, "Which parser?\nThe brief should say.\n")
-    File.write!(loop, "- Worktree: #{tree}\n", [:append])
     {:ok, input} = StringIO.open("[demo-1 question] #{file}\n")
     runner = start_supervised!({Runner, Keyword.put(question_opts(ctx), :input, input)})
     assert_receive {:line, line}, 30_000
@@ -1923,14 +2213,14 @@ defmodule Foreman.RunnerTest do
     assert %{state: :asked} = view(runner, ctx)
 
     respond(ctx.repo, %{
-      "hc get t91 --json" => %{address: "t91", state: "finished"},
+      "hc get t91 --json" => answerer_terminal("finished"),
       "docket question ls --json" => [%{id: "demo-q-example", ticket: "demo-1", status: "open"}]
     })
 
     poll(runner)
-    assert %{state: :held, cause: "missing-rule"} = view(runner, ctx)
+    assert %{state: :held, cause: "agent-failed"} = view(runner, ctx)
     assert_receive {:line, line}
-    assert line =~ "skills validate_result.py answerer contract is unavailable"
+    assert line =~ "answerer result is invalid, changed, or for a different round"
     refute Enum.any?(calls(ctx.repo), &String.starts_with?(&1, "hc send"))
   end
 
@@ -4053,6 +4343,71 @@ defmodule Foreman.RunnerTest do
     })
   end
 
+  defp ask_parser(ctx) do
+    runner = start_supervised!({Runner, question_opts(ctx)})
+    Runner.wake(runner, "[demo-1 question] Which parser?")
+    assert %{state: :asked} = view(runner, ctx)
+    runner
+  end
+
+  defp question_record(ctx) do
+    assert {:ok, record} = Runner.Records.read(question_opts(ctx), ctx.repo, :driving)["demo-1"]
+    record
+  end
+
+  defp restart_question(ctx) do
+    :ok = stop_supervised!(Runner)
+    runner = start_supervised!({Runner, question_opts(ctx)})
+    {runner, view(runner, ctx)}
+  end
+
+  defp append_receipt(path, fields) do
+    entry = Map.put(fields, :at, "2026-12-19T21:51:01Z")
+    File.write!(path, "- Runner: " <> JSON.encode!(entry) <> "\n", [:append])
+  end
+
+  defp cited_answer,
+    do: %{outcome: "answered", answer: "Use the parser.", citation: "brief.md#parser"}
+
+  defp owner_ask do
+    %{
+      id: @owner_question,
+      kind: "text",
+      ticket: "demo-1",
+      status: "open",
+      answer: nil,
+      asked_by: %{address: "t91"}
+    }
+  end
+
+  defp relay_calls(repo) do
+    Enum.filter(
+      calls(repo),
+      &String.starts_with?(&1, ["hc send ", "loop_record.py runner demo-1 relay_"])
+    )
+  end
+
+  defp finish_answerer(ctx, result, extra \\ %{}) do
+    bytes = if is_binary(result), do: result, else: JSON.encode!(result)
+    name = "evidence/runner-answerer-1-result.md"
+    doc(ctx.repo, "demo-1", name, bytes)
+    path = Path.join([ctx.repo, "builds/demo-1", name])
+    File.cp!(@fixture, Path.join(ctx.opts[:dispatch], "validate_result.py"))
+
+    respond(
+      ctx.repo,
+      Map.merge(
+        %{
+          "hc get t91 --json" => answerer_terminal("finished"),
+          "validate_result.py answerer #{path}" => %{"$raw" => bytes}
+        },
+        extra
+      )
+    )
+
+    path
+  end
+
   defp question_opts(ctx) do
     Keyword.put(drive_opts(ctx), :clock, fn -> ~U[2026-12-19 21:51:00Z] end)
   end
@@ -4072,16 +4427,16 @@ defmodule Foreman.RunnerTest do
 
     File.write!(
       path,
-      "- Brief: #{brief}\n- Base SHA: #{@head}\n- Terminal: t9\n- Coordinator: t75\n",
+      "- Brief: #{brief}\n- Base SHA: #{@head}\n- Terminal: t9\n- Coordinator: t75\n- Worktree: #{ctx.repo}\n",
       [:append]
     )
 
     packet = Path.join(Path.dirname(path), "evidence/runner-answerer-1.md")
-    working = %{address: "t9", state: "live", status: %{state: "working"}, turn: 1}
+    working = question_terminal(ctx.repo)
 
     respond(ctx.repo, %{
       "hc get t9 --json" => working,
-      "hc get t91 --json" => %{working | address: "t91"},
+      "hc get t91 --json" => answerer_terminal("live"),
       "launch.py worker answerer demo-1 --round 1 --packet #{packet}" =>
         worker_reply("answerer", 1, "t91")
     })
@@ -4091,6 +4446,29 @@ defmodule Foreman.RunnerTest do
     File.write!(worker, "---\nx-house:\n  timeoutSeconds: 900\n---\n")
 
     %{path: path, packet: packet, brief: brief, ticket: ticket, spec: spec}
+  end
+
+  defp answerer_terminal(state, round \\ "1") do
+    %{
+      address: "t91",
+      state: state,
+      status: %{state: "working"},
+      turn: 1,
+      labels: %{"ticket" => "demo-1", "runner.worker" => "answerer", "runner.round" => round}
+    }
+  end
+
+  defp question_terminal(repo) do
+    %{
+      address: "t9",
+      state: "live",
+      status: %{state: "working"},
+      turn: 1,
+      cwd: repo,
+      pid: 1009,
+      created_ms: 1234,
+      labels: %{ticket: "demo-1"}
+    }
   end
 
   defp research_fixture(ctx, status, questions, labels \\ ["wayfinder:research"]) do
