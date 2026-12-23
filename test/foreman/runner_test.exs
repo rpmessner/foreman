@@ -556,6 +556,12 @@ defmodule Foreman.RunnerTest do
 
     assert [%{"body" => body, "discovered_from" => "demo-1", "type" => "bug"}] = bugs(ctx.repo)
     assert body =~ "build → integrate"
+
+    assert "Foreman disagreement: demo-1, stage log index 1, 2026-12-19T21:52:00Z" in String.split(
+             body,
+             "\n"
+           )
+
     assert String.ends_with?(body, "## Visual change\nNo\n")
 
     assert Regex.scan(~r/^## .+$/m, body) |> List.flatten() ==
@@ -574,6 +580,92 @@ defmodule Foreman.RunnerTest do
     _ = Runner.snapshot(start_supervised!({Runner, ctx.opts}))
     assert length(bugs(ctx.repo)) == 1
     assert Enum.count(calls(ctx.repo), &String.starts_with?(&1, "docket new ")) == 1
+  end
+
+  for status <- ["retitled", "closed", "retitled and closed"] do
+    test "a disagreement is not refiled after it is #{status}", ctx do
+      {scratch, opts, ticket, path} = live_disagreement(ctx)
+      runner = start_supervised!({Runner, opts})
+      _ = Runner.snapshot(runner)
+
+      log(path, "build", "integrate", "merge verified on the base branch")
+      _ = poll(runner)
+      assert [%{"id" => bug, "discovered_from" => ^ticket}] = docket_bugs(scratch)
+      assert [%{"agree" => false}] = watch_lines(path)
+
+      if unquote(status) != "closed" do
+        assert %{"title" => "Retitled disagreement"} =
+                 scratch_docket!(scratch, ["update", bug, "--title", "Retitled disagreement"])
+      end
+
+      if unquote(status) != "retitled" do
+        assert %{"status" => "closed"} =
+                 scratch_docket!(scratch, ["close", bug, "--reason", "Verified in scratch"])
+      end
+
+      counts =
+        for _ <- 1..2 do
+          _ = poll(runner)
+          length(docket_bugs(scratch))
+        end
+
+      :ok = stop_supervised!(Runner)
+      _ = Runner.snapshot(start_supervised!({Runner, opts}))
+      assert counts ++ [length(docket_bugs(scratch))] == [1, 1, 1]
+      assert %{"valid" => true} = scratch_docket!(scratch, ["check"])
+    end
+  end
+
+  test "a later disagreement for the same build files its own bug", ctx do
+    {scratch, opts, ticket, path} = live_disagreement(ctx)
+    runner = start_supervised!({Runner, opts})
+    _ = Runner.snapshot(runner)
+
+    log(path, "build", "integrate", "merge verified on the base branch")
+    _ = poll(runner)
+    assert [%{"id" => first, "discovered_from" => ^ticket}] = docket_bugs(scratch)
+    scratch_docket!(scratch, ["update", first, "--title", "Retitled disagreement"])
+
+    log(path, "integrate", "end", "merge verified on the base branch")
+    _ = poll(runner)
+    assert [%{"agree" => false}, %{"agree" => false}] = watch_lines(path)
+    assert [next] = Enum.reject(docket_bugs(scratch), &(&1["id"] == first))
+    assert next["discovered_from"] == ticket
+    assert next["title"] == "Foreman disagreed on #{ticket} stage change 3 (2026-12-19T21:52:00Z)"
+  end
+
+  test "a bug discovered from a different ticket does not suppress filing", ctx do
+    {scratch, opts, ticket, path} = live_disagreement(ctx)
+
+    %{"id" => other} =
+      scratch_docket!(scratch, ["new", "Other build", "--body", legacy_ticket_body()])
+
+    copied_marker = "Foreman disagreement: #{ticket}, stage log index 1, 2026-12-19T21:52:00Z"
+    body = legacy_ticket_body() <> "\n## Details\n#{copied_marker}\n"
+    %{"id" => foreign_bug} = seed_disagreement(scratch, other, "Another disagreement", body)
+    runner = start_supervised!({Runner, opts})
+    _ = Runner.snapshot(runner)
+
+    log(path, "build", "integrate", "merge verified on the base branch")
+    _ = poll(runner)
+    assert [filed] = Enum.reject(docket_bugs(scratch), &(&1["id"] == foreign_bug))
+    assert filed["discovered_from"] == ticket
+
+    assert filed["title"] ==
+             "Foreman disagreed on #{ticket} stage change 2 (2026-12-19T21:52:00Z)"
+  end
+
+  test "an old disagreement with the exact title still counts as filed", ctx do
+    {scratch, opts, ticket, path} = live_disagreement(ctx)
+    title = "Foreman disagreed on #{ticket} stage change 2 (2026-12-19T21:52:00Z)"
+    %{"id" => old_bug} = seed_disagreement(scratch, ticket, title, legacy_ticket_body())
+    runner = start_supervised!({Runner, opts})
+    _ = Runner.snapshot(runner)
+
+    log(path, "build", "integrate", "merge verified on the base branch")
+    _ = poll(runner)
+    assert [%{"agree" => false}] = watch_lines(path)
+    assert [%{"id" => ^old_bug}] = docket_bugs(scratch)
   end
 
   test "only watching records coordinator changes and never consults the pickup queue", ctx do
@@ -5295,6 +5387,77 @@ defmodule Foreman.RunnerTest do
   defp respond(repo, changes), do: answers(repo, Map.merge(read_answers(repo), changes))
 
   defp bugs(repo), do: Enum.filter(read_answers(repo)["docket ls --json"], &(&1["type"] == "bug"))
+
+  defp legacy_ticket_body do
+    """
+    ## For you
+    Scratch ticket.
+
+    ## Why now
+    Reproduce a watcher disagreement.
+
+    ## Touches
+    Scratch tickets and build history.
+
+    ## Leaves alone
+    Real tickets and builds.
+
+    ## How to check
+    Poll the watcher.
+
+    ## Risk or cost
+    None outside this scratch repo.
+
+    ## Visual change
+    No
+    """
+  end
+
+  defp live_disagreement(ctx) do
+    home = Path.join(ctx.root, "home")
+
+    env = [
+      {"HOME", home},
+      {"XDG_CONFIG_HOME", Path.join(home, ".config")},
+      {"XDG_DATA_HOME", Path.join(home, ".local/share")}
+    ]
+
+    env =
+      env ++ for({key, _} <- System.get_env(), String.starts_with?(key, "GIT_"), do: {key, nil})
+
+    scratch = [cd: ctx.repo, env: env, stderr_to_stdout: true]
+    assert {_, 0} = System.cmd("git", ["init", "-q"], scratch)
+    File.rm!(Path.join(ctx.repo, "docket.toml"))
+    scratch_docket!(scratch, ["init", "--prefix", "demo"])
+    %{"id" => ticket} = scratch_docket!(scratch, ["new", "Build", "--body", legacy_ticket_body()])
+    doc(ctx.repo, ticket, "loop.md", "# Loop: #{ticket}\n")
+    path = Path.join([ctx.repo, "builds", ticket, "loop.md"])
+    respond(ctx.repo, %{"$live_docket_tickets" => true})
+    log(path, "prepare", "build", "pi build started")
+    opts = Keyword.update!(ctx.opts, :command, &Keyword.put(&1, :env, env))
+    {scratch, opts, ticket, path}
+  end
+
+  defp docket_bugs(scratch), do: scratch_docket!(scratch, ["ls", "--type", "bug"])
+
+  defp seed_disagreement(scratch, ticket, title, body) do
+    scratch_docket!(scratch, [
+      "new",
+      title,
+      "--type",
+      "bug",
+      "--discovered-from",
+      ticket,
+      "--body",
+      body
+    ])
+  end
+
+  defp scratch_docket!(scratch, args) do
+    {output, status} = System.cmd("docket", args ++ ["--json"], scratch)
+    assert status == 0, "docket #{hd(args)} exited #{status}: #{output}"
+    JSON.decode!(output)
+  end
 
   defp read_answers(repo), do: repo |> Path.join("answers.json") |> File.read!() |> JSON.decode!()
 

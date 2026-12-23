@@ -2,7 +2,7 @@
 id: fm-0v5.25
 title: "Stale pin makes the watcher file false disagreement bugs"
 type: bug
-status: in_progress
+status: closed
 priority: 0
 parent: fm-0v5
 blocked_by: []
@@ -11,9 +11,9 @@ supersedes: []
 discovered_from: null
 labels: []
 created: 2026-12-23
-closed: null
-close_reason: null
-stage: "review"
+closed: 2026-12-23
+close_reason: "PR 29 merged: a watcher with a stale table skips comparisons with one notice, no watch line and no bug; generator check warns on live drift; mix precommit ok, 311 tests serial. Built release discovery with a stale table not exercised in scratch (guard refusal, waived)."
+stage: "end"
 ---
 
 ## For you
