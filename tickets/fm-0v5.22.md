@@ -2,7 +2,7 @@
 id: fm-0v5.22
 title: "Finish an interrupted owner resume by replaying done"
 type: task
-status: in_progress
+status: closed
 priority: 1
 parent: fm-0v5
 blocked_by: []
@@ -11,9 +11,9 @@ supersedes: []
 discovered_from: null
 labels: []
 created: 2026-12-22
-closed: null
-close_reason: null
-stage: "review"
+closed: 2026-12-22
+close_reason: "PR 25 merged (dbd8bd899556ee0ddfde2da1b4f4d9a63cca03cd); mix precommit passed on the published tree; an interrupted owner resume is finished once on restart"
+stage: "end"
 ---
 
 ## For you
