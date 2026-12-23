@@ -2,7 +2,7 @@
 id: fm-0v5.27
 title: "Watcher files a false bug when the live factory table is unreadable"
 type: bug
-status: in_progress
+status: closed
 priority: 2
 parent: fm-0v5
 blocked_by: []
@@ -11,9 +11,9 @@ supersedes: []
 discovered_from: null
 labels: []
 created: 2026-12-23
-closed: null
-close_reason: null
-stage: "review"
+closed: 2026-12-23
+close_reason: "PR 31 merged: the watcher waits (one notice, cursor kept) when the live factory file is unreadable and compares the same moves once it is readable; mix precommit ok. Serial suite not run."
+stage: "end"
 ---
 
 ## For you
