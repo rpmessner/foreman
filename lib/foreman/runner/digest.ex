@@ -6,6 +6,11 @@ defmodule Foreman.Runner.Digest do
   def install(opts), do: Keyword.put(opts, :digest_latch, :atomics.new(1, []))
 
   def matches?(opts) do
+    live_status(opts) != :unavailable and
+      :atomics.get(Keyword.fetch!(opts, :digest_latch), 1) == 0
+  end
+
+  def live_status(opts) do
     latch = Keyword.fetch!(opts, :digest_latch)
     path = Path.join([Keyword.fetch!(opts, :skills_checkout), "factory", "factory.yaml"])
     compiled = BuildMachine.digest()
@@ -17,14 +22,14 @@ defmodule Foreman.Runner.Digest do
         if live != compiled and :atomics.compare_exchange(latch, 1, 0, 1) == :ok do
           Lines.output(
             opts,
-            "foreman: factory digest changed (compiled #{compiled}, live #{live}); no new builds until restart with the new pin"
+            "foreman: factory digest changed (compiled #{compiled}, live #{live}); watch comparisons skipped while different; no new builds until restart with the new pin"
           )
         end
 
-        :atomics.get(latch, 1) == 0
+        if live == compiled, do: :matches, else: :stale
 
       {:error, _} ->
-        false
+        :unavailable
     end
   end
 end

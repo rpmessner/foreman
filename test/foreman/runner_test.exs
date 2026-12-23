@@ -331,6 +331,48 @@ defmodule Foreman.RunnerTest do
            ]
   end
 
+  test "watch skips every stale move once without filing bugs or replaying the gaps", ctx do
+    first = new_watch_loop(ctx.repo, "demo-1", [])
+    runner = start_supervised!({Runner, ctx.opts})
+    _ = Runner.snapshot(runner)
+
+    factory = Path.join(ctx.root, "factory/factory.yaml")
+    compiled_contents = File.read!(factory)
+    live_contents = compiled_contents <> "\n# scratch change\n"
+    File.write!(factory, live_contents)
+
+    log(first, "start", "select", "Go ticket selected", "launch.py go --name demo-1-build")
+    _ = poll(runner)
+    append_stage(first, "select", "prepare", "worktree prepared")
+    _ = poll(runner)
+    append_stage(first, "prepare", "build", "pi build started")
+    _ = poll(runner)
+
+    second = new_watch_loop(ctx.repo, "demo-2", [])
+    log(second, "start", "select", "Go ticket selected", "launch.py go --name demo-2-build")
+    _ = poll(runner)
+    append_stage(second, "select", "prepare", "worktree prepared")
+    _ = poll(runner)
+
+    assert watch_lines(first) == []
+    assert watch_lines(second) == []
+    assert bugs(ctx.repo) == []
+
+    assert_received {:line, "foreman: factory digest changed " <> notice}
+    assert notice =~ "compiled #{Foreman.BuildMachine.digest()}"
+    assert notice =~ "live #{Base.encode16(:crypto.hash(:sha256, live_contents), case: :lower)}"
+    assert notice =~ "watch comparisons skipped"
+    refute_received {:line, "foreman: factory digest changed " <> _}
+
+    File.write!(factory, compiled_contents)
+    _ = poll(runner)
+    append_stage(second, "prepare", "build", "pi build started")
+    _ = poll(runner)
+    assert watch_lines(first) == []
+    assert [%{"from" => "prepare", "agree" => true}] = watch_lines(second)
+    assert bugs(ctx.repo) == []
+  end
+
   test "watch uses the approval head explicitly recorded by closeout.py approved", ctx do
     assert %{"agree" => true, "runner_to" => "integrate", "facts" => facts} =
              watch_skills_merge(ctx, %{

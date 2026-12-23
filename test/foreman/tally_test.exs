@@ -128,6 +128,27 @@ defmodule Foreman.TallyTest do
     assert report =~ "runner watch: 60 agree, 1 disagree (1 with no matching row)"
   end
 
+  test "a gap in watch coverage cannot count a build or change the agreement streak", ctx do
+    assert {_, 0} = System.cmd("git", ["init", "--quiet", ctx.repo])
+
+    dispatch =
+      Path.join(System.fetch_env!("FOREMAN_SKILLS_CHECKOUT"), "skills/dispatch/scripts")
+
+    opts = Keyword.put(ctx.opts, :dispatch, dispatch)
+
+    for day <- 1..9 do
+      fixture(ctx.repo, "demo-#{day}", day, if(day == 5, do: :disagree, else: :agree))
+    end
+
+    fixture(ctx.repo, "demo-gap", 10, :gap)
+
+    assert {:ok, report} = Tally.run(opts, ctx.repo)
+    assert report =~ "followed from select to end: 9 of 10"
+    assert report =~ "last 5 agreed: no (4 of 5 consecutive followed builds)"
+    assert report =~ "runner watch: 88 agree, 1 disagree (1 with no matching row)"
+    assert report =~ "Phase W bar: not met"
+  end
+
   defp fixture(repo, ticket, day, outcome, options \\ []) do
     path = Path.join([repo, "builds", ticket, "loop.md"])
     File.mkdir_p!(Path.dirname(path))
@@ -161,6 +182,7 @@ defmodule Foreman.TallyTest do
 
         case outcome do
           :partway when index < 2 -> [line("Stage log", stage)]
+          :gap when index == 2 -> [line("Stage log", stage)]
           _ -> [line("Stage log", stage), line("Runner", watch)]
         end
       end)
