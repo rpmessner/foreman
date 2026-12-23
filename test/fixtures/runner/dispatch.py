@@ -22,6 +22,10 @@ if name == "loop_record.py" and args[:1] == ["runner"]:
         record.write("- Runner: " + json.dumps(entry) + "\n")
     print(f"{ticket}: runner {kind}")
     sys.exit(0)
+if name == "validate_result.py" and args[:1] == ["answerer-packet"]:
+    # The packet check has no canned answer: run the real skills validator.
+    real = Path(os.environ["FOREMAN_SKILLS_CHECKOUT"], "skills/dispatch/scripts", name)
+    os.execvp("python3", ["python3", "-I", str(real), *args])
 with open("answers.json", encoding="utf-8") as stream:
     answers = json.load(stream)
 if (answers.get("$live_docket_tickets") and name == "docket"

@@ -2053,7 +2053,30 @@ defmodule Foreman.RunnerTest do
       assert %{state: :asked, return_to: unquote(state)} = view(runner, ctx)
 
       text = File.read!(packet)
-      for input <- [brief, ticket, spec, "Which parser should I use?"], do: assert(text =~ input)
+      refute text =~ "Relay target:"
+
+      assert JSON.decode!(text) == %{
+               "ticket" => "demo-1",
+               "round" => 1,
+               "head" => @head,
+               "result" => Path.join(Path.dirname(packet), "runner-answerer-1-result.md"),
+               "question" => "Which parser should I use?",
+               "inputs" => [brief, ticket, spec],
+               "relay_target" => %{
+                 "address" => "t9",
+                 "cwd" => ctx.repo,
+                 "pid" => 1009,
+                 "created_ms" => 1234
+               }
+             }
+
+      validator =
+        Path.join([
+          System.fetch_env!("FOREMAN_SKILLS_CHECKOUT"),
+          "skills/dispatch/scripts/validate_result.py"
+        ])
+
+      assert {_, 0} = System.cmd("python3", ["-I", validator, "answerer-packet", packet])
 
       assert Enum.filter(calls(ctx.repo), &String.starts_with?(&1, "launch.py worker answerer")) ==
                [
@@ -2142,8 +2165,19 @@ defmodule Foreman.RunnerTest do
     assert %{question: %{result: nil, relay: :unsent}} = question_record(ctx)
     assert poll(runner)[ctx.repo].builds["demo-1"].state == :asked
 
-    assert %{question: %{result: %{"outcome" => "owner:demo-q-0123456789abcdef:" <> _}}} =
-             question_record(ctx)
+    assert %{
+             question: %{
+               result:
+                 %{
+                   "outcome" => "owner",
+                   "question_id" => @owner_question,
+                   "digest" => <<_::binary-size(64)>>
+                 } = receipt
+             }
+           } = question_record(ctx)
+
+    assert receipt |> Map.keys() |> Enum.sort() ==
+             ["at", "digest", "kind", "outcome", "path", "question_id", "worker"]
 
     assert {runner, %{state: :asked}} = restart_question(ctx)
     assert relay_calls(ctx.repo) == []
@@ -2176,11 +2210,28 @@ defmodule Foreman.RunnerTest do
              question_record(ctx)
 
     result = Path.join(Path.dirname(path), "evidence/runner-answerer-2-result.md")
-    owner = "owner:#{@owner_question}:" <> String.duplicate("a", 64)
-    append_receipt(path, %{kind: "result", worker: "answerer", path: result, outcome: owner})
+    digest = String.duplicate("a", 64)
 
-    assert %{state: :asked, question: %{result: %{"path" => ^result, "outcome" => ^owner}}} =
-             question_record(ctx)
+    append_receipt(path, %{
+      kind: "result",
+      worker: "answerer",
+      path: result,
+      outcome: "owner",
+      question_id: @owner_question,
+      digest: digest
+    })
+
+    assert %{
+             state: :asked,
+             question: %{
+               result: %{
+                 "path" => ^result,
+                 "outcome" => "owner",
+                 "question_id" => @owner_question,
+                 "digest" => ^digest
+               }
+             }
+           } = question_record(ctx)
 
     append_receipt(path, %{kind: "relay_attempt", relay_id: "answerer-2", terminal: "t9"})
     assert %{state: :asked, question: %{relay: {:ambiguous, "t9"}}} = question_record(ctx)
@@ -2253,8 +2304,18 @@ defmodule Foreman.RunnerTest do
         :rewritten_after_validation ->
           assert poll(runner)[ctx.repo].builds["demo-1"].state == :asked
 
-          assert %{question: %{result: %{"path" => ^result, "outcome" => "answered:" <> _}}} =
-                   question_record(ctx)
+          assert %{
+                   question: %{
+                     result:
+                       %{
+                         "path" => ^result,
+                         "outcome" => "answered",
+                         "digest" => <<_::binary-size(64)>>
+                       } = receipt
+                   }
+                 } = question_record(ctx)
+
+          refute Map.has_key?(receipt, "question_id")
 
           bytes = JSON.encode!(%{cited_answer() | answer: "Changed answer"})
           File.write!(result, bytes)
@@ -2268,10 +2329,18 @@ defmodule Foreman.RunnerTest do
     end
   end
 
-  for change <- [:finished, :changed_address, :replaced_process] do
+  for change <- [
+        :finished,
+        :changed_address,
+        :replaced_process,
+        :packet_without_target,
+        :packet_with_malformed_target,
+        :packet_for_another_round,
+        :packet_with_prose_target
+      ] do
     @tag target_change: change
     test "#{change} build terminal cannot receive a relay", ctx do
-      %{path: path} = question_fixture(ctx, "build")
+      %{path: path, packet: packet} = question_fixture(ctx, "build")
       recovery_fixture(ctx, path)
       runner = ask_parser(ctx)
       finish_answerer(ctx, cited_answer())
@@ -2288,6 +2357,19 @@ defmodule Foreman.RunnerTest do
 
         :replaced_process ->
           respond(ctx.repo, %{"hc get t9 --json" => %{terminal | pid: 1010}})
+
+        :packet_without_target ->
+          rewrite_packet(packet, &Map.delete(&1, "relay_target"))
+
+        :packet_with_malformed_target ->
+          rewrite_packet(packet, &put_in(&1, ["relay_target", "pid"], "1009"))
+
+        :packet_for_another_round ->
+          rewrite_packet(packet, &Map.put(&1, "round", 2))
+
+        :packet_with_prose_target ->
+          pin = packet |> File.read!() |> JSON.decode!() |> Map.fetch!("relay_target")
+          File.write!(packet, "# answerer packet\n\nRelay target: #{JSON.encode!(pin)}\n")
       end
 
       assert %{state: :held, cause: "agent-failed", return_to: :building} =
@@ -2523,7 +2605,9 @@ defmodule Foreman.RunnerTest do
     assert_receive {:line, line}, 30_000
     assert line =~ "AGENT answerer t91"
     assert %{state: :asked, return_to: :building} = view(runner, ctx)
-    assert File.read!(packet) =~ "> Which parser?\n> The brief should say."
+
+    assert %{"question" => "Which parser?\nThe brief should say.\n"} =
+             JSON.decode!(File.read!(packet))
 
     File.write!(
       Path.join(Path.dirname(packet), "runner-answerer-1-result.md"),
@@ -4884,7 +4968,7 @@ defmodule Foreman.RunnerTest do
 
   defp refute_answerer(repo) do
     refute Enum.any?(calls(repo), &String.starts_with?(&1, "launch.py worker answerer"))
-    refute File.exists?(Path.join(repo, "builds/demo-1/evidence/runner-answerer-1.md"))
+    refute File.exists?(Path.join(repo, "builds/demo-1/evidence/runner-answerer-1.json"))
   end
 
   defp change_during_question_read(repo, :mode) do
@@ -4930,6 +5014,10 @@ defmodule Foreman.RunnerTest do
   defp append_receipt(path, fields) do
     entry = Map.put(fields, :at, "2026-12-19T21:51:01Z")
     File.write!(path, "- Runner: " <> JSON.encode!(entry) <> "\n", [:append])
+  end
+
+  defp rewrite_packet(path, change) do
+    File.write!(path, path |> File.read!() |> JSON.decode!() |> change.() |> JSON.encode!())
   end
 
   defp cited_answer,
@@ -4997,7 +5085,7 @@ defmodule Foreman.RunnerTest do
       [:append]
     )
 
-    packet = Path.join(Path.dirname(path), "evidence/runner-answerer-1.md")
+    packet = Path.join(Path.dirname(path), "evidence/runner-answerer-1.json")
     working = question_terminal(ctx.repo)
 
     respond(ctx.repo, %{

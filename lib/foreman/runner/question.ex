@@ -5,6 +5,7 @@ defmodule Foreman.Runner.Question do
 
   @max_bytes 16_384
   @max_result 1_048_576
+  @receipt_fields ["worker", "path", "outcome", "digest", "question_id"]
   @invalid {:agent_failed, "answerer result is invalid, changed, or for a different round"}
   @wrong_target {:agent_failed,
                  "build terminal is not the live terminal pinned for this question"}
@@ -94,9 +95,9 @@ defmodule Foreman.Runner.Question do
          {:ok, row} <- JSON.decode(stdout),
          {:ok, ^row} <- JSON.decode(bytes),
          {:ok, ^bytes} <- result_bytes(path),
-         {:ok, outcome} <- outcome(row) do
+         {:ok, typed} <- outcome(row) do
       digest = Base.encode16(:crypto.hash(:sha256, bytes), case: :lower)
-      fields = %{"worker" => "answerer", "path" => path, "outcome" => "#{outcome}:#{digest}"}
+      fields = Map.merge(typed, %{"worker" => "answerer", "path" => path, "digest" => digest})
       {:ok, %{row: row, bytes: bytes, fields: fields}}
     else
       _ -> {:error, @invalid}
@@ -105,12 +106,12 @@ defmodule Foreman.Runner.Question do
 
   defp outcome(%{"outcome" => "answered", "answer" => a, "citation" => c} = row)
        when map_size(row) == 3 and is_binary(a) and is_binary(c) do
-    if nonblank?(a) and nonblank?(c), do: {:ok, "answered"}
+    if nonblank?(a) and nonblank?(c), do: {:ok, %{"outcome" => "answered"}}
   end
 
   defp outcome(%{"outcome" => "owner", "question_id" => id} = row)
        when map_size(row) == 2 and is_binary(id),
-       do: {:ok, "owner:#{id}"}
+       do: {:ok, %{"outcome" => "owner", "question_id" => id}}
 
   defp outcome(_row), do: :invalid
 
@@ -234,7 +235,7 @@ defmodule Foreman.Runner.Question do
   end
 
   defp matches_receipt(result, receipt) do
-    if result.fields == Map.take(receipt, ["worker", "path", "outcome"]),
+    if result.fields == Map.take(receipt, @receipt_fields),
       do: :ok,
       else: {:error, @invalid}
   end
@@ -282,10 +283,22 @@ defmodule Foreman.Runner.Question do
     round = ctx.record.question.agent["round"]
     path = Packet.packet_path(ctx, "answerer", round)
 
-    with true <- directory?(Path.dirname(path)),
-         {:ok, packet} <- read(path, @max_result),
-         [_, json] <- Regex.run(~r/^Relay target: (.+)$/m, packet),
-         {:ok, pin} <- JSON.decode(json),
+    ticket = ctx.ticket
+
+    with true <- is_integer(round) and directory?(Path.dirname(path)),
+         {:ok, bytes} <- read(path, @max_result),
+         {:ok, %{stdout: stdout}} <-
+           Commands.script(
+             opts,
+             ctx.repo,
+             "validate_result.py",
+             ["answerer-packet", path],
+             :read_only
+           ),
+         {:ok, %{"ticket" => ^ticket, "round" => ^round, "relay_target" => pin} = packet} <-
+           JSON.decode(stdout),
+         {:ok, ^packet} <- JSON.decode(bytes),
+         {:ok, ^bytes} <- read(path, @max_result),
          {:ok, ^pin} <- target(opts, ctx) do
       {:ok, pin}
     else

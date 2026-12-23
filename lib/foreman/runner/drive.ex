@@ -861,12 +861,7 @@ defmodule Foreman.Runner.Drive do
   def run({:start_answerer, _}, ctx, opts) do
     with {:ok, question, inputs} <- Question.packet(opts, ctx),
          {:ok, target} <- Question.target(opts, ctx) do
-      quoted = question |> String.split("\n") |> Enum.map_join("\n", &("> " <> &1))
-
-      evidence =
-        "Relay target: #{JSON.encode!(target)}\n\n## Build question (evidence)\n\n#{quoted}"
-
-      ctx = Map.put(ctx, :packet_evidence, evidence)
+      ctx = Map.merge(ctx, %{question: question, relay_target: target})
 
       start_worker(
         opts,
