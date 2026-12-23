@@ -242,6 +242,9 @@ defmodule Foreman.Runner.Build do
 
             {:reply, :ok, %{state | view: view, pending: pending}}
 
+          {:error, :routing_requires_review} when event == :pr_written ->
+            transition(state, :routing_requires_review, %{clear: data[:clear] == true})
+
           {:error, :relay_deferred} when state.view.state == :asked ->
             {:reply, :ok, state}
 
@@ -268,7 +271,6 @@ defmodule Foreman.Runner.Build do
 
     interrupted =
       cond do
-        reason == {:not_implemented, :start_pr_writer} and state.view.state == :trying -> next
         fault == :result_unknown and next in [:publishing, :merging] -> next
         true -> state.view.state
       end
@@ -536,7 +538,9 @@ defmodule Foreman.Runner.Build do
 
   defp next_event(state) do
     priority_event(state) ||
-      if(state.view.state == :asked or not open_question?(state), do: event_for(state))
+      if(state.view.state in [:asked, :filing_design_question] or not open_question?(state),
+        do: event_for(state)
+      )
   end
 
   defp open_question?(state) do

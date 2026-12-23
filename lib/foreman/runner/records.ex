@@ -1,6 +1,6 @@
 defmodule Foreman.Runner.Records do
   @moduledoc false
-  alias Foreman.Runner.{Commands, RepoFacts}
+  alias Foreman.Runner.{Commands, Design, Packet, RepoFacts}
 
   @research_reason "owner accepted the research results"
 
@@ -113,7 +113,7 @@ defmodule Foreman.Runner.Records do
          {:ok, text} <- File.read(path),
          {:ok, log} <- parse_log(text),
          fields = Foreman.Runner.Packet.fields_in(text),
-         {:ok, stage_state} <- stage_state(log, fields),
+         {:ok, stage_state} <- stage_state(log, fields, %{repo: repo, ticket: ticket}),
          {internal, question} <- internal_state(stage_state, log, opts),
          state = recovered_state(internal, log.recovery),
          {:ok, extra} <- current_facts(state, log, opts, repo, ticket, dir) do
@@ -359,20 +359,26 @@ defmodule Foreman.Runner.Records do
       )
   end
 
-  defp stage_state(%{stage: nil}, _fields), do: {:error, "no stage in loop.md"}
+  defp stage_state(%{stage: nil}, _fields, _ctx), do: {:error, "no stage in loop.md"}
 
-  defp stage_state(%{stage: %{"to" => "design"}} = log, fields) do
+  defp stage_state(%{stage: %{"to" => "design"}} = log, fields, ctx) do
     cond do
+      Enum.any?(log.phase_runner, fn row ->
+        match?(%{"kind" => "agent", "worker" => "briefer", "inputs" => ["picked build" | _]}, row)
+      end) ->
+        {:ok, :rebriefing}
+
+      writer = Design.writer(log.phase_runner) ->
+        draft = Packet.result(ctx, "writer", writer["round"], writer["inputs"])
+
+        case Design.draft_status(log.phase_runner, draft) do
+          :writing -> {:ok, :writing_design_question}
+          :retired -> {:ok, :design_pick}
+          _ -> {:ok, :filing_design_question}
+        end
+
       is_binary(fields["Retiring design tip"]) ->
-        if Enum.any?(
-             log.phase_runner,
-             &match?(
-               %{"kind" => "agent", "worker" => "briefer", "inputs" => ["picked build" | _]},
-               &1
-             )
-           ),
-           do: {:ok, :rebriefing},
-           else: {:ok, :design_pick}
+        {:ok, :design_pick}
 
       Enum.any?(log.phase_runner, fn
         %{"kind" => "agent", "worker" => "reviewer", "inputs" => ["mockups", report | _]}
@@ -389,10 +395,10 @@ defmodule Foreman.Runner.Records do
     end
   end
 
-  defp stage_state(%{stage: %{"to" => "end", "reason" => "owner abandoned"}}, _fields),
+  defp stage_state(%{stage: %{"to" => "end", "reason" => "owner abandoned"}}, _fields, _ctx),
     do: {:ok, :abandoned}
 
-  defp stage_state(%{stage: %{"to" => to}}, _fields) do
+  defp stage_state(%{stage: %{"to" => to}}, _fields, _ctx) do
     case Map.fetch(@stage_states, to) do
       :error -> {:error, "unknown stage in loop.md: #{to}"}
       ok -> ok

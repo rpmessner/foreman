@@ -17,7 +17,7 @@ defmodule Foreman.Runner.AgentResult do
   end
 
   defp read_started(opts, ctx, worker, round, %{"terminal" => address} = agent) do
-    path = Packet.result(ctx, worker, round)
+    path = Packet.result(ctx, worker, round, agent["inputs"])
 
     case Commands.terminal(opts, ctx.repo, address) do
       {:ok, %{"address" => ^address} = terminal} ->

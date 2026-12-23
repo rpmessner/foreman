@@ -52,12 +52,8 @@ defmodule Foreman.Runner.Design do
   defp initial(_opts, _ctx, _shown), do: {:error, "incomplete visible ticket record"}
 
   def decision(opts, ctx) do
-    with {:ok, questions} when is_list(questions) <-
-           Commands.docket(opts, ctx.repo, ["question", "ls", "--json"]) do
-      designs = Enum.filter(questions, &current_design?(&1, ctx.ticket))
-      superseded = MapSet.new(designs, & &1["supersedes"])
-
-      case Enum.reject(designs, &MapSet.member?(superseded, &1["id"])) do
+    with {:ok, current} <- current_questions(opts, ctx) do
+      case current do
         [] -> :none
         [%{"status" => "answered", "id" => id}] when is_binary(id) -> answer(opts, ctx, id)
         [%{"status" => status}] when status in ["open", "set_aside", "needs_evidence"] -> :open
@@ -66,6 +62,87 @@ defmodule Foreman.Runner.Design do
       end
     else
       _ -> :unknown
+    end
+  end
+
+  def filing_args(opts, ctx) do
+    with {:ok, %{"visual" => "yes", "labels" => labels}} <- ticket(opts, ctx.repo, ctx.ticket),
+         true <- is_list(labels) and "design" in labels,
+         {:ok, current} <- current_questions(opts, ctx) do
+      case current do
+        [] ->
+          {:ok, []}
+
+        [%{"status" => status}] when status in ["withdrawn", "absent"] ->
+          {:ok, []}
+
+        [%{"status" => "answered", "id" => id}] ->
+          if question_id?(id) and answer(opts, ctx, id) == :revise,
+            do: {:ok, ["--supersedes", id]},
+            else: {:error, :unverified_design_revision}
+
+        _ ->
+          {:error, :unverified_question_target}
+      end
+    else
+      _ -> {:error, :unverified_design_ticket}
+    end
+  end
+
+  def confirmed_question?(opts, ctx, id) do
+    with true <- question_id?(id),
+         {:ok, [%{"id" => ^id, "status" => status}]} when status in ["open", "answered"] <-
+           current_questions(opts, ctx),
+         {:ok, %{"id" => ^id, "ticket" => ticket, "kind" => "design", "status" => status}}
+         when ticket == ctx.ticket and status in ["open", "answered"] <-
+           Commands.docket(opts, ctx.repo, ["question", "show", id, "--json"]) do
+      true
+    else
+      _ -> false
+    end
+  end
+
+  def writer(records) do
+    Enum.find(records, fn row ->
+      match?(
+        %{
+          "kind" => "agent",
+          "worker" => "writer",
+          "round" => n,
+          "inputs" => ["design question" | _]
+        }
+        when is_integer(n) and n > 0,
+        row
+      )
+    end)
+  end
+
+  def draft_status(records, path) do
+    Enum.find_value(records, :writing, fn
+      %{"kind" => "result", "worker" => "writer", "path" => ^path, "outcome" => outcome} ->
+        case outcome do
+          "design-filing" -> :filing
+          "design-open:" <> id -> if question_id?(id), do: {:open, id}, else: :filing
+          "design-retiring" -> :retiring
+          "design-retired" -> :retired
+          _ -> nil
+        end
+
+      _ ->
+        nil
+    end)
+  end
+
+  def question_id?(id), do: is_binary(id) and Regex.match?(~r/\A[\w][\w.-]*\z/, id)
+
+  defp current_questions(opts, ctx) do
+    with {:ok, questions} when is_list(questions) <-
+           Commands.docket(opts, ctx.repo, ["question", "ls", "--json"]) do
+      designs = Enum.filter(questions, &current_design?(&1, ctx.ticket))
+      superseded = MapSet.new(designs, & &1["supersedes"])
+      {:ok, Enum.reject(designs, &MapSet.member?(superseded, &1["id"]))}
+    else
+      _ -> {:error, :design_questions_unavailable}
     end
   end
 
