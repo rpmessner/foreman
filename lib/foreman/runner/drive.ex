@@ -32,10 +32,22 @@ defmodule Foreman.Runner.Drive do
   end
 
   def observe(opts, %{from: :briefing} = ctx) do
-    case agent_result(opts, ctx, "briefer") do
-      {:result, result} -> {:brief_written, %{result: result}}
-      {:failure, event, reason} -> {event, %{reason: reason}}
-      _ -> nil
+    case Records.research_send_back(ctx.record.stage) do
+      nil ->
+        observe_brief(agent_result(opts, ctx, "briefer"))
+
+      review ->
+        current = put_in(ctx.record.runner, ctx.record.phase_runner)
+        attempt = Records.research_attempt(ctx, review)
+
+        case agent_result(opts, current, "briefer") do
+          :not_started ->
+            if Enum.any?(ctx.record.runner, &(Map.delete(&1, "at") == attempt)),
+              do: research_prepare_unknown(ctx)
+
+          result ->
+            observe_brief(result)
+        end
     end
   end
 
@@ -163,13 +175,25 @@ defmodule Foreman.Runner.Drive do
 
   def observe(opts, %{from: :reviewing} = ctx) do
     cond do
+      Records.research_attempted?(ctx.record.phase_runner) ->
+        research_prepare_unknown(ctx)
+
       RepoFacts.research_ticket?(ctx.ticket, ctx.record[:ticket]) ->
-        with %{"status" => "closed"} <- ctx.record.ticket,
-             {:ok, data} <-
-               RepoFacts.research_accept(opts, ctx.repo, ctx.ticket, ctx.record.questions) do
-          {:research_accepted, data}
-        else
-          _ -> nil
+        case ctx.record.ticket["status"] do
+          "closed" ->
+            with {:ok, data} <-
+                   RepoFacts.research_accept(opts, ctx.repo, ctx.ticket, ctx.record.questions) do
+              {:research_accepted, data}
+            else
+              _ -> nil
+            end
+
+          _ ->
+            with {:ok, data} <- research_revision(opts, ctx, ctx.record.questions) do
+              {:research_sent_back, data}
+            else
+              _ -> nil
+            end
         end
 
       Records.research_closeout(ctx.record.stage) ->
@@ -243,6 +267,27 @@ defmodule Foreman.Runner.Drive do
   end
 
   def observe(opts, ctx), do: Integration.observe(opts, ctx)
+
+  defp observe_brief({:result, result}), do: {:brief_written, %{result: result}}
+  defp observe_brief({:failure, event, reason}), do: {event, %{reason: reason}}
+  defp observe_brief(_), do: nil
+
+  defp research_revision(opts, ctx, questions) do
+    with {:ok, %{research_review: review} = data} <-
+           RepoFacts.research_send_back(opts, ctx.repo, ctx.ticket, questions),
+         false <- Enum.any?(ctx.record.stages, &(Records.research_send_back(&1) == review)),
+         %{worktree: :gone} = resources <-
+           Records.research_resources(opts, ctx.repo, ctx.ticket, ctx.record) do
+      {:ok, Map.put(data, :research_resources, resources)}
+    else
+      _ -> :unverified
+    end
+  end
+
+  defp research_prepare_unknown(ctx),
+    do:
+      {:result_unknown,
+       %{reason: "check interrupted research prepare or briefer for #{ctx.ticket}"}}
 
   defp observe_pr_writer(opts, ctx) do
     if Enum.any?(ctx.record.phase_runner, &publish_review_required?/1),
@@ -539,6 +584,43 @@ defmodule Foreman.Runner.Drive do
 
     launch(opts, ctx, ["prepare", ctx.ticket, "--name", name, "--branch", "#{kind}/#{ctx.ticket}"])
     |> done()
+  end
+
+  def run({:launch_prepare, _}, %{from: :reviewing, data: %{research_review: review}} = ctx, opts) do
+    attempt = Records.research_attempt(ctx, review)
+
+    with false <- Records.research_attempted?(ctx.record.phase_runner),
+         {:ok, questions} <- RepoFacts.research_questions(opts, ctx.repo),
+         {:ok, %{research_review: ^review}} <- research_revision(opts, ctx, questions),
+         %{"Build name" => name, "Branch" => branch} <- ctx.record.fields,
+         true <- Records.current?(ctx.repo, ctx.ticket, ctx.record),
+         {:ok, _} <- runner(opts, ctx, "result", Map.delete(attempt, "kind")),
+         true <- Records.appended_runner?(ctx.repo, ctx.ticket, ctx.record, attempt),
+         {:ok, _} <-
+           launch(opts, ctx, ["prepare", ctx.ticket, "--name", name, "--branch", branch]),
+         {:ok, fields} <- Records.research_prepared(ctx, review, attempt) do
+      {:ok, [], %{research_prepared: fields}}
+    else
+      _ ->
+        {:error,
+         {:result_unknown, "research prepare not confirmed for #{ctx.ticket} (#{review})"}}
+    end
+  end
+
+  def run(
+        {:start_briefer, _},
+        %{from: :reviewing, data: %{research_prepared: fields, research_review: review}} = ctx,
+        opts
+      ) do
+    with {:ok, line, _, shown} <- Design.initial(opts, ctx),
+         {:ok, _} = started <-
+           start_briefer(opts, ctx, fields, line, [fields["Brief"]], shown, review) do
+      started
+    else
+      _ ->
+        {:error,
+         {:result_unknown, "research briefer not confirmed for #{ctx.ticket} (#{review})"}}
+    end
   end
 
   def run({:start_briefer, _}, ctx, opts) do
@@ -1145,11 +1227,20 @@ defmodule Foreman.Runner.Drive do
     end)
   end
 
-  defp start_briefer(opts, ctx, fields, line, job_inputs, shown) do
+  defp start_briefer(opts, ctx, fields, line, job_inputs, shown, research_review \\ nil) do
     template = Path.join(Keyword.fetch!(opts, :dispatch), "../brief-template.md") |> Path.expand()
 
     ticket =
       "## Ticket record\n\n```json\n#{JSON.encode!(shown)}\n```\nRead the approved spec named in the ticket before filling."
+
+    ticket =
+      if research_review do
+        ticket <>
+          "\n\n## Research revision\n\nRead `docket question show #{research_review}`. " <>
+          "Name that review in the brief and tell the builder to read and address every comment."
+      else
+        ticket
+      end
 
     start_worker(
       opts,

@@ -83,7 +83,7 @@ defmodule Foreman.Runner.Replay do
     data = data |> Map.merge(extra) |> Map.merge(routing)
 
     data =
-      if event == :research_accepted,
+      if event in [:research_accepted, :research_sent_back],
         do: Map.merge(data, %{ticket: ticket, ticket_record: docket}),
         else: data
 
@@ -194,6 +194,20 @@ defmodule Foreman.Runner.Replay do
   defp stage_input(%{"from" => from, "reason" => @verified_merge}, _, _)
        when from != "merge-approval",
        do: {default_state(from), :merge_verified, %{}, ["merge verification logged"]}
+
+  defp stage_input(%{"from" => "review", "to" => "prepare"} = row, _, _) do
+    case Records.research_send_back(row) do
+      nil ->
+        {:reviewing, nil, %{}, ["no recorded research send-back"]}
+
+      review ->
+        # The dispatch move attests the pre-prepare resource checks. Current resources
+        # may already belong to the fresh build, so inspecting them cannot replay this move.
+        {:reviewing, :research_sent_back,
+         %{research_resources: %{worktree: :gone, branch: :gone, terminal: :gone}},
+         ["research send-back recorded: #{review}", "dispatch recorded prior resources retired"]}
+    end
+  end
 
   defp stage_input(%{"from" => "review", "to" => "close-out"} = row, _, _) do
     case Records.research_closeout(row) do

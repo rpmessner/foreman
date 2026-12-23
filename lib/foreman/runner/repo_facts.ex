@@ -79,6 +79,29 @@ defmodule Foreman.Runner.RepoFacts do
   def research_review_id?(id), do: is_binary(id) and Regex.match?(@review_id, id)
 
   def research_accept(opts, repo, ticket, questions) do
+    with {:ok, id} <- research_decision(ticket, questions, "accept"),
+         {:ok, %{"id" => ^ticket, "status" => "closed"} = shown} <-
+           Commands.docket(opts, repo, ["show", ticket, "--json"]),
+         true <- research_ticket?(ticket, shown) do
+      {:ok, %{ticket: ticket, ticket_record: shown, research_review: id}}
+    else
+      _ -> :unverified
+    end
+  end
+
+  def research_send_back(opts, repo, ticket, questions) do
+    with {:ok, id} <- research_decision(ticket, questions, "send_back"),
+         {:ok, %{"id" => ^ticket, "status" => status} = shown}
+         when status in ["open", "in_progress"] <-
+           Commands.docket(opts, repo, ["show", ticket, "--json"]),
+         true <- research_ticket?(ticket, shown) do
+      {:ok, %{ticket: ticket, ticket_record: shown, research_review: id}}
+    else
+      _ -> :unverified
+    end
+  end
+
+  defp research_decision(ticket, questions, decision) when is_list(questions) do
     reviews = Enum.filter(questions, &match?(%{"kind" => "review", "ticket" => ^ticket}, &1))
 
     # Use the same persisted (created, id) order as dispatch, not answer time.
@@ -86,14 +109,26 @@ defmodule Foreman.Runner.RepoFacts do
          %{
            "id" => id,
            "status" => "answered",
-           "answer" => %{"review" => %{"decision" => "accept"}}
-         } <-
-           Enum.max_by(reviews, &{&1["created"], &1["id"]}, fn -> nil end),
-         1 <- Enum.count(reviews, &(&1["id"] == id)),
-         {:ok, %{"id" => ^ticket, "status" => "closed"} = shown} <-
-           Commands.docket(opts, repo, ["show", ticket, "--json"]),
-         true <- research_ticket?(ticket, shown) do
-      {:ok, %{ticket: ticket, ticket_record: shown, research_review: id}}
+           "answer" => %{"review" => %{"decision" => ^decision}}
+         } <- Enum.max_by(reviews, &{&1["created"], &1["id"]}, fn -> nil end),
+         1 <- Enum.count(reviews, &(&1["id"] == id)) do
+      {:ok, id}
+    else
+      _ -> :unverified
+    end
+  end
+
+  defp research_decision(_ticket, _questions, _decision), do: :unverified
+
+  def research_checkout(opts, repo) do
+    with {:ok, %{"work_branch" => work, "default_branch" => default} = route}
+         when is_binary(work) and is_binary(default) <-
+           Commands.docket(opts, repo, ["branch", "--json"]) do
+      case Map.get(route, "code_repo") do
+        nil -> {:ok, repo}
+        "/" <> _ = checkout -> {:ok, checkout}
+        _ -> :unverified
+      end
     else
       _ -> :unverified
     end

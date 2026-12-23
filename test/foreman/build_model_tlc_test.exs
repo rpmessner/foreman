@@ -72,6 +72,21 @@ defmodule Foreman.BuildModelTlcTest do
     assert_break(model, "CloseoutRequiresMergeOrResearchAccept")
   end
 
+  for guard <- [:research_ticket, :research_resources_retired] do
+    test "research prepare fails the retirement rule without #{guard}" do
+      rows = BuildMachine.__fsm__(:rows)
+
+      model =
+        BuildModel.render_pinned!(
+          change(rows, :reviewing, :research_sent_back, fn row ->
+            %{row | guard: List.wrap(row.guard) -- [unquote(guard)]}
+          end)
+        )
+
+      assert_break(model, "ResearchPrepareRequiresRetiredResearch")
+    end
+  end
+
   test "letting the no-review route bypass visibility violates both publish rules" do
     model = BuildModel.render_pinned!()
     guard = ~s|MaySkipReview(payload) == payload = "not_required"|

@@ -2,7 +2,7 @@
 id: fm-0v5.10
 title: "Drive: design rounds and try-it"
 type: task
-status: in_progress
+status: closed
 priority: 0
 parent: fm-0v5
 blocked_by: ["fm-0v5.7"]
@@ -11,9 +11,9 @@ supersedes: []
 discovered_from: null
 labels: []
 created: 2026-12-19
-closed: null
-close_reason: null
-stage: "review"
+closed: 2026-12-23
+close_reason: "PR 27 merged: pictured design question, design-round retirement, pick to real brief, and PR writer after a current try-it are wired; rules 5 and 6 covered by scratch-repo runner tests (288 tests, mix precommit ok). Not yet exercised with a real writer model, owner pick or image push."
+stage: "end"
 ---
 
 ## For you

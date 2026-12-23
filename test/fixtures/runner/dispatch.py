@@ -76,6 +76,9 @@ if name == "launch.py" and args[:1] == ["prepare"]:
 if key not in answers:
     sys.exit("unexpected argv: " + key)
 answer = answers[key]
+if isinstance(answer, dict) and "$require_contains" in answer:
+    path, text = answer["$require_contains"]
+    assert text in Path(path).read_text(encoding="utf-8"), f"missing {text!r} in {path}"
 if isinstance(answer, dict) and "$write" in answer:
     path, content = answer["$write"]
     Path(path).write_text(content, encoding="utf-8")

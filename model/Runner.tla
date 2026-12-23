@@ -1,10 +1,10 @@
 \* Model fragment. The table, state-to-stage map and edges are generated.
 VARIABLES st, ret, visible, go, head, reviewed, tried, picked, approved, merged,
           prevStage, viaStage, reentered, abandonedStep, reviewWaived, stopped, ownerResumeOK,
-          research, researchAccepted
+          research, researchAccepted, researchPrepareOK
 vars == <<st, ret, visible, go, head, reviewed, tried, picked, approved, merged,
           prevStage, viaStage, reentered, abandonedStep, reviewWaived, stopped, ownerResumeOK,
-          research, researchAccepted>>
+          research, researchAccepted, researchPrepareOK>>
 
 MaxHead == 3
 Eff(s, r) == IF s \in Interrupts THEN r ELSE s
@@ -24,6 +24,7 @@ GuardValues(payload) == [
   review_required_or_visible |-> ~MaySkipReview(payload),
   review_not_required_and_non_visible |-> MaySkipReview(payload),
   research_ticket |-> research,
+  research_resources_retired |-> payload = "retired",
   approve_names_current_head |-> approved = head,
   regate_passes |-> payload = "passes",
   regate_fails |-> payload = "fails",
@@ -36,6 +37,7 @@ Payloads(event) == CASE
   [] event = "reported" -> {"required", "not_required", "unknown"}
   [] event = "owner_hold" -> {"stop_completed", "other_hold"}
   [] event = "owner_resume" -> {"ordered_resume", "no_matching_instruction"}
+  [] event = "research_sent_back" -> {"retired", "resources_remain"}
   [] OTHER -> {"none"}
 
 Guard(name, payload) == GuardValues(payload)[name]
@@ -55,7 +57,7 @@ EventKinds == [
   recovery_resume |-> "none", recovery_owner |-> "none", owner_released |-> "none",
   design_question_written |-> "none", design_question_open |-> "none",
   routing_requires_review |-> "routeReview", owner_resume |-> "ownerResume",
-  research_accepted |-> "researchAccept"
+  research_accepted |-> "researchAccept", research_sent_back |-> "researchPrepare"
 ]
 
 KnownNames ==
@@ -68,7 +70,7 @@ Init ==
   /\ approved = -1 /\ merged = FALSE /\ prevStage = "start"
   /\ viaStage = "none" /\ reentered = FALSE /\ abandonedStep = FALSE /\ reviewWaived = FALSE
   /\ stopped = FALSE /\ ownerResumeOK = TRUE
-  /\ research \in BOOLEAN /\ researchAccepted = FALSE
+  /\ research \in BOOLEAN /\ researchAccepted = FALSE /\ researchPrepareOK = TRUE
   /\ KnownNames
 
 \* A missed observed fact takes the generated hold row, not the success action of that fact.
@@ -96,16 +98,17 @@ Choose(from, event, to, via, reenter, fallback, payload, enabled) ==
     /\ picked' = IF effect = "pick" THEN TRUE ELSE picked
     /\ merged' = (merged \/ effect = "merge")
     /\ researchAccepted' = (researchAccepted \/ effect = "researchAccept")
+    /\ researchPrepareOK' = (effect # "researchPrepare" \/ (research /\ payload = "retired"))
     /\ UNCHANGED <<visible, go, approved, research>>
 
 OwnerGo == ~go /\ go' = TRUE
   /\ UNCHANGED <<st, ret, visible, head, reviewed, tried, picked, approved, merged,
                 prevStage, viaStage, reentered, abandonedStep, reviewWaived, stopped, ownerResumeOK,
-                research, researchAccepted>>
+                research, researchAccepted, researchPrepareOK>>
 OwnerApproves == st = "awaiting_approve" /\ approved # head /\ approved' = head
   /\ UNCHANGED <<st, ret, visible, go, head, reviewed, tried, picked, merged,
                 prevStage, viaStage, reentered, abandonedStep, reviewWaived, stopped, ownerResumeOK,
-                research, researchAccepted>>
+                research, researchAccepted, researchPrepareOK>>
 Ended == st \in Ends /\ UNCHANGED vars
 
 PublishStages == {"publish", "merge-approval", "integrate"}
@@ -136,3 +139,4 @@ VisibleDesignFirst == (visible /\ InStages(BuildStages)) => picked
 VisibleTriedBeforePublish == (visible /\ NeedsPublishedHead) => tried = head
 OwnerResumeMatchesStop == ownerResumeOK
 CloseoutRequiresMergeOrResearchAccept == InStages(CloseoutStages) => merged \/ ResearchCloseout
+ResearchPrepareRequiresRetiredResearch == researchPrepareOK

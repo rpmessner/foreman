@@ -32,6 +32,9 @@ defmodule Foreman.RunnerTest do
   @research_reason "owner accepted the research results"
   @research_accept "demo-q-0123456789abcdef"
   @research_retire "closeout.py retire demo-1 --review"
+  @research_send_back "owner sent back the retired research build"
+  @research_prepare "launch.py prepare demo-1 --name demo-1-research --branch feat/research"
+  @research_evidence "#{@research_accept}; launch.py prepare --name demo-1-research --branch feat/research"
 
   setup_all do
     Foreman.FactorySnapshot.with_pinned!(fn snapshot ->
@@ -278,6 +281,54 @@ defmodule Foreman.RunnerTest do
       assert watch["agree"] == (unquote(kind) == "research")
       assert "input research_accepted" in watch["facts"]
     end
+  end
+
+  for {kind, labels, destination} <- [
+        {"research", ["wayfinder:research"], "prepare"},
+        {"code", [], "review"}
+      ] do
+    test "watch replays recorded research Send back on a #{kind} ticket", ctx do
+      path = new_watch_loop(ctx.repo, "demo-1", unquote(labels))
+      log(path, "build", "review", "research report ready")
+      runner = start_supervised!({Runner, ctx.opts})
+      _ = Runner.snapshot(runner)
+
+      graph = if unquote(kind) == "research", do: "allowed", else: "off-graph"
+
+      append_entry(path, %{
+        kind: "stage",
+        at: "2026-12-19T21:53:00Z",
+        from: "review",
+        to: "prepare",
+        reason: @research_send_back,
+        evidence: @research_evidence,
+        graph: graph,
+        foreman: "t0"
+      })
+
+      _ = poll(runner)
+
+      assert [watch] = watch_lines(path)
+      assert watch["runner_to"] == unquote(destination)
+      assert watch["agree"] == (unquote(kind) == "research")
+      assert "input research_sent_back" in watch["facts"]
+    end
+  end
+
+  test "watch agrees on both normal selection moves with the compiled blueprint digest", ctx do
+    path = new_watch_loop(ctx.repo, "demo-1", [])
+    runner = start_supervised!({Runner, ctx.opts})
+    _ = Runner.snapshot(runner)
+
+    log(path, "start", "select", "Go ticket selected", "launch.py go --name demo-1-build")
+    _ = poll(runner)
+    append_stage(path, "select", "prepare", "worktree prepared")
+    _ = poll(runner)
+
+    assert Enum.map(watch_lines(path), &{&1["runner_to"], &1["agree"], &1["factory_digest"]}) == [
+             {"select", true, Foreman.BuildMachine.digest()},
+             {"prepare", true, Foreman.BuildMachine.digest()}
+           ]
   end
 
   test "watch uses the approval head explicitly recorded by closeout.py approved", ctx do
@@ -933,6 +984,100 @@ defmodule Foreman.RunnerTest do
       else
         assert actual == [log, reviewer]
       end
+    end
+  end
+
+  test "a retired research Send back prepares once and starts one fresh briefer across restart",
+       ctx do
+    {path, worker, old_brief, prepared} = research_revision_fixture(ctx)
+    worker_file = Path.join(ctx.root, "factory/workers/briefer/worker.md")
+    File.mkdir_p!(Path.dirname(worker_file))
+    File.write!(worker_file, "---\nx-house:\n  timeoutSeconds: 1800\n---\n")
+
+    respond(ctx.repo, %{
+      @research_prepare => %{
+        "$require_contains" => [path, "research-prepare"],
+        "$append" => [path, prepared],
+        "$raw" => old_brief <> "-r2.md\n"
+      },
+      worker => worker_reply("briefer", 2, "t91")
+    })
+
+    runner = start_supervised!({Runner, drive_opts(ctx)})
+    assert view(runner, ctx).state == :briefing
+    stop_supervised!(Runner)
+    runner = start_supervised!({Runner, drive_opts(ctx)})
+    assert poll(runner)[ctx.repo].builds["demo-1"].state == :briefing
+
+    assert research_launches(ctx.repo) == [@research_prepare, worker]
+
+    assert File.read!(Path.join(Path.dirname(path), "evidence/runner-briefer-2.md")) =~
+             @research_accept
+  end
+
+  test "an interrupted research prepare attempt without a dispatch receipt holds across restart",
+       ctx do
+    {path, _worker, _brief, _prepared} = research_revision_fixture(ctx)
+    respond(ctx.repo, %{@research_prepare => %{"$raw" => "unknown"}})
+
+    runner = start_supervised!({Runner, drive_opts(ctx)})
+    assert %{state: :held, cause: "result-unknown"} = view(runner, ctx)
+    stop_supervised!(Runner)
+
+    # Restore the exact on-disk crash prefix: the prepare attempt was appended,
+    # but the process was lost before either the dispatch receipt or the hold.
+    strip_research_hold(ctx.repo, path)
+    runner = start_supervised!({Runner, drive_opts(ctx)})
+    assert %{state: :held, cause: "result-unknown"} = view(runner, ctx)
+
+    assert research_launches(ctx.repo) == [@research_prepare]
+  end
+
+  test "an interrupted research prepare with a stage but no briefer receipt also holds", ctx do
+    {path, worker, _brief, prepared} = research_revision_fixture(ctx)
+
+    respond(ctx.repo, %{
+      @research_prepare => append_reply(path, prepared),
+      worker => %{"$raw" => "unknown"}
+    })
+
+    runner = start_supervised!({Runner, drive_opts(ctx)})
+    assert %{state: :held, cause: "result-unknown"} = view(runner, ctx)
+    stop_supervised!(Runner)
+    strip_research_hold(ctx.repo, path)
+    runner = start_supervised!({Runner, drive_opts(ctx)})
+    assert %{state: :held, cause: "result-unknown"} = view(runner, ctx)
+
+    assert research_launches(ctx.repo) == [@research_prepare, worker]
+  end
+
+  for blocker <- [
+        :accept,
+        :open,
+        :later_accept,
+        :consumed,
+        :worktree,
+        :dangling_worktree,
+        :branch,
+        :terminal,
+        :unconfirmed_restart,
+        :unknown,
+        :code
+      ] do
+    test "research Send back does not prepare when #{blocker}", ctx do
+      {path, _, _, prepared} = research_revision_fixture(ctx, unquote(blocker))
+
+      if unquote(blocker) == :consumed do
+        File.write!(
+          path,
+          prepared <> stage_line("prepare", "build") <> stage_line("build", "review"),
+          [:append]
+        )
+      end
+
+      runner = start_supervised!({Runner, drive_opts(ctx)})
+      assert view(runner, ctx).state == :reviewing
+      refute Enum.any?(calls(ctx.repo), &String.starts_with?(&1, "launch.py "))
     end
   end
 
@@ -4740,6 +4885,124 @@ defmodule Foreman.RunnerTest do
     })
 
     path
+  end
+
+  defp research_revision_fixture(ctx, blocker \\ nil) do
+    send_back = research_review("answered", "send_back")
+
+    questions =
+      case blocker do
+        :accept ->
+          [research_review("answered", "accept")]
+
+        :open ->
+          [research_review("open", nil)]
+
+        :later_accept ->
+          [
+            send_back,
+            %{
+              research_review("answered", "accept")
+              | id: "demo-q-fedcba9876543210",
+                created: "2026-12-19T23:00:00Z"
+            }
+          ]
+
+        _ ->
+          [send_back]
+      end
+
+    labels = if blocker == :code, do: [], else: ["wayfinder:research"]
+    path = research_fixture(ctx, "in_progress", questions, labels)
+    head = scratch_head(ctx.repo)
+    if blocker == :branch, do: System.cmd("git", ["branch", "feat/research"], cd: ctx.repo)
+    tree = Path.join(ctx.root, "retired-worktree")
+    if blocker == :worktree, do: File.mkdir!(tree)
+    if blocker == :dangling_worktree, do: File.ln_s!(tree <> "-missing", tree)
+    dir = Path.dirname(path)
+    old_brief = Path.join(dir, "brief")
+    brief = old_brief <> "-r2.md"
+    File.write!(brief, "<<FILL: Goal>>\n")
+
+    File.write!(
+      path,
+      "- Build name: demo-1-research\n- Branch: feat/research\n- Worktree: #{tree}\n- Terminal: t1\n- Brief: #{old_brief}.md\n- Base SHA: #{head}\n",
+      [:append]
+    )
+
+    if blocker == :unconfirmed_restart do
+      File.write!(
+        path,
+        "- Restart: 2026-12-19T21:50:00Z previous terminal t1, reason terminal gone\n",
+        [:append]
+      )
+    end
+
+    old_briefer = %{
+      kind: "agent",
+      worker: "briefer",
+      round: 1,
+      terminal: "t1",
+      inputs: [old_brief <> ".md"]
+    }
+
+    File.write!(path, "- Runner: #{JSON.encode!(old_briefer)}\n", [:append])
+
+    all =
+      case blocker do
+        :unknown -> %{"$exit" => 2, "body" => []}
+        :terminal -> terminals([%{address: "t1", state: "finished"}])
+        _ -> terminals([])
+      end
+
+    respond(ctx.repo, %{
+      "docket branch --json" => %{work_branch: "main", default_branch: "main"},
+      "docket show demo-1 --json" => %{
+        id: "demo-1",
+        status: "in_progress",
+        labels: labels,
+        visual: "no"
+      },
+      "hc ls --all --json" => all,
+      "hc get t91 --json" => %{address: "t91", state: "live", status: %{state: "working"}},
+      "$hold_fixture" => true
+    })
+
+    prepared =
+      "- Brief: #{brief}\n" <>
+        stage_line(
+          "review",
+          "prepare",
+          @research_evidence,
+          @research_send_back
+        )
+
+    worker =
+      "launch.py worker briefer demo-1 --round 2 --packet #{dir}/evidence/runner-briefer-2.md"
+
+    {path, worker, old_brief, prepared}
+  end
+
+  defp research_launches(repo) do
+    Enum.filter(
+      calls(repo),
+      &String.starts_with?(&1, ["launch.py prepare ", "launch.py worker briefer "])
+    )
+  end
+
+  defp strip_research_hold(repo, path) do
+    before =
+      path
+      |> File.read!()
+      |> String.split("\n")
+      |> Enum.take_while(fn line ->
+        not String.starts_with?(line, "- Stage log: ") or
+          not String.contains?(line, ~s|"event": "hold"|)
+      end)
+
+    File.write!(path, Enum.join(before, "\n") <> "\n")
+    _ = File.rm(Path.join(Path.dirname(path), "evidence/runner-recovery-1.md"))
+    respond(repo, %{"docket hold --list --json" => %{}})
   end
 
   defp research_review(status, decision) do
