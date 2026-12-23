@@ -106,6 +106,19 @@ defmodule Foreman.Runner.RepoFacts do
 
   defp known_settled_review?(_), do: false
 
+  def relay_instruction_clear?(opts, repo, ticket) do
+    case Commands.go_state(opts, repo) do
+      {:ok, %{"pending_instructions" => rows}} when is_list(rows) ->
+        Enum.all?(rows, fn
+          %{"ticket" => id} when is_binary(id) -> id != ticket
+          _ -> false
+        end)
+
+      _ ->
+        false
+    end
+  end
+
   def held?(opts, repo, ticket) do
     ticket_hold(opts, repo, ticket) != {:ok, nil}
   end

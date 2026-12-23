@@ -102,6 +102,18 @@ defmodule Foreman.Runner.Commands do
   def terminal(opts, cwd, address),
     do: json(opts, cwd, Keyword.get(opts, :hc, ["hc"]) ++ ["get", address, "--json"])
 
+  def send_answer(opts, cwd, address, text) do
+    args = Keyword.get(opts, :hc, ["hc"]) ++ ["send", "--json", address, text]
+
+    with {:ok, %{"started" => started, "status" => status, "turn" => turn}}
+         when (started == true or (is_nil(started) and is_nil(status))) and is_integer(turn) and
+                turn >= 0 <- json(opts, cwd, args, {:may_act, "relay answer to #{address}"}) do
+      :ok
+    else
+      _ -> :unconfirmed
+    end
+  end
+
   def screen(opts, cwd, address),
     do:
       json(

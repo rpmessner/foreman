@@ -21,15 +21,19 @@ defmodule Foreman.Runner.AgentResult do
 
     case Commands.terminal(opts, ctx.repo, address) do
       {:ok, %{"address" => ^address} = terminal} ->
-        case terminal do
-          %{"state" => "finished"} ->
+        case {right_round?(worker, ctx.ticket, round, terminal), terminal} do
+          {false, _} ->
+            {:failure, :agent_failed,
+             "#{worker} terminal does not match the recorded ticket and round"}
+
+          {true, %{"state" => "finished"}} ->
             result(path, worker, agent)
 
-          %{"state" => "live", "status" => %{"state" => "done"}, "turn" => turn}
+          {true, %{"state" => "live", "status" => %{"state" => "done"}, "turn" => turn}}
           when is_integer(turn) and turn > 0 ->
             result(path, worker, agent)
 
-          %{"state" => "live", "status" => %{"state" => state}}
+          {true, %{"state" => "live", "status" => %{"state" => state}}}
           when state in ["blocked", "error"] ->
             {:failure, :agent_failed, "#{worker} stopped with status #{state}"}
 
@@ -44,6 +48,23 @@ defmodule Foreman.Runner.AgentResult do
         timeout(opts, ctx, worker, agent)
     end
   end
+
+  defp right_round?("answerer", ticket, round, terminal) do
+    expected = Integer.to_string(round)
+
+    match?(
+      %{
+        "labels" => %{
+          "ticket" => ^ticket,
+          "runner.worker" => "answerer",
+          "runner.round" => ^expected
+        }
+      },
+      terminal
+    )
+  end
+
+  defp right_round?(_worker, _ticket, _round, _terminal), do: true
 
   defp result(path, worker, agent) do
     with {:ok, %{type: :regular, size: size}} when size > 0 and size <= 1_048_576 <-

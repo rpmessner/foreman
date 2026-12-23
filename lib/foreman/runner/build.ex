@@ -242,6 +242,9 @@ defmodule Foreman.Runner.Build do
 
             {:reply, :ok, %{state | view: view, pending: pending}}
 
+          {:error, :relay_deferred} when state.view.state == :asked ->
+            {:reply, :ok, state}
+
           {:error, reason} when next == :abandoned ->
             # The recorded end, if present, owns restart. Abandon must never create an ask or hold.
             Lines.recovery_notice(state.opts, state.repo, state.ticket, message(reason))

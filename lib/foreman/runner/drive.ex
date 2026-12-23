@@ -119,15 +119,7 @@ defmodule Foreman.Runner.Drive do
     end
   end
 
-  def observe(opts, %{from: :asked} = ctx) do
-    active = put_in(ctx.record.runner, ctx.record.phase_runner)
-
-    case agent_result(opts, active, "answerer") do
-      {:result, _result} -> {:no_row, %{reason: Question.unavailable()}}
-      {:failure, event, reason} -> {event, %{reason: reason}}
-      _ -> nil
-    end
-  end
+  def observe(opts, %{from: :asked} = ctx), do: Question.observe(opts, ctx)
 
   def observe(opts, %{from: :reviewing} = ctx) do
     cond do
@@ -654,9 +646,14 @@ defmodule Foreman.Runner.Drive do
   end
 
   def run({:start_answerer, _}, ctx, opts) do
-    with {:ok, question, inputs} <- Question.packet(opts, ctx) do
+    with {:ok, question, inputs} <- Question.packet(opts, ctx),
+         {:ok, target} <- Question.target(opts, ctx) do
       quoted = question |> String.split("\n") |> Enum.map_join("\n", &("> " <> &1))
-      ctx = Map.put(ctx, :packet_evidence, "## Build question (evidence)\n\n#{quoted}")
+
+      evidence =
+        "Relay target: #{JSON.encode!(target)}\n\n## Build question (evidence)\n\n#{quoted}"
+
+      ctx = Map.put(ctx, :packet_evidence, evidence)
 
       start_worker(
         opts,
@@ -669,8 +666,7 @@ defmodule Foreman.Runner.Drive do
     end
   end
 
-  def run({:relay_answer, _}, _ctx, _opts),
-    do: {:error, {:answerer_unavailable, Question.unavailable()}}
+  def run({:relay_answer, _}, ctx, opts), do: Question.relay(opts, ctx)
 
   def run({:log_review, _}, ctx, opts),
     do: launch(opts, ctx, ["review-start", ctx.ticket]) |> done()
