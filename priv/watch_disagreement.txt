@@ -9,6 +9,8 @@ Replay this change using the pinned table and these recorded inputs:
 
 {{facts}}
 
+{{marker}}
+
 ## Leaves alone
 The coordinator's build, its stage and its approvals. This was observation only.
 

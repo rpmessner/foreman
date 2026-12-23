@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Read one recorded response for each exact argv; never invoke real tools."""
+"""Read recorded responses; opt-in scratch repos can exercise real Docket tickets."""
 import json
 from datetime import datetime, timezone
+import os
 from pathlib import Path
 import re
 import sys
@@ -23,6 +24,9 @@ if name == "loop_record.py" and args[:1] == ["runner"]:
     sys.exit(0)
 with open("answers.json", encoding="utf-8") as stream:
     answers = json.load(stream)
+if (answers.get("$live_docket_tickets") and name == "docket"
+        and args[:1] in (["ls"], ["new"])):
+    os.execvp("docket", ["docket", *args])
 if answers.get("$hold_fixture"):
     if name == "loop_record.py" and args[:1] == ["event"]:
         _, ticket, event, *flags = args

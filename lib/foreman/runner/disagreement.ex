@@ -9,14 +9,18 @@ defmodule Foreman.Runner.Disagreement do
   def file(_opts, _repo, _ticket, _index, _watch, nil), do: :ok
 
   def file(opts, repo, ticket, index, %{"agree" => false} = watch, tickets) do
-    title = "Foreman disagreed on #{ticket} stage change #{index + 1} (#{watch["entry_at"]})"
+    entry_at = watch["entry_at"]
+    title = "Foreman disagreed on #{ticket} stage change #{index + 1} (#{entry_at})"
+    marker = "Foreman disagreement: #{ticket}, stage log index #{index}, #{entry_at}"
 
     unless Enum.any?(tickets, fn {_id, row} ->
-             row["type"] == "bug" and row["discovered_from"] == ticket and row["title"] == title
+             row["type"] == "bug" and row["discovered_from"] == ticket and
+               (row["title"] == title or has_marker?(row["body"], marker))
            end) do
       fields = %{
         "ticket" => ticket,
         "index" => index + 1,
+        "marker" => marker,
         "runner_to" => watch["runner_to"] || "no next stage",
         "facts" => Enum.map_join(watch["facts"], "\n", &"- #{single_line(&1)}")
       }
@@ -57,6 +61,11 @@ defmodule Foreman.Runner.Disagreement do
   end
 
   def file(_opts, _repo, _ticket, _index, _watch, _tickets), do: :ok
+
+  defp has_marker?(body, marker) when is_binary(body),
+    do: marker in String.split(body, ["\r\n", "\n"])
+
+  defp has_marker?(_, _), do: false
 
   defp single_line(value), do: value |> to_string() |> String.replace(~r/[\r\n]/, " ")
 end
