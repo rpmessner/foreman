@@ -29,6 +29,9 @@ defmodule Foreman.RunnerTest do
   @head String.duplicate("a", 40)
   @pull "https://github.com/example/scratch/pull/12"
   @fixture Path.expand("../fixtures/runner/dispatch.py", __DIR__)
+  @research_reason "owner accepted the research results"
+  @research_accept "demo-q-0123456789abcdef"
+  @research_retire "closeout.py retire demo-1 --review"
 
   setup_all do
     Foreman.FactorySnapshot.with_pinned!(fn snapshot ->
@@ -255,6 +258,26 @@ defmodule Foreman.RunnerTest do
 
     assert "approval head unrecoverable" in facts
     refute "input inferred from coordinator destination" in facts
+  end
+
+  for {kind, labels, destination} <- [
+        {"research", ["wayfinder:research"], "close-out"},
+        {"code", [], "review"}
+      ] do
+    test "watch replays recorded research acceptance on a #{kind} ticket", ctx do
+      path = new_watch_loop(ctx.repo, "demo-1", unquote(labels))
+      log(path, "build", "review", "research report ready")
+      runner = start_supervised!({Runner, ctx.opts})
+      _ = Runner.snapshot(runner)
+
+      log(path, "review", "close-out", @research_reason, @research_accept)
+      _ = poll(runner)
+
+      assert [watch] = watch_lines(path)
+      assert watch["runner_to"] == unquote(destination)
+      assert watch["agree"] == (unquote(kind) == "research")
+      assert "input research_accepted" in watch["facts"]
+    end
   end
 
   test "watch uses the approval head explicitly recorded by closeout.py approved", ctx do
@@ -911,6 +934,121 @@ defmodule Foreman.RunnerTest do
         assert actual == [log, reviewer]
       end
     end
+  end
+
+  test "accepted research retirement uses the dispatch end receipt across a restart", ctx do
+    path = research_fixture(ctx, "closed", [research_review("answered", "accept")])
+    ending = stage_line("review", "close-out", @research_accept, @research_reason)
+    ending = ending <> stage_line("close-out", "end", @research_accept, @research_reason)
+    respond(ctx.repo, %{@research_retire => append_reply(path, ending)})
+
+    runner = start_supervised!({Runner, drive_opts(ctx)})
+    assert view(runner, ctx).state == :closing
+
+    assert Enum.filter(calls(ctx.repo), &String.starts_with?(&1, "closeout.py ")) == [
+             @research_retire
+           ]
+
+    stop_supervised!(Runner)
+
+    before = File.read!(path)
+    runner = start_supervised!({Runner, drive_opts(ctx)})
+    assert view(runner, ctx).state == :done
+    assert poll(runner)[ctx.repo].builds["demo-1"].state == :done
+    assert File.read!(path) == before
+
+    assert Enum.filter(calls(ctx.repo), &String.starts_with?(&1, "closeout.py ")) == [
+             @research_retire
+           ]
+  end
+
+  test "research retirement finishes a partial dispatch stage log", ctx do
+    path = research_fixture(ctx, "closed", [research_review("answered", "accept")])
+    partial = stage_line("review", "close-out", @research_accept, @research_reason)
+    File.write!(path, partial, [:append])
+    finished = stage_line("close-out", "end", @research_accept, @research_reason)
+    respond(ctx.repo, %{@research_retire => append_reply(path, finished)})
+
+    runner = start_supervised!({Runner, drive_opts(ctx)})
+    assert poll(runner)[ctx.repo].builds["demo-1"].state == :done
+
+    assert Enum.filter(calls(ctx.repo), &String.starts_with?(&1, "closeout.py ")) == [
+             @research_retire
+           ]
+
+    assert length(:binary.matches(File.read!(path), partial)) == 1
+    assert length(:binary.matches(File.read!(path), finished)) == 1
+  end
+
+  test "retirement success without a matching end receipt holds instead of repeating", ctx do
+    research_fixture(ctx, "closed", [research_review("answered", "accept")])
+
+    respond(ctx.repo, %{
+      @research_retire => %{"$raw" => "retired without an end receipt"},
+      "$hold_fixture" => true
+    })
+
+    runner = start_supervised!({Runner, drive_opts(ctx)})
+    assert %{state: :held, cause: "result-unknown"} = view(runner, ctx)
+    stop_supervised!(Runner)
+    runner = start_supervised!({Runner, drive_opts(ctx)})
+    assert %{state: :held, cause: "result-unknown"} = view(runner, ctx)
+    assert Enum.count(calls(ctx.repo), &(&1 == @research_retire)) == 1
+  end
+
+  test "an open research review does not retire the build", ctx do
+    research_fixture(ctx, "in_progress", [research_review("open", nil)])
+    assert_research_waits(ctx)
+  end
+
+  test "a later Send back overrides an earlier Accept", ctx do
+    later = %{
+      research_review("answered", "send_back")
+      | id: "demo-q-fedcba9876543210",
+        created: "2026-12-19T23:52:00Z"
+    }
+
+    research_fixture(ctx, "closed", [later, research_review("answered", "accept")])
+    assert_research_waits(ctx)
+  end
+
+  test "Accept alone does not retire an open research ticket", ctx do
+    research_fixture(ctx, "open", [research_review("answered", "accept")])
+    assert_research_waits(ctx)
+  end
+
+  test "an older open review prevents retirement even with a current Accept", ctx do
+    older = %{
+      research_review("open", nil)
+      | id: "demo-q-fedcba9876543210",
+        created: "2026-12-19T20:52:00Z"
+    }
+
+    research_fixture(ctx, "closed", [research_review("answered", "accept"), older])
+    assert_research_waits(ctx)
+  end
+
+  test "an Accept cannot authorize retirement for a closed code ticket", ctx do
+    path = research_fixture(ctx, "closed", [research_review("answered", "accept")], [])
+    before = File.read!(path)
+    runner = start_supervised!({Runner, drive_opts(ctx)})
+    _ = Runner.snapshot(runner)
+    assert File.read!(path) == before
+    refute Enum.any?(calls(ctx.repo), &String.starts_with?(&1, "closeout.py "))
+  end
+
+  test "the retirement checks a successful ticket read with a matching id", ctx do
+    research_fixture(ctx, "closed", [research_review("answered", "accept")])
+
+    respond(ctx.repo, %{
+      "docket show demo-1 --json" => %{
+        id: "demo-2",
+        status: "closed",
+        labels: ["wayfinder:research"]
+      }
+    })
+
+    assert_research_waits(ctx)
   end
 
   test "a finished reviewer without a verdict holds that build", ctx do
@@ -3953,6 +4091,39 @@ defmodule Foreman.RunnerTest do
     File.write!(worker, "---\nx-house:\n  timeoutSeconds: 900\n---\n")
 
     %{path: path, packet: packet, brief: brief, ticket: ticket, spec: spec}
+  end
+
+  defp research_fixture(ctx, status, questions, labels \\ ["wayfinder:research"]) do
+    mode(ctx.repo, "drive")
+    path = loop(ctx.repo, "demo-1", "review", "research report")
+    File.write!(path, "- Tickets: demo-1\n", [:append])
+    shown = %{id: "demo-1", status: status, labels: labels}
+
+    respond(ctx.repo, %{
+      "docket ls --json" => [shown],
+      "docket show demo-1 --json" => shown,
+      "docket question ls --json" => questions,
+      "hc ls --json --label ticket=demo-1 --label runner.worker=reviewer" => terminals([])
+    })
+
+    path
+  end
+
+  defp research_review(status, decision) do
+    %{
+      id: @research_accept,
+      ticket: "demo-1",
+      kind: "review",
+      created: "2026-12-19T21:52:00.123456789Z",
+      status: status,
+      answer: if(decision, do: %{review: %{decision: decision, comments: []}})
+    }
+  end
+
+  defp assert_research_waits(ctx) do
+    runner = start_supervised!({Runner, drive_opts(ctx)})
+    assert view(runner, ctx).state == :reviewing
+    refute Enum.any?(calls(ctx.repo), &String.starts_with?(&1, "closeout.py "))
   end
 
   defp review_fixture(ctx, verdict, round \\ 1) do

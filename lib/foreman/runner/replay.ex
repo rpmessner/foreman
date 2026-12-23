@@ -2,7 +2,7 @@ defmodule Foreman.Runner.Replay do
   @moduledoc false
 
   alias Foreman.BuildMachine
-  alias Foreman.Runner.{Commands, Digest, History}
+  alias Foreman.Runner.{Commands, Digest, History, Records}
 
   # Coordinator stages fold internal steps together. These are the inputs at the
   # boundary, not another transition table: BuildMachine alone chooses the next state.
@@ -74,13 +74,18 @@ defmodule Foreman.Runner.Replay do
     end
   end
 
-  def predict(stage, ctx, docket, location) do
+  def predict(stage, ctx, docket, {_, _, ticket} = location) do
     {visible, specified, visibility_facts} = visibility(docket)
     clear = is_nil(ctx.hold) or resumed?(ctx)
     data = %{clear: clear, visible: visible, specified: specified}
     {state, event, extra, facts} = input(stage, ctx, location)
     {routing, routing_facts} = report_routing(stage, docket, visible)
     data = data |> Map.merge(extra) |> Map.merge(routing)
+
+    data =
+      if event == :research_accepted,
+        do: Map.merge(data, %{ticket: ticket, ticket_record: docket}),
+        else: data
 
     to =
       if state && event do
@@ -189,6 +194,13 @@ defmodule Foreman.Runner.Replay do
   defp stage_input(%{"from" => from, "reason" => @verified_merge}, _, _)
        when from != "merge-approval",
        do: {default_state(from), :merge_verified, %{}, ["merge verification logged"]}
+
+  defp stage_input(%{"from" => "review", "to" => "close-out"} = row, _, _) do
+    case Records.research_closeout(row) do
+      nil -> {:reviewing, nil, %{}, ["no recorded research acceptance"]}
+      review -> {:reviewing, :research_accepted, %{}, ["research acceptance recorded: #{review}"]}
+    end
+  end
 
   defp stage_input(%{"from" => "review"} = row, ctx, location) do
     {verdict, facts} = review_verdict(row, ctx, location)

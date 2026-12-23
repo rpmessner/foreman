@@ -13,6 +13,7 @@ defmodule Foreman.Runner.Drive do
     Integration,
     Packet,
     Question,
+    Records,
     RepoFacts
   }
 
@@ -129,12 +130,27 @@ defmodule Foreman.Runner.Drive do
   end
 
   def observe(opts, %{from: :reviewing} = ctx) do
-    review = put_in(ctx.record.runner, ctx.record.phase_runner)
+    cond do
+      RepoFacts.research_ticket?(ctx.ticket, ctx.record[:ticket]) ->
+        with %{"status" => "closed"} <- ctx.record.ticket,
+             {:ok, data} <-
+               RepoFacts.research_accept(opts, ctx.repo, ctx.ticket, ctx.record.questions) do
+          {:research_accepted, data}
+        else
+          _ -> nil
+        end
 
-    case agent_result(opts, review, "reviewer") do
-      {:result, result} -> verdict(opts, ctx, result)
-      {:failure, event, reason} -> {event, %{reason: reason}}
-      _ -> nil
+      Records.research_closeout(ctx.record.stage) ->
+        nil
+
+      true ->
+        review = put_in(ctx.record.runner, ctx.record.phase_runner)
+
+        case agent_result(opts, review, "reviewer") do
+          {:result, result} -> verdict(opts, ctx, result)
+          {:failure, event, reason} -> {event, %{reason: reason}}
+          _ -> nil
+        end
     end
   end
 
@@ -808,6 +824,35 @@ defmodule Foreman.Runner.Drive do
 
       error ->
         done(error)
+    end
+  end
+
+  def run({:retire_research, _}, ctx, opts) do
+    review = ctx.data[:research_review]
+    fields = ctx.record.fields
+    pending = Records.research_closeout(ctx.record.stage)
+
+    # --review acts on the whole group. This runner only selects one ticket.
+    with true <- RepoFacts.research_review_id?(review),
+         [ticket] when ticket == ctx.ticket <- String.split(fields["Tickets"] || ""),
+         true <- ctx.record.stage["to"] == "review" or pending == review,
+         {:ok, questions} <- RepoFacts.research_questions(opts, ctx.repo),
+         {:ok, %{research_review: ^review}} <-
+           RepoFacts.research_accept(opts, ctx.repo, ctx.ticket, questions),
+         true <- Records.current?(ctx.repo, ctx.ticket, ctx.record) do
+      # Dispatch owns the receipts. Its --review retry can finish a partial
+      # close-out, but we never invoke it once the matching end is on disk.
+      result = closeout(opts, ctx, ["retire", ctx.ticket, "--review"])
+
+      if Records.research_retired?(ctx.repo, ctx.ticket, review),
+        do: {:ok, []},
+        else:
+          {:error,
+           {:result_unknown,
+            "research retirement has no matching end for #{ctx.ticket}: #{inspect(result, printable_limit: 150)}"}}
+    else
+      _ ->
+        {:error, "research retirement no longer has a verified single-ticket Accept"}
     end
   end
 

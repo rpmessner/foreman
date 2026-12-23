@@ -63,6 +63,15 @@ defmodule Foreman.BuildModelTlcTest do
     end
   end
 
+  test "an unguarded research close-out bypasses publish and merge for a code ticket" do
+    rows = BuildMachine.__fsm__(:rows)
+
+    model =
+      BuildModel.render_pinned!(change(rows, :reviewing, :research_accepted, &%{&1 | guard: nil}))
+
+    assert_break(model, "CloseoutRequiresMergeOrResearchAccept")
+  end
+
   test "letting the no-review route bypass visibility violates both publish rules" do
     model = BuildModel.render_pinned!()
     guard = ~s|MaySkipReview(payload) == payload = "not_required"|

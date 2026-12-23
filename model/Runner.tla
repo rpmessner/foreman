@@ -1,8 +1,10 @@
 \* Model fragment. The table, state-to-stage map and edges are generated.
 VARIABLES st, ret, visible, go, head, reviewed, tried, picked, approved, merged,
-          prevStage, viaStage, reentered, abandonedStep, reviewWaived, stopped, ownerResumeOK
+          prevStage, viaStage, reentered, abandonedStep, reviewWaived, stopped, ownerResumeOK,
+          research, researchAccepted
 vars == <<st, ret, visible, go, head, reviewed, tried, picked, approved, merged,
-          prevStage, viaStage, reentered, abandonedStep, reviewWaived, stopped, ownerResumeOK>>
+          prevStage, viaStage, reentered, abandonedStep, reviewWaived, stopped, ownerResumeOK,
+          research, researchAccepted>>
 
 MaxHead == 3
 Eff(s, r) == IF s \in Interrupts THEN r ELSE s
@@ -21,6 +23,7 @@ GuardValues(payload) == [
   not_visible |-> ~visible,
   review_required_or_visible |-> ~MaySkipReview(payload),
   review_not_required_and_non_visible |-> MaySkipReview(payload),
+  research_ticket |-> research,
   approve_names_current_head |-> approved = head,
   regate_passes |-> payload = "passes",
   regate_fails |-> payload = "fails",
@@ -51,7 +54,8 @@ EventKinds == [
   install_failed |-> "none", usage_limit |-> "none", owner_hold |-> "ownerHold",
   recovery_resume |-> "none", recovery_owner |-> "none", owner_released |-> "none",
   design_question_written |-> "none", design_question_open |-> "none",
-  routing_requires_review |-> "routeReview", owner_resume |-> "ownerResume"
+  routing_requires_review |-> "routeReview", owner_resume |-> "ownerResume",
+  research_accepted |-> "researchAccept"
 ]
 
 KnownNames ==
@@ -64,6 +68,7 @@ Init ==
   /\ approved = -1 /\ merged = FALSE /\ prevStage = "start"
   /\ viaStage = "none" /\ reentered = FALSE /\ abandonedStep = FALSE /\ reviewWaived = FALSE
   /\ stopped = FALSE /\ ownerResumeOK = TRUE
+  /\ research \in BOOLEAN /\ researchAccepted = FALSE
   /\ KnownNames
 
 \* A missed observed fact takes the generated hold row, not the success action of that fact.
@@ -90,36 +95,44 @@ Choose(from, event, to, via, reenter, fallback, payload, enabled) ==
     /\ tried' = IF effect = "try" THEN head ELSE tried
     /\ picked' = IF effect = "pick" THEN TRUE ELSE picked
     /\ merged' = (merged \/ effect = "merge")
-    /\ UNCHANGED <<visible, go, approved>>
+    /\ researchAccepted' = (researchAccepted \/ effect = "researchAccept")
+    /\ UNCHANGED <<visible, go, approved, research>>
 
 OwnerGo == ~go /\ go' = TRUE
   /\ UNCHANGED <<st, ret, visible, head, reviewed, tried, picked, approved, merged,
-                prevStage, viaStage, reentered, abandonedStep, reviewWaived, stopped, ownerResumeOK>>
+                prevStage, viaStage, reentered, abandonedStep, reviewWaived, stopped, ownerResumeOK,
+                research, researchAccepted>>
 OwnerApproves == st = "awaiting_approve" /\ approved # head /\ approved' = head
   /\ UNCHANGED <<st, ret, visible, go, head, reviewed, tried, picked, merged,
-                prevStage, viaStage, reentered, abandonedStep, reviewWaived, stopped, ownerResumeOK>>
+                prevStage, viaStage, reentered, abandonedStep, reviewWaived, stopped, ownerResumeOK,
+                research, researchAccepted>>
 Ended == st \in Ends /\ UNCHANGED vars
 
-PublishStages == {"publish", "merge-approval", "integrate", "close-out"}
-BuildStages == {"build", "review", "correct", "try-it"} \cup PublishStages
+PublishStages == {"publish", "merge-approval", "integrate"}
+CloseoutStages == {"close-out"}
+BuildStages == {"build", "review", "correct", "try-it"} \cup PublishStages \cup CloseoutStages
 InStages(stages) == StageOf(st, ret) \in stages \/ st = "done"
+ResearchCloseout == research /\ researchAccepted
+NeedsPublishedHead == StageOf(st, ret) \in PublishStages \/ (InStages(CloseoutStages) /\ ~ResearchCloseout)
+AllowedEdge(from, to) == <<from, to>> \in Edges /\ (<<from, to>> \in ResearchEdges => research)
 
 NoBuildWithoutGo == st # InitialState => go
 StepsFollowBlueprint ==
   LET now == StageOf(st, ret) IN
     IF st \in Interrupts THEN now = prevStage
     ELSE IF viaStage # "none" THEN
-      <<prevStage, viaStage>> \in Edges /\ <<viaStage, now>> \in Edges
+      AllowedEdge(prevStage, viaStage) /\ AllowedEdge(viaStage, now)
     ELSE
       \/ now = prevStage /\ ~reentered
-      \/ <<prevStage, now>> \in Edges
+      \/ AllowedEdge(prevStage, now)
       \/ IF abandonedStep /\ Len(AbandonEdge) = 2 THEN
            now = AbandonEdge[2] /\ prevStage # "start" /\
              (AbandonEdge[1] = "*" \/ prevStage = AbandonEdge[1])
          ELSE FALSE
 MergeOnlyApprovedHead == (StageOf(st, ret) = "integrate" \/ merged) => approved = head
-PublishOnlyReviewedHead == InStages(PublishStages) =>
+PublishOnlyReviewedHead == NeedsPublishedHead =>
   reviewed = head \/ (reviewWaived /\ ~visible)
 VisibleDesignFirst == (visible /\ InStages(BuildStages)) => picked
-VisibleTriedBeforePublish == (visible /\ InStages(PublishStages)) => tried = head
+VisibleTriedBeforePublish == (visible /\ NeedsPublishedHead) => tried = head
 OwnerResumeMatchesStop == ownerResumeOK
+CloseoutRequiresMergeOrResearchAccept == InStages(CloseoutStages) => merged \/ ResearchCloseout

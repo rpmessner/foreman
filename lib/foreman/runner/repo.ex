@@ -50,11 +50,17 @@ defmodule Foreman.Runner.Repo.Reader do
         {{[], %{}}, RepoFacts.watch_observations(state.opts, state.path)}
       end
 
+    tickets =
+      case observations do
+        {:ok, %{tickets: tickets}} -> tickets
+        _ -> nil
+      end
+
     records =
       state.builds
       |> Map.new(fn {ticket, _} -> {ticket, {:unavailable, :missing_record}} end)
       |> Map.merge(candidates(queue))
-      |> Map.merge(Records.read(state.opts, state.path, mode))
+      |> Map.merge(Records.read(state.opts, state.path, mode, tickets || %{}))
 
     case question do
       {ticket, _} when not is_map_key(records, ticket) ->
@@ -65,12 +71,6 @@ defmodule Foreman.Runner.Repo.Reader do
     end
 
     watch_mode = if facts.watch_confirmed?, do: mode, else: :unconfirmed
-
-    tickets =
-      case observations do
-        {:ok, %{tickets: tickets}} -> tickets
-        _ -> nil
-      end
 
     {builds, mode} =
       Enum.reduce(Enum.sort(records), {%{}, mode}, fn {ticket, record}, {builds, mode} ->
@@ -193,6 +193,10 @@ defmodule Foreman.Runner.Repo.Reader do
     docket_ticket = observed.tickets[ticket]
     instructions = get_in(observed, [:instructions, ticket]) || []
 
+    closed_research_review? =
+      record.state == :reviewing and match?(%{"status" => "closed"}, docket_ticket) and
+        RepoFacts.research_ticket?(ticket, docket_ticket)
+
     cond do
       record.state == :waiting ->
         {:ok, Map.merge(record, %{ticket: docket_ticket, instructions: instructions})}
@@ -200,7 +204,8 @@ defmodule Foreman.Runner.Repo.Reader do
       record.state in [:done, :abandoned] ->
         {:ok, record}
 
-      not match?(%{"status" => status} when status in ["open", "in_progress"], docket_ticket) ->
+      not closed_research_review? and
+          not match?(%{"status" => status} when status in ["open", "in_progress"], docket_ticket) ->
         {:error, "loop.md has an in-flight build but docket has no open or claimed ticket"}
 
       true ->

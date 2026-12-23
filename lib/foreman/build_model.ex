@@ -15,9 +15,12 @@ defmodule Foreman.BuildModel do
   factory = read(pathlib.Path(sys.argv[2]).read_text(encoding="utf-8"))
   blueprint, runner = factory["blueprint"], factory["x-runner"]
   errors = []
-  edges = [(source, target)
-           for source, stage in {"start": blueprint["start"], **blueprint["stages"]}.items()
+  stages = {"start": blueprint["start"], **blueprint["stages"]}
+  edges = [(source, target) for source, stage in stages.items()
            for target in extract(stage["to"], source, errors)]
+  research_edges = [(source, edge["stage"]) for source, stage in stages.items()
+                    for edge in stage["to"] if isinstance(edge, dict)
+                    and edge.get("x-house", {}).get("ticketLabel") == "wayfinder:research"]
   if errors:
       sys.exit("\\n".join(errors))
   abandon = factory.get("x-house", {}).get("abandon")
@@ -26,6 +29,7 @@ defmodule Foreman.BuildModel do
       stages={runner["initial"]: "start", **dict.fromkeys(runner["end_states"], "end"),
               **{state: stage for stage, states in runner["stages"].items() for state in states}},
       interrupts=list(runner["interrupts"]), ends=runner["end_states"], edges=edges,
+      research_edges=research_edges,
       wildcard=[abandon["from"], abandon["to"]] if abandon else [])))
   """
 
@@ -60,6 +64,7 @@ defmodule Foreman.BuildModel do
         interrupts: graph["interrupts"],
         ends: graph["ends"],
         edges: graph["edges"],
+        research_edges: graph["research_edges"],
         wildcard: graph["wildcard"]
       })
     end)
@@ -81,6 +86,7 @@ defmodule Foreman.BuildModel do
         [a, b] -> tuple(a, b)
         {a, b} -> tuple(a, b)
       end)}}\n",
+      "ResearchEdges == {#{Enum.map_join(Map.get(graph, :research_edges, []), ", ", fn [a, b] -> tuple(a, b) end)}}\n",
       "AbandonEdge == <<#{Enum.map_join(graph.wildcard, ", ", &quote_value/1)}>>\n",
       "TableEvents == #{row_names(rows, :events)}\n",
       "TableGuards == #{row_names(rows, :guard)}\n"
