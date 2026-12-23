@@ -2,7 +2,7 @@
 id: fm-0v5.24
 title: "Bump the blueprint pin for the research send-back row"
 type: task
-status: in_progress
+status: closed
 priority: 0
 parent: fm-0v5
 blocked_by: []
@@ -11,9 +11,9 @@ supersedes: []
 discovered_from: null
 labels: []
 created: 2026-12-23
-closed: null
-close_reason: null
-stage: "review"
+closed: 2026-12-23
+close_reason: "PR 28 merged: pin a9b4954 (digest 7aac0ec7, equal to the live skills factory.yaml), research send-back row tabled and driven; mix precommit ok, 308 tests serial. Not exercised with a real owner Send back or builder launch."
+stage: "end"
 ---
 
 ## For you
