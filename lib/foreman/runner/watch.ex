@@ -47,6 +47,9 @@ defmodule Foreman.Runner.Watch do
             :ok ->
               {:cont, index + 1}
 
+            :unavailable ->
+              {:halt, index}
+
             reason ->
               Lines.watch_issue(
                 opts,
@@ -68,14 +71,18 @@ defmodule Foreman.Runner.Watch do
         # Dispatch requires boolean `agree`. Leave a gap, but advance the cursor.
         :ok
 
-      status ->
+      :unavailable ->
+        # Not a confirmed mismatch: keep the cursor and compare once the file is readable.
+        :unavailable
+
+      :matches ->
         prediction =
           Replay.predict(
             stage,
             context,
             tickets[ticket],
             {opts, repo, ticket},
-            status == :matches
+            true
           )
 
         with {:ok, watch} <- append(opts, repo, ticket, stage, index, prediction) do

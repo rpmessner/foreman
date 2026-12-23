@@ -3,7 +3,8 @@ defmodule Foreman.Runner.Digest do
   alias Foreman.BuildMachine
   alias Foreman.Runner.Lines
 
-  def install(opts), do: Keyword.put(opts, :digest_latch, :atomics.new(1, []))
+  # Slot 1 latches a changed digest; slot 2 only marks that the unreadable notice was printed.
+  def install(opts), do: Keyword.put(opts, :digest_latch, :atomics.new(2, []))
 
   def matches?(opts) do
     live_status(opts) != :unavailable and
@@ -28,7 +29,14 @@ defmodule Foreman.Runner.Digest do
 
         if live == compiled, do: :matches, else: :stale
 
-      {:error, _} ->
+      {:error, reason} ->
+        if :atomics.compare_exchange(latch, 2, 0, 1) == :ok do
+          Lines.output(
+            opts,
+            "foreman: live factory unreadable (#{path}: #{reason}); watch comparisons wait until it can be read; no new builds meanwhile"
+          )
+        end
+
         :unavailable
     end
   end

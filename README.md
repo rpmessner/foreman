@@ -27,7 +27,7 @@ Set `x-house.runner` in `.factory/imports/house.yaml` to `watch` or `drive`. An 
 
 In watch mode, Foreman records how its pinned table would handle each new coordinator stage change. It appends the comparison through `loop_record.py runner` and opens a Docket bug for a disagreement. It does not take build steps. On startup it leaves existing unwatched history alone. The watcher follows in-flight builds from their next stage change; only builds seen from `select` count toward the 10. A build with a watch record is followed through `end`, including across runner restarts.
 
-If the live factory digest differs, Foreman prints both digests once per start and skips comparisons while they differ. It writes no watch row or disagreement bug for a skipped move. A gap in watch coverage during a build keeps that build out of the followed total. Skips have no separate count because dispatch only accepts watch rows with a boolean `agree`. If Foreman restarts, it can replay unrecorded moves after the last watch row.
+If the live factory digest differs, Foreman prints both digests once per start and skips comparisons while they differ. It writes no watch row or disagreement bug for a skipped move. A gap in watch coverage during a build keeps that build out of the followed total. Skips have no separate count because dispatch only accepts watch rows with a boolean `agree`. If Foreman restarts, it can replay unrecorded moves after the last watch row. If the live factory file cannot be read at all, Foreman says so once per start and waits: it compares the same moves once the file is readable.
 
 Phase W is for skills only. With the skills repo in watch mode and the release built above, start it with:
 
