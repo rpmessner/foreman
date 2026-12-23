@@ -69,9 +69,34 @@ defmodule Foreman.Runner.Packet do
     end
   end
 
+  # The answerer packet is the JSON object in skills' factory-runner spec. Its relay
+  # target is a typed field checked by `validate_result.py answerer-packet`, never prose.
+  def write(
+        %{relay_target: %{} = target, question: question} = ctx,
+        "answerer" = worker,
+        round,
+        head,
+        inputs
+      )
+      when is_binary(question) do
+    result = result(ctx, worker, round, inputs)
+
+    packet = %{
+      "ticket" => ctx.ticket,
+      "round" => round,
+      "head" => head,
+      "result" => result,
+      "question" => question,
+      "inputs" => inputs,
+      "relay_target" => target
+    }
+
+    put(packet_path(ctx, worker, round), result, JSON.encode!(packet) <> "\n")
+  end
+
+  def write(_ctx, "answerer", _round, _head, _inputs), do: {:error, :missing_relay_target}
+
   def write(ctx, worker, round, head, inputs) do
-    path = packet_path(ctx, worker, round)
-    folder = Path.dirname(path)
     result = result(ctx, worker, round, inputs)
 
     text = """
@@ -90,7 +115,11 @@ defmodule Foreman.Runner.Packet do
     #{ctx[:packet_evidence] || ""}
     """
 
-    with :ok <- directory(folder),
+    put(packet_path(ctx, worker, round), result, text)
+  end
+
+  defp put(path, result, text) do
+    with :ok <- directory(Path.dirname(path)),
          {:error, :enoent} <- File.lstat(result),
          :ok <- File.write(path, text, [:exclusive]) do
       {:ok, path}
@@ -99,6 +128,9 @@ defmodule Foreman.Runner.Packet do
       error -> error
     end
   end
+
+  def packet_path(ctx, "answerer", round),
+    do: Path.join([dir(ctx), "evidence", "runner-answerer-#{round}.json"])
 
   def packet_path(ctx, worker, round),
     do: Path.join([dir(ctx), "evidence", "runner-#{worker}-#{round}.md"])
