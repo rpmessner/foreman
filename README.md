@@ -27,6 +27,8 @@ Set `x-house.runner` in `.factory/imports/house.yaml` to `watch` or `drive`. An 
 
 In watch mode, Foreman records how its pinned table would handle each new coordinator stage change. It appends the comparison through `loop_record.py runner` and opens a Docket bug for a disagreement. It does not take build steps. On startup it leaves existing unwatched history alone. The watcher follows in-flight builds from their next stage change; only builds seen from `select` count toward the 10. A build with a watch record is followed through `end`, including across runner restarts.
 
+If the live factory digest differs, Foreman prints both digests once per start and skips comparisons while they differ. It writes no watch row or disagreement bug for a skipped move. A gap in watch coverage during a build keeps that build out of the followed total. Skips have no separate count because dispatch only accepts watch rows with a boolean `agree`. If Foreman restarts, it can replay unrecorded moves after the last watch row.
+
 Phase W is for skills only. With the skills repo in watch mode and the release built above, start it with:
 
 ```sh
@@ -55,7 +57,7 @@ The bar requires 10 builds watched from `select` to `end` and 5 consecutive full
 [`factory.pin`](factory.pin). `mix foreman.factory.generate` reads the pinned
 factory and checker from Git, ignoring local edits in that checkout. It writes
 `lib/foreman/build_machine.ex` and [the machine diagram and matrix](docs/machines/build_machine.md).
-`mix precommit` checks both files without rewriting them.
+`mix foreman.factory.generate --check` and `mix precommit` check both files without rewriting them. If the live file is readable and differs from the pin, the check prints both digests as a warning. Drift alone does not fail the check.
 
 To update the pin, replace the line in `factory.pin` with the full skills commit
 and the lowercase SHA-256 of the raw `factory/factory.yaml` blob at that commit.

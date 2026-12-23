@@ -2,7 +2,7 @@ defmodule Foreman.Runner.Replay do
   @moduledoc false
 
   alias Foreman.BuildMachine
-  alias Foreman.Runner.{Commands, Digest, History, Records}
+  alias Foreman.Runner.{Commands, History, Records}
 
   # Coordinator stages fold internal steps together. These are the inputs at the
   # boundary, not another transition table: BuildMachine alone chooses the next state.
@@ -74,11 +74,24 @@ defmodule Foreman.Runner.Replay do
     end
   end
 
-  def predict(stage, ctx, docket, {_, _, ticket} = location) do
+  def predict(stage, ctx, docket, {_, _, ticket} = location, digest_matches?) do
     {visible, specified, visibility_facts} = visibility(docket)
     clear = is_nil(ctx.hold) or resumed?(ctx)
-    data = %{clear: clear, visible: visible, specified: specified}
+
+    data = %{
+      clear: clear,
+      visible: visible,
+      specified: specified,
+      digest_matches: digest_matches?
+    }
+
     {state, event, extra, facts} = input(stage, ctx, location)
+
+    facts =
+      if event == :go_ready,
+        do: facts ++ ["compiled digest currently matches #{digest_matches?}"],
+        else: facts
+
     {routing, routing_facts} = report_routing(stage, docket, visible)
     data = data |> Map.merge(extra) |> Map.merge(routing)
 
@@ -162,23 +175,17 @@ defmodule Foreman.Runner.Replay do
           stage
         ]
 
-  defp stage_input(%{"from" => "start"} = row, _, {opts, _, _}) do
+  defp stage_input(%{"from" => "start"} = row, _, _) do
     selected =
       String.starts_with?(row["reason"] || "", "Go ticket selected") and
         String.contains?(row["evidence"] || "", "launch.py go")
 
-    data = %{
-      go: selected,
-      unclaimed: selected,
-      slot_free: selected,
-      digest_matches: Digest.matches?(opts)
-    }
+    data = %{go: selected, unclaimed: selected, slot_free: selected}
 
     {:waiting, :go_ready, data,
      [
        "selection launch recorded #{selected}",
-       "historical Go, claim and capacity not independently recoverable",
-       "compiled digest currently matches #{data.digest_matches}"
+       "historical Go, claim and capacity not independently recoverable"
      ]}
   end
 

@@ -2,7 +2,7 @@ defmodule Foreman.Runner.Watch do
   @moduledoc false
 
   alias Foreman.BuildMachine
-  alias Foreman.Runner.{Commands, Disagreement, History, Lines, Replay}
+  alias Foreman.Runner.{Commands, Digest, Disagreement, History, Lines, Replay}
 
   def observe(opts, repo, ticket, {mode, initial?, cursor}, tickets) do
     case History.read(repo, ticket) do
@@ -43,14 +43,7 @@ defmodule Foreman.Runner.Watch do
         |> Enum.with_index()
         |> Enum.drop(start)
         |> Enum.reduce_while(start, fn {{stage, context}, index}, _ ->
-          prediction = Replay.predict(stage, context, tickets[ticket], {opts, repo, ticket})
-
-          result =
-            with {:ok, watch} <- append(opts, repo, ticket, stage, index, prediction) do
-              Disagreement.file(opts, repo, ticket, index, watch, tickets)
-            end
-
-          case result do
+          case compare(opts, repo, ticket, stage, context, index, tickets) do
             :ok ->
               {:cont, index + 1}
 
@@ -66,6 +59,28 @@ defmodule Foreman.Runner.Watch do
               {:halt, index}
           end
         end)
+    end
+  end
+
+  defp compare(opts, repo, ticket, stage, context, index, tickets) do
+    case Digest.live_status(opts) do
+      :stale ->
+        # Dispatch requires boolean `agree`. Leave a gap, but advance the cursor.
+        :ok
+
+      status ->
+        prediction =
+          Replay.predict(
+            stage,
+            context,
+            tickets[ticket],
+            {opts, repo, ticket},
+            status == :matches
+          )
+
+        with {:ok, watch} <- append(opts, repo, ticket, stage, index, prediction) do
+          Disagreement.file(opts, repo, ticket, index, watch, tickets)
+        end
     end
   end
 
