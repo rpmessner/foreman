@@ -373,6 +373,38 @@ defmodule Foreman.RunnerTest do
     assert bugs(ctx.repo) == []
   end
 
+  test "watch waits while the live factory is unreadable, then compares the same moves", ctx do
+    path = new_watch_loop(ctx.repo, "demo-1", [])
+    runner = start_supervised!({Runner, ctx.opts})
+    _ = Runner.snapshot(runner)
+
+    factory = Path.join(ctx.root, "factory/factory.yaml")
+    contents = File.read!(factory)
+    File.rm!(factory)
+
+    log(path, "start", "select", "Go ticket selected", "launch.py go --name demo-1-build")
+    _ = poll(runner)
+    append_stage(path, "select", "prepare", "worktree prepared")
+    _ = poll(runner)
+
+    assert watch_lines(path) == []
+    assert bugs(ctx.repo) == []
+    assert_received {:line, "foreman: live factory unreadable " <> notice}
+    assert notice =~ factory
+    assert notice =~ "watch comparisons wait"
+    refute_received {:line, "foreman: live factory unreadable " <> _}
+
+    File.write!(factory, contents)
+    _ = poll(runner)
+
+    assert Enum.map(watch_lines(path), &{&1["runner_to"], &1["agree"]}) == [
+             {"select", true},
+             {"prepare", true}
+           ]
+
+    assert bugs(ctx.repo) == []
+  end
+
   test "watch uses the approval head explicitly recorded by closeout.py approved", ctx do
     assert %{"agree" => true, "runner_to" => "integrate", "facts" => facts} =
              watch_skills_merge(ctx, %{
