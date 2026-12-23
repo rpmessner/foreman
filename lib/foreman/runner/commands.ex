@@ -99,6 +99,9 @@ defmodule Foreman.Runner.Commands do
     json(opts, cwd, Keyword.get(opts, :hc, ["hc"]) ++ args)
   end
 
+  def all_terminals(opts, cwd),
+    do: json(opts, cwd, Keyword.get(opts, :hc, ["hc"]) ++ ["ls", "--all", "--json"])
+
   def terminal(opts, cwd, address),
     do: json(opts, cwd, Keyword.get(opts, :hc, ["hc"]) ++ ["get", address, "--json"])
 

@@ -1,10 +1,10 @@
-# Generated from skills 1c66e6fbb3940e5b1cd1f5000d3ee5c1ef4de67d. Do not edit; run mix foreman.factory.generate.
-# Blueprint SHA-256: 4abb15f3eae2e2ee51a5d9b56304bf753a11a5d39f1881dfed3f7ec9a9578b69
+# Generated from skills a9b49541994a7e335aed367797a8d0818e29dcbd. Do not edit; run mix foreman.factory.generate.
+# Blueprint SHA-256: 7aac0ec7dd2a1b1be98281604069136d027234c09259969e865b4d8159e3f1ff
 defmodule Foreman.BuildMachine do
   @moduledoc "Generated per-build transition table."
   use Foreman.Fsm
-  def pin, do: "1c66e6fbb3940e5b1cd1f5000d3ee5c1ef4de67d"
-  def digest, do: "4abb15f3eae2e2ee51a5d9b56304bf753a11a5d39f1881dfed3f7ec9a9578b69"
+  def pin, do: "a9b49541994a7e335aed367797a8d0818e29dcbd"
+  def digest, do: "7aac0ec7dd2a1b1be98281604069136d027234c09259969e865b4d8159e3f1ff"
 
   initial(:waiting)
   state(:waiting)
@@ -44,6 +44,7 @@ defmodule Foreman.BuildMachine do
   event(:question, source: :observed)
   event(:answered, source: :observed)
   event(:owner_answered, source: :observed)
+  event(:research_sent_back, source: :observed)
   event(:research_accepted, source: :observed)
   event(:verdict_sent_back, source: :observed)
   event(:presented, source: :observed)
@@ -82,6 +83,7 @@ defmodule Foreman.BuildMachine do
   guard(:visible)
   guard(:not_visible)
   guard(:research_ticket)
+  guard(:research_resources_retired)
   guard(:approve_names_current_head)
   guard(:regate_passes)
   guard(:regate_fails)
@@ -288,6 +290,14 @@ defmodule Foreman.BuildMachine do
     guard: :not_visible,
     do: [log_publish: nil, start_pr_writer: nil],
     notes: [actor: :agent]
+  )
+
+  transition(:research_sent_back,
+    from: :reviewing,
+    to: :briefing,
+    guard: [:research_ticket, :research_resources_retired],
+    do: [launch_prepare: nil, start_briefer: nil],
+    notes: [actor: :owner]
   )
 
   transition(:research_accepted,
@@ -594,7 +604,15 @@ defmodule Foreman.BuildMachine do
   )
 
   # Generated coverage: observed misses use spec row 35 where it can hold.
-  transition([:go_ready, :research_accepted, :approved, :recovery_resume, :owner_resume],
+  transition(
+    [
+      :go_ready,
+      :research_sent_back,
+      :research_accepted,
+      :approved,
+      :recovery_resume,
+      :owner_resume
+    ],
     from: [
       :briefing,
       :launching,
@@ -636,6 +654,7 @@ defmodule Foreman.BuildMachine do
       :question,
       :answered,
       :owner_answered,
+      :research_sent_back,
       :research_accepted,
       :verdict_sent_back,
       :presented,
@@ -1149,6 +1168,9 @@ defmodule Foreman.BuildMachine do
 
   def research_ticket(data, payload),
     do: Foreman.BuildGuards.check(:research_ticket, data, payload)
+
+  def research_resources_retired(data, payload),
+    do: Foreman.BuildGuards.check(:research_resources_retired, data, payload)
 
   def approve_names_current_head(data, payload),
     do: Foreman.BuildGuards.check(:approve_names_current_head, data, payload)

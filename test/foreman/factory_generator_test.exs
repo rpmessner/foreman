@@ -131,6 +131,27 @@ defmodule Foreman.FactoryGeneratorTest do
     end
   end
 
+  test "research send-back requires affirmative absence of all three earlier resources" do
+    absent = %{worktree: :gone, branch: :gone, terminal: :gone}
+    assert BuildMachine.research_resources_retired(%{research_resources: absent}, nil)
+
+    for key <- Map.keys(absent), invalid <- [:present, :unknown, nil, true] do
+      refute BuildMachine.research_resources_retired(
+               %{research_resources: Map.put(absent, key, invalid)},
+               nil
+             )
+    end
+
+    for key <- Map.keys(absent) do
+      refute BuildMachine.research_resources_retired(
+               %{research_resources: Map.delete(absent, key)},
+               nil
+             )
+    end
+
+    refute BuildMachine.research_resources_retired(%{}, nil)
+  end
+
   test "a passing regate retries approval without a regate effect" do
     assert BuildMachine.step(:merging, :merge_failed, %{clear: true, regate: "pass"}) ==
              {:merging, [approved: nil]}

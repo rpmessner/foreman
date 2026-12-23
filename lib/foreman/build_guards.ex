@@ -32,6 +32,10 @@ defmodule Foreman.BuildGuards do
 
   def check(:research_ticket, _data, _payload), do: false
 
+  def check(:research_resources_retired, data, _payload) do
+    match?(%{research_resources: %{worktree: :gone, branch: :gone, terminal: :gone}}, data)
+  end
+
   def check(:approve_names_current_head, data, _payload),
     do:
       is_binary(data[:current_head]) and Regex.match?(~r/\A[0-9a-f]{40}\z/, data.current_head) and

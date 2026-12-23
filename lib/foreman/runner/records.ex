@@ -3,6 +3,7 @@ defmodule Foreman.Runner.Records do
   alias Foreman.Runner.{Commands, Design, Packet, RepoFacts}
 
   @research_reason "owner accepted the research results"
+  @send_back_reason "owner sent back the retired research build"
 
   @stage_states %{
     "select" => :briefing,
@@ -93,6 +94,120 @@ defmodule Foreman.Runner.Records do
       )
     else
       _ -> false
+    end
+  end
+
+  def research_send_back(%{
+        "from" => "review",
+        "to" => "prepare",
+        "reason" => @send_back_reason,
+        "evidence" => evidence
+      })
+      when is_binary(evidence) do
+    with [id, "launch.py " <> form] <- String.split(evidence, "; ", parts: 2),
+         true <- String.starts_with?(form, ["prepare --name ", "go --name "]),
+         true <- RepoFacts.research_review_id?(id) do
+      id
+    else
+      _ -> nil
+    end
+  end
+
+  def research_send_back(_), do: nil
+
+  def research_attempt(ctx, review) do
+    %{
+      "worker" => "research-prepare",
+      "path" => Packet.loop(ctx) <> "#" <> review,
+      "outcome" => "attempted",
+      "kind" => "result"
+    }
+  end
+
+  def research_attempted?(rows) do
+    Enum.any?(
+      rows,
+      &match?(%{"kind" => "result", "worker" => "research-prepare", "outcome" => "attempted"}, &1)
+    )
+  end
+
+  def research_resources(
+        opts,
+        repo,
+        ticket,
+        %{stage: %{"to" => "review"}, fields: fields} = record
+      ) do
+    with true <- current?(repo, ticket, record),
+         {:ok, %{type: :regular, links: 1}} <- File.lstat(loop_path(repo, ticket)),
+         %{"Tickets" => ^ticket, "Worktree" => "/" <> _ = tree, "Branch" => branch} <- fields,
+         true <- File.lstat(tree) == {:error, :enoent},
+         {:ok, checkout} <- RepoFacts.research_checkout(opts, repo),
+         {:ok, _} <-
+           Commands.argv(
+             opts,
+             checkout,
+             ["git", "check-ref-format", "refs/heads/" <> branch],
+             :read_only
+           ),
+         {:ok, %{stdout: ""}} <-
+           Commands.argv(opts, checkout, ["git", "branch", "--list", "--", branch], :read_only),
+         true <- retired_terminal?(opts, repo, fields, record.loop_bytes) do
+      %{worktree: :gone, branch: :gone, terminal: :gone}
+    else
+      _ -> nil
+    end
+  end
+
+  def research_resources(_opts, _repo, _ticket, _record), do: nil
+
+  defp retired_terminal?(opts, repo, fields, text) do
+    with value when is_binary(value) <- research_terminal(fields, text),
+         [address | _] <- String.split(value),
+         true <- Regex.match?(~r/\A(?:[\w.-]+\/)?t[a-zA-Z0-9]+\z/, address),
+         {:ok, %{"terminals" => terminals}} when is_list(terminals) <-
+           Commands.all_terminals(opts, repo) do
+      Enum.all?(terminals, fn
+        %{"address" => listed} when is_binary(listed) and listed != "" -> listed != address
+        _ -> false
+      end)
+    else
+      _ -> false
+    end
+  end
+
+  defp research_terminal(fields, text) do
+    # Like dispatch, use the latest restart in this round; a restart without
+    # an address does not prove the previous address is still authoritative.
+    round = text |> String.split("\n- Round HEAD: ") |> List.last()
+
+    case String.split(round, "\n- Restart: ") do
+      [_] ->
+        fields["Terminal"]
+
+      [_ | restarts] ->
+        latest = restarts |> List.last() |> Packet.fields_in()
+        latest["Terminal"] || latest["Restart terminal"]
+    end
+  end
+
+  def research_prepared(ctx, review, attempt) do
+    path = Packet.loop(ctx)
+
+    with true <- safe_parent?(Path.dirname(path)) and regular?(path),
+         {:ok, text} <- File.read(path),
+         {:ok, %{stages: [latest | previous], runner: runner}} <- parse_log(text),
+         ^review <- research_send_back(latest),
+         true <- Enum.reverse(previous) == ctx.record.stages,
+         true <- Enum.any?(runner, &(Map.delete(&1, "at") == attempt)),
+         %{ticket: ticket, record: %{fields: %{"Build name" => name, "Branch" => branch}}} <- ctx,
+         %{"Tickets" => ^ticket, "Build name" => ^name, "Branch" => ^branch, "Brief" => brief} =
+           fields <-
+           Packet.fields_in(text),
+         true <- brief != ctx.record.fields["Brief"],
+         true <- Path.dirname(brief) == Packet.dir(ctx) and regular?(brief) do
+      {:ok, fields}
+    else
+      _ -> :unverified
     end
   end
 
