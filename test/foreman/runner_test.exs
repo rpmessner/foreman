@@ -3338,27 +3338,13 @@ defmodule Foreman.RunnerTest do
       )
 
       runner = start_supervised!({Runner, opts})
-
-      if completed? do
-        assert view(runner, ctx).state == :held
-        _ = poll(runner)
-
-        assert Enum.count(drain_lines(), fn {:line, line} ->
-                 line =~ "#{resume_id}" and line =~ "instruction:#{stop_id}"
-               end) == 1
-
-        refute Enum.any?(calls(ctx.repo), &String.starts_with?(&1, "instruct.py outcome"))
-        respond(ctx.repo, %{"docket hold --list --json" => %{}})
-        assert poll(runner)[ctx.repo].builds["demo-1"].state == :awaiting_approve
-      else
-        assert view(runner, ctx).state == :awaiting_approve
-      end
-
-      assert [%{"outcome" => "resume", "resume_at" => "awaiting_approve"}] =
-               event_entries(path, "recovery")
+      actual = view(runner, ctx).state
 
       expected =
-        Enum.drop(steps, Enum.find_index(["recorded" | steps], &(&1 == ctx.resume_status)))
+        if completed?,
+          do: ["done"],
+          else:
+            Enum.drop(steps, Enum.find_index(["recorded" | steps], &(&1 == ctx.resume_status)))
 
       assert Enum.filter(calls(ctx.repo), &String.starts_with?(&1, "instruct.py outcome")) ==
                Enum.map(
@@ -3366,10 +3352,88 @@ defmodule Foreman.RunnerTest do
                  &"instruct.py outcome demo-1 #{resume_id} #{&1} --evidence verified stop #{stop_id}"
                )
 
+      assert actual == :awaiting_approve
+
+      assert [%{"outcome" => "resume", "resume_at" => "awaiting_approve"}] =
+               event_entries(path, "recovery")
+
       assert Enum.count(calls(ctx.repo), &(&1 == stop_call)) == 1
       refute "docket release demo-1 --json" in calls(ctx.repo)
       refute approved in calls(ctx.repo)
     end
+  end
+
+  test "a replay that leaves the stop hold active is not retried on polls or restart", ctx do
+    {path, replay, _} = completed_resume_fixture(ctx)
+    # The script can exit successfully without releasing a hold.
+    respond(ctx.repo, %{replay => %{"$raw" => "done abcdef123456\n"}})
+    opts = drive_opts(ctx)
+
+    runner = start_supervised!({Runner, opts})
+    assert view(runner, ctx).state == :held
+    assert poll(runner)[ctx.repo].builds["demo-1"].state == :held
+    :ok = stop_supervised!(Runner)
+    runner = start_supervised!({Runner, opts})
+    assert view(runner, ctx).state == :held
+    assert poll(runner)[ctx.repo].builds["demo-1"].state == :held
+
+    assert Enum.filter(calls(ctx.repo), &String.starts_with?(&1, "instruct.py outcome")) == [
+             replay
+           ]
+
+    assert Enum.count(drain_lines(), fn {:line, line} ->
+             line =~ "Resume abcdef123456 is done but hold instruction:123456abcdef remains"
+           end) == 1
+
+    assert event_entries(path, "recovery") == []
+    refute "docket release demo-1 --json" in calls(ctx.repo)
+
+    respond(ctx.repo, %{"docket hold --list --json" => %{}})
+    assert poll(runner)[ctx.repo].builds["demo-1"].state == :awaiting_approve
+  end
+
+  @tag timeout: 150_000
+  test "completed resumes do not replay for a different stop, round, terminal or hold", ctx do
+    {path, replay, approved} = completed_resume_fixture(ctx)
+    [ticket] = read_answers(ctx.repo)["docket ls --json"]
+    [stop, stop_done, resume, resume_done] = String.split(ticket["body"], "\n", trim: true)
+    original_hold = read_answers(ctx.repo)["docket hold --list --json"]
+    other_stop = "- 2026-12-21 user: [instruction 111111111111 stop round 1 terminal t9] stop"
+    other_done = "- 2026-12-21 user: [instruction 111111111111 done] stop held"
+    other_resume_done = String.replace(resume_done, "123456abcdef", "111111111111")
+    other_wait = fn target -> put_in(original_hold, ["demo-1", "waits_on"], target) end
+
+    cases = [
+      {"previous stop", [other_stop, other_done, resume, other_resume_done, stop, stop_done],
+       original_hold},
+      {"wrong round",
+       [String.replace(stop, "round 1", "round 2"), stop_done, resume, resume_done],
+       original_hold},
+      {"wrong terminal", [String.replace(stop, "t9", "t8"), stop_done, resume, resume_done],
+       original_hold},
+      {"newer stop", [stop, stop_done, resume, resume_done, other_stop], original_hold},
+      {"unfinished stop", [stop, resume, resume_done], original_hold},
+      {"another stop hold", [stop, stop_done, resume, resume_done],
+       other_wait.("instruction:111111111111")},
+      {"unrelated hold", [stop, stop_done, resume, resume_done], other_wait.("owner")}
+    ]
+
+    for {reason, notes, hold} <- cases do
+      respond(ctx.repo, %{
+        "docket ls --json" => [%{ticket | "body" => Enum.join(notes, "\n")}],
+        "docket hold --list --json" => hold,
+        replay => %{"$raw" => "done abcdef123456\n"}
+      })
+
+      runner = start_supervised!({Runner, drive_opts(ctx)})
+      assert view(runner, ctx).state == :held, reason
+      refute Enum.any?(calls(ctx.repo), &String.starts_with?(&1, "instruct.py outcome")), reason
+      :ok = stop_supervised!(Runner)
+    end
+
+    assert event_entries(path, "recovery") == []
+    refute "docket release demo-1 --json" in calls(ctx.repo)
+    refute approved in calls(ctx.repo)
   end
 
   test "ordinary instruction on a live build wins over Approve and reaches recovery once", ctx do
@@ -3909,6 +3973,41 @@ defmodule Foreman.RunnerTest do
   defp scratch_head_from_loop(path) do
     [_, head] = Regex.run(~r/^- Base SHA: (\w+)$/m, File.read!(path))
     head
+  end
+
+  defp completed_resume_fixture(ctx) do
+    {path, _, approved} = integration_fixture(ctx)
+    recovery_fixture(ctx, path)
+
+    hold = %{
+      kind: "event",
+      event: "hold",
+      cause: "owner",
+      state: "awaiting_approve",
+      fact: "stop instruction 123456abcdef",
+      reason: "Owner stop instruction 123456abcdef"
+    }
+
+    fields = "- Fix rounds: 0\n- Terminal: t9\n"
+    File.write!(path, fields <> "- Stage log: " <> JSON.encode!(hold) <> "\n", [:append])
+
+    notes = """
+    - 2026-12-21 user: [instruction 123456abcdef stop round 1 terminal t9] stop
+    - 2026-12-21 user: [instruction 123456abcdef done] stop held
+    - 2026-12-21 user: [instruction abcdef123456] resume demo-1
+    - 2026-12-21 user: [instruction abcdef123456 done] verified stop 123456abcdef
+    """
+
+    ticket = %{id: "demo-1", status: "in_progress", body: notes}
+    docket_hold = %{reason: "Owner stop", waits_on: "instruction:123456abcdef"}
+    replay = "instruct.py outcome demo-1 abcdef123456 done --evidence verified stop 123456abcdef"
+
+    respond(ctx.repo, %{
+      "docket ls --json" => [ticket],
+      "docket hold --list --json" => %{"demo-1" => docket_hold}
+    })
+
+    {path, replay, approved}
   end
 
   defp recovery_fixture(ctx, path) do
