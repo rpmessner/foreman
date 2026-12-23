@@ -2,7 +2,7 @@
 id: fm-0v5.8
 title: "Drive: build questions through the answerer"
 type: task
-status: in_progress
+status: closed
 priority: 0
 parent: fm-0v5
 blocked_by: ["fm-0v5.7"]
@@ -11,9 +11,9 @@ supersedes: []
 discovered_from: null
 labels: []
 created: 2026-12-19
-closed: null
-close_reason: null
-stage: "review"
+closed: 2026-12-23
+close_reason: "PR 15 (question intake and answerer) and PR 26 (a154116c8c94da98bea0285d4307d7e7fd652c35, answer relay) merged; mix precommit passed on the published tree; rows 14-16 run from the table; not yet exercised with a real answerer model or a live build"
+stage: "end"
 ---
 
 ## For you

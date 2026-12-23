@@ -2,7 +2,7 @@
 id: fm-0v5.10
 title: "Drive: design rounds and try-it"
 type: task
-status: open
+status: in_progress
 priority: 0
 parent: fm-0v5
 blocked_by: ["fm-0v5.7"]
@@ -13,7 +13,7 @@ labels: []
 created: 2026-12-19
 closed: null
 close_reason: null
-stage: "end"
+stage: "review"
 ---
 
 ## For you
