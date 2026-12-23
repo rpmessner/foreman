@@ -36,6 +36,41 @@ defmodule Foreman.FactorySnapshotTest do
     )
   end
 
+  test "generation check warns about live drift without rejecting pinned artifacts" do
+    FactorySnapshot.with_pinned!(fn snapshot ->
+      FactorySnapshot.in_temp_dir(fn checkout ->
+        source = System.fetch_env!("FOREMAN_SKILLS_CHECKOUT")
+
+        assert {_, 0} =
+                 System.cmd("git", ["clone", "--shared", "--no-checkout", source, checkout],
+                   stderr_to_stdout: true
+                 )
+
+        factory = Path.join(checkout, "factory/factory.yaml")
+        File.mkdir_p!(Path.dirname(factory))
+        live = snapshot.factory <> "\n# local drift\n"
+        File.write!(factory, live)
+        live_digest = Base.encode16(:crypto.hash(:sha256, live), case: :lower)
+
+        assert {output, 0} = check_generation(checkout)
+        assert output =~ "warning: live factory digest differs from the pin"
+        assert output =~ "pinned #{snapshot.digest}"
+        assert output =~ "live #{live_digest}"
+
+        File.write!(factory, snapshot.factory)
+        assert {output, 0} = check_generation(checkout)
+        refute output =~ "warning: live factory digest differs from the pin"
+      end)
+    end)
+  end
+
+  defp check_generation(checkout) do
+    System.cmd("mix", ["foreman.factory.generate", "--check"],
+      env: [{"FOREMAN_SKILLS_CHECKOUT", checkout}, {"MIX_ENV", "test"}],
+      stderr_to_stdout: true
+    )
+  end
+
   defp assert_rejected(mutate, diagnostic) do
     FactorySnapshot.with_pinned!(fn snapshot ->
       assert {_, 0} = FactorySnapshot.check(snapshot)

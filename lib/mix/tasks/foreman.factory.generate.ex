@@ -8,7 +8,8 @@ defmodule Mix.Tasks.Foreman.Factory.Generate do
   Run `mix foreman.factory.generate` to regenerate the checked-in artifacts.
   Set `FOREMAN_SKILLS_CHECKOUT` to a skills checkout containing the pin in
   `factory.pin`. Pass `--check` to compare without rewriting either artifact.
-  Both modes run the pinned skills factory checker.
+  Both modes run the pinned skills factory checker. `--check` also warns if
+  the live factory file is readable and differs from the pin.
   """
 
   @table "lib/foreman/build_machine.ex"
@@ -33,12 +34,26 @@ defmodule Mix.Tasks.Foreman.Factory.Generate do
       Mix.Task.rerun("compile.elixir", ["--warnings-as-errors"])
       document = Foreman.Fsm.Renderer.document(Foreman.BuildMachine, "build_machine")
       artifact(@docs, document, args)
+
+      if args == ["--check"], do: warn_live_drift(snapshot)
     end)
   rescue
     error in ArgumentError -> Mix.raise(Exception.message(error))
   end
 
   def run(_), do: Mix.raise("usage: mix foreman.factory.generate [--check]")
+
+  defp warn_live_drift(%{digest: pinned} = snapshot) do
+    case FactorySnapshot.live_digest(snapshot) do
+      {:ok, live} when live != pinned ->
+        Mix.shell().error(
+          "warning: live factory digest differs from the pin (pinned #{pinned}, live #{live})"
+        )
+
+      _ ->
+        :ok
+    end
+  end
 
   defp artifact(path, content, ["--check"]) do
     case FactoryGenerator.compare(path, content) do

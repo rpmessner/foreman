@@ -26,8 +26,22 @@ defmodule Foreman.FactorySnapshot do
 
       File.write!(Path.join(dir, "check_factory.py"), parser)
       File.write!(Path.join(dir, "factory/factory.yaml"), factory)
-      fun.(%{dir: dir, factory: factory, parser: parser, pin: pin, digest: digest})
+
+      fun.(%{
+        dir: dir,
+        factory: factory,
+        parser: parser,
+        pin: pin,
+        digest: digest,
+        checkout: checkout
+      })
     end)
+  end
+
+  def live_digest(%{checkout: checkout}) do
+    with {:ok, factory} <- File.read(Path.join(checkout, "factory/factory.yaml")) do
+      {:ok, Base.encode16(:crypto.hash(:sha256, factory), case: :lower)}
+    end
   end
 
   def check(%{dir: dir}) do
