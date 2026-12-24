@@ -141,7 +141,11 @@ defmodule Foreman.Runner.Build do
 
   defp advance(state, :abandoned, data) do
     with {:ok, _} <- Records.owner_abandonment(state.record, state.ticket) do
-      transition(state, :abandoned, data)
+      transition(
+        state,
+        :abandoned,
+        Map.merge(data, Records.abandon_facts(state.record, state.ticket))
+      )
     else
       {:error, _} = error -> {:reply, error, state}
     end
@@ -400,7 +404,7 @@ defmodule Foreman.Runner.Build do
     ignore_question(state, question, "build is abandoned")
 
     case Records.abandonment_end(state.repo, state.ticket) do
-      {:ok, _, nil} ->
+      {:ok, _, status} when status in [nil, "retired"] ->
         {:finish_abandon_retirement, state}
 
       {:ok, _, "attempted"} ->

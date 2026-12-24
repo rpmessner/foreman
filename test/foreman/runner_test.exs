@@ -405,6 +405,23 @@ defmodule Foreman.RunnerTest do
     assert bugs(ctx.repo) == []
   end
 
+  test "watch agrees with a coordinator's recorded abandon", ctx do
+    path = new_watch_loop(ctx.repo, "demo-1", [])
+    runner = start_supervised!({Runner, ctx.opts})
+    _ = Runner.snapshot(runner)
+
+    log(path, "start", "select", "Go ticket selected", "launch.py go --name demo-1-build")
+    _ = poll(runner)
+    append_stage(path, "select", "prepare", "worktree prepared")
+    _ = poll(runner)
+    append_stage(path, "prepare", "end", "retired without a pull request")
+    _ = poll(runner)
+
+    assert [_, _, %{"runner_to" => "end", "agree" => true, "facts" => facts}] = watch_lines(path)
+    assert "historical owner abandonment not independently recoverable" in facts
+    assert bugs(ctx.repo) == []
+  end
+
   test "watch uses the approval head explicitly recorded by closeout.py approved", ctx do
     assert %{"agree" => true, "runner_to" => "integrate", "facts" => facts} =
              watch_skills_merge(ctx, %{
@@ -4598,8 +4615,141 @@ defmodule Foreman.RunnerTest do
     assert briefer in calls(ctx.repo)
   end
 
-  test "abandon retirement resumes after the recorded end, once", ctx do
+  @abandon_id "demo-q-0123456789abcdef"
+  @abandon_reason "Owner dropped this scratch build"
+  @abandon_acceptance "accepted 2026-12-21T10:00:00Z"
+  @abandon_retire "closeout.py retire demo-1 --keep Owner dropped this scratch build --abandon"
+  @abandon_outcome "instruct.py abandon-outcome demo-1 demo-q-0123456789abcdef --acceptance accepted 2026-12-21T10:00:00Z --detail retired by closeout.py retire --keep --abandon; worktree, branch and terminal gone"
+  @abandon_list "docket instruction list demo-1 --json"
+
+  defp abandon_fixture(ctx) do
     path = closed_pull_fixture(ctx)
+    brief = Path.join(Path.dirname(path), "brief.md")
+    tree = Path.join(ctx.root, "demo-1-worktree")
+
+    fields =
+      "- Brief: #{brief}\n- Terminal: t9\n- Worktree: #{tree}\n- Branch: feat/demo-1-retired\n"
+
+    File.write!(path, fields, [:append])
+
+    row = %{
+      "id" => @abandon_id,
+      "kind" => "abandon",
+      "ticket" => "demo-1",
+      "state" => "pending",
+      "reason" => @abandon_reason,
+      "acceptance" => @abandon_acceptance,
+      "build" => %{"brief" => brief, "terminal" => "t9"}
+    }
+
+    respond(ctx.repo, %{
+      "$stage_fixture" => true,
+      "docket branch --json" => %{work_branch: "main", default_branch: "main"},
+      "hc ls --all --json" => terminals([]),
+      @abandon_retire => %{"$raw" => "remove_branch demo-1: ok\n"}
+    })
+
+    {path, row, tree}
+  end
+
+  defp offer_abandon(ctx, rows, listed) do
+    go = Map.put(read_answers(ctx.repo)["go-state.py"], "pending_abandons", rows)
+    respond(ctx.repo, %{"go-state.py" => go, @abandon_list => listed})
+  end
+
+  defp abandon_handled(ctx, row) do
+    handled = %{row | "state" => "handled"}
+    go = Map.delete(read_answers(ctx.repo)["go-state.py"], "pending_abandons")
+
+    respond(ctx.repo, %{
+      @abandon_outcome => %{
+        "$raw" => JSON.encode!(handled),
+        "$merge_answers" => %{@abandon_list => [handled], "go-state.py" => go}
+      }
+    })
+  end
+
+  defp abandon_calls(ctx) do
+    Enum.filter(
+      calls(ctx.repo),
+      &String.starts_with?(&1, [
+        "loop_record.py stage demo-1 --to end",
+        "closeout.py retire",
+        "instruct.py abandon-outcome"
+      ])
+    )
+  end
+
+  defp retire_receipts(path) do
+    for "- Runner: " <> json <- path |> File.read!() |> String.split("\n"),
+        %{"worker" => "retire-keep", "outcome" => outcome} <- [JSON.decode!(json)],
+        do: outcome
+  end
+
+  @tag timeout: 150_000
+  test "an accepted abandonment of the current build ends, retires and is recorded once", ctx do
+    {path, row, _tree} = abandon_fixture(ctx)
+    offer_abandon(ctx, [row], [row])
+    abandon_handled(ctx, row)
+
+    runner = start_supervised!({Runner, drive_opts(ctx)})
+    assert view(runner, ctx).state == :abandoned
+    _ = poll(runner)
+
+    assert [end_call, @abandon_retire, @abandon_outcome] = abandon_calls(ctx)
+    assert end_call =~ "--reason owner abandoned"
+    assert end_call =~ @abandon_id
+    assert retire_receipts(path) == ["attempted", "retired", "handled"]
+
+    :ok = stop_supervised!(Runner)
+    runner = start_supervised!({Runner, drive_opts(ctx)})
+    assert view(runner, ctx).state == :abandoned
+    _ = poll(runner)
+    assert length(abandon_calls(ctx)) == 3
+    # Row 34 creates no ask or hold.
+    assert hold_entries(path) == []
+  end
+
+  @tag timeout: 150_000
+  test "the abandonment outcome waits until retirement is verified", ctx do
+    {path, row, tree} = abandon_fixture(ctx)
+    offer_abandon(ctx, [row], [row])
+    abandon_handled(ctx, row)
+    # The retire command reports success but the worktree is still there.
+    File.mkdir_p!(tree)
+
+    runner = start_supervised!({Runner, drive_opts(ctx)})
+    _ = view(runner, ctx)
+    assert poll(runner)[ctx.repo].builds["demo-1"].state == :abandoned
+    assert [_, @abandon_retire] = abandon_calls(ctx)
+    assert retire_receipts(path) == ["attempted", "retired"]
+
+    :ok = stop_supervised!(Runner)
+    File.rmdir!(tree)
+    runner = start_supervised!({Runner, drive_opts(ctx)})
+    assert view(runner, ctx).state == :abandoned
+    _ = poll(runner)
+    assert [_, @abandon_retire, @abandon_outcome] = abandon_calls(ctx)
+    assert retire_receipts(path) == ["attempted", "retired", "handled"]
+  end
+
+  @tag timeout: 150_000
+  test "an outcome docket does not list as handled is not receipted", ctx do
+    {path, row, _tree} = abandon_fixture(ctx)
+    offer_abandon(ctx, [row], [row])
+    # The script exits 0, but docket still lists the abandonment as pending.
+    respond(ctx.repo, %{@abandon_outcome => %{"$raw" => JSON.encode!(row)}})
+
+    runner = start_supervised!({Runner, drive_opts(ctx)})
+    _ = view(runner, ctx)
+    assert poll(runner)[ctx.repo].builds["demo-1"].state == :abandoned
+    assert retire_receipts(path) == ["attempted", "retired"]
+    assert Enum.count(abandon_calls(ctx), &(&1 == @abandon_retire)) == 1
+  end
+
+  @tag timeout: 150_000
+  test "abandon retirement resumes after the recorded end, once", ctx do
+    {path, row, _tree} = abandon_fixture(ctx)
     runner = start_supervised!({Runner, drive_opts(ctx)})
     assert view(runner, ctx).state == :held
 
@@ -4612,40 +4762,65 @@ defmodule Foreman.RunnerTest do
     _ = poll(runner)
 
     assert {:error, :owner_abandonment_unverified} =
-             Runner.Build.step(build, :abandoned, %{evidence: "scratch owner fact"})
+             Runner.Build.step(build, :abandoned, %{abandon: row, evidence: "scratch owner fact"})
 
-    refute Enum.any?(
-             calls(ctx.repo),
-             &String.starts_with?(&1, "loop_record.py stage demo-1 --to end")
-           )
-
+    assert abandon_calls(ctx) == []
     :ok = stop_supervised!(Runner)
-
-    {:ok, record} = Foreman.Runner.Records.read(drive_opts(ctx), ctx.repo, :driving)["demo-1"]
-    at = record.stage["at"]
-
-    fact = %{
-      "kind" => "abandon",
-      "ticket" => "demo-1",
-      "build_started_at" => at,
-      "reason" => "Owner stopped this scratch build",
-      "evidence" => "typed scratch owner action"
-    }
 
     # Simulate power loss after a successful row 34 end write, before retire.
-    evidence = JSON.encode!(%{"owner_abandonment" => fact})
+    evidence = JSON.encode!(%{"owner_abandonment" => row})
     File.write!(path, stage_line("merge-approval", "end", evidence, "owner abandoned"), [:append])
-    retire = "closeout.py retire demo-1 --keep Owner stopped this scratch build --abandon"
-    respond(ctx.repo, %{retire => %{"$raw" => "remove_branch demo-1: ok\n"}})
+    respond(ctx.repo, %{@abandon_list => [row]})
+    abandon_handled(ctx, row)
 
     runner = start_supervised!({Runner, drive_opts(ctx)})
     assert view(runner, ctx).state == :abandoned
-    assert Enum.count(calls(ctx.repo), &(&1 == retire)) == 1
+    _ = poll(runner)
+    assert abandon_calls(ctx) == [@abandon_retire, @abandon_outcome]
     :ok = stop_supervised!(Runner)
     runner = start_supervised!({Runner, drive_opts(ctx)})
     assert view(runner, ctx).state == :abandoned
-    assert Enum.count(calls(ctx.repo), &(&1 == retire)) == 1
+    _ = poll(runner)
+    assert abandon_calls(ctx) == [@abandon_retire, @abandon_outcome]
     assert length(hold_entries(path)) == 1
+  end
+
+  @tag timeout: 300_000
+  test "an abandonment that is not pending for this build does nothing", ctx do
+    {_path, row, _tree} = abandon_fixture(ctx)
+    build = row["build"]
+
+    cases = [
+      {"earlier brief", [%{row | "build" => %{build | "brief" => build["brief"] <> ".old"}}],
+       :same},
+      {"earlier terminal", [%{row | "build" => %{build | "terminal" => "t8"}}], :same},
+      {"already handled", [%{row | "state" => "handled"}], :same},
+      {"stale", [%{row | "state" => "stale"}], :same},
+      {"not an abandonment", [%{row | "kind" => "ordinary"}], :same},
+      {"no acceptance", [Map.delete(row, "acceptance")], :same},
+      {"blank reason", [%{row | "reason" => " "}], :same},
+      {"two for one ticket", [row, %{row | "id" => "demo-q-fedcba9876543210"}], :same},
+      {"another ticket's record", [%{row | "ticket" => "demo-2"}], :same},
+      {"acceptance changed before acting", [row], [%{row | "acceptance" => "accepted later"}]},
+      {"handled before acting", [row], [%{row | "state" => "handled"}]},
+      {"gone before acting", [row], []},
+      {"list unreadable before acting", [row], %{"$exit" => 1, "body" => []}}
+    ]
+
+    for {reason, offered, listed} <- cases do
+      offer_abandon(ctx, offered, if(listed == :same, do: offered, else: listed))
+      runner = start_supervised!({Runner, drive_opts(ctx)})
+      assert view(runner, ctx).state == :held, reason
+      assert poll(runner)[ctx.repo].builds["demo-1"].state == :held, reason
+      assert abandon_calls(ctx) == [], reason
+      :ok = stop_supervised!(Runner)
+    end
+
+    # A list go-state.py cannot vouch for leaves the whole repo unobserved.
+    go = Map.put(read_answers(ctx.repo)["go-state.py"], "pending_abandons", "unknown")
+    respond(ctx.repo, %{"go-state.py" => go})
+    _ = start_supervised!({Runner, drive_opts(ctx)})
+    assert abandon_calls(ctx) == []
   end
 
   test "recovery cannot abandon on free-text evidence", ctx do

@@ -1,10 +1,10 @@
-# Generated from skills 4b67e32cb50d101476d0ee8a0355a6c993f5305a. Do not edit; run mix foreman.factory.generate.
-# Blueprint SHA-256: 1b6295ee0a129c6b08efe1b2210f266afdea4a55c659ed480d67edc9a7abbd67
+# Generated from skills f842e27baa62e241f6ed1a5ec5b3ac68886c1597. Do not edit; run mix foreman.factory.generate.
+# Blueprint SHA-256: f409a4d522b73b5b6070636e87b62b3bc635e8133f1e15f7818f746030c17651
 defmodule Foreman.BuildMachine do
   @moduledoc "Generated per-build transition table."
   use Foreman.Fsm
-  def pin, do: "4b67e32cb50d101476d0ee8a0355a6c993f5305a"
-  def digest, do: "1b6295ee0a129c6b08efe1b2210f266afdea4a55c659ed480d67edc9a7abbd67"
+  def pin, do: "f842e27baa62e241f6ed1a5ec5b3ac68886c1597"
+  def digest, do: "f409a4d522b73b5b6070636e87b62b3bc635e8133f1e15f7818f746030c17651"
 
   initial(:waiting)
   state(:waiting)
@@ -87,6 +87,7 @@ defmodule Foreman.BuildMachine do
   guard(:approve_names_current_head)
   guard(:regate_passes)
   guard(:regate_fails)
+  guard(:pending_abandon_for_current_build)
   guard(:return_to_only)
   guard(:matching_owner_stop)
 
@@ -446,6 +447,7 @@ defmodule Foreman.BuildMachine do
       :held
     ],
     to: :abandoned,
+    guard: :pending_abandon_for_current_build,
     do: [log_end: nil, retire_keep: nil],
     notes: [actor: :owner]
   )
@@ -610,6 +612,7 @@ defmodule Foreman.BuildMachine do
       :research_sent_back,
       :research_accepted,
       :approved,
+      :abandoned,
       :recovery_resume,
       :owner_resume
     ],
@@ -1177,6 +1180,10 @@ defmodule Foreman.BuildMachine do
 
   def regate_passes(data, payload), do: Foreman.BuildGuards.check(:regate_passes, data, payload)
   def regate_fails(data, payload), do: Foreman.BuildGuards.check(:regate_fails, data, payload)
+
+  def pending_abandon_for_current_build(data, payload),
+    do: Foreman.BuildGuards.check(:pending_abandon_for_current_build, data, payload)
+
   def return_to_only(data, payload), do: Foreman.BuildGuards.check(:return_to_only, data, payload)
 
   def matching_owner_stop(data, payload),

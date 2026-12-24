@@ -214,6 +214,7 @@ defmodule Foreman.Runner.Repo.Reader do
            ticket: docket_ticket,
            docket_hold: RepoFacts.owner_hold(observed.holds[ticket]),
            instructions: instructions,
+           owner_abandonment: get_in(observed, [:abandons, ticket]),
            questions: observed.questions[ticket] || []
          })}
     end

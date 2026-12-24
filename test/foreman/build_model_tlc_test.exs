@@ -87,6 +87,22 @@ defmodule Foreman.BuildModelTlcTest do
     end
   end
 
+  test "abandoning without docket's pending abandonment breaks its rule" do
+    rows = BuildMachine.__fsm__(:rows)
+
+    unguarded =
+      Enum.map(rows, fn
+        %{to: :abandoned, guard: :pending_abandon_for_current_build} = row ->
+          %{row | guard: nil}
+
+        row ->
+          row
+      end)
+
+    refute unguarded == rows
+    assert_break(BuildModel.render_pinned!(unguarded), "AbandonRequiresPendingAbandonment")
+  end
+
   test "letting the no-review route bypass visibility violates both publish rules" do
     model = BuildModel.render_pinned!()
     guard = ~s|MaySkipReview(payload) == payload = "not_required"|
