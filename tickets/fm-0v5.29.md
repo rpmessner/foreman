@@ -2,7 +2,7 @@
 id: fm-0v5.29
 title: "Bump the blueprint pin for the Claude Code harness entries"
 type: task
-status: in_progress
+status: closed
 priority: 0
 parent: fm-0v5
 blocked_by: []
@@ -11,9 +11,9 @@ supersedes: []
 discovered_from: null
 labels: []
 created: 2026-12-23
-closed: null
-close_reason: null
-stage: "review"
+closed: 2026-12-23
+close_reason: "Merged PR 33 at 3edc652: pin 4b67e32, digest 1b6295ee equal to the live skills factory.yaml; generate --check clean with no drift warning; regenerated machine differs only in pin and digest; mix precommit passed at publish. Serial suite not run."
+stage: "end"
 ---
 
 ## For you

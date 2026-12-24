@@ -7,7 +7,6 @@ defmodule Foreman.Runner.RepoFacts do
 
   # Match dispatch/instruct.py's note wire format, retaining the creation and
   # latest outcome positions separately. The pending projection omits both.
-  @instruction_note ~r/^- \d{4}-\d\d-\d\d [^:\n]+: \[instruction ([0-9a-f]{12})(?: stop round (\d+) terminal (t[a-zA-Z0-9]+)| (seen|acting|paused|done))?\] (.+)$/m
 
   def read(opts, path) do
     with {:ok, %{} = routes} <- Commands.docket(opts, path, ["coordinator", "--json"]),
@@ -209,59 +208,78 @@ defmodule Foreman.Runner.RepoFacts do
 
   defp instructions(_), do: %{}
 
-  def ticket(opts, repo, id) do
-    with {:ok, records} <- tickets(opts, repo), %{"id" => ^id} = row <- records[id] do
-      {:ok, row}
+  # The history of a ticket's instructions, as skills' `instruct.py status` reports it:
+  # `first` is the note that created the instruction and `last` its latest note, both
+  # indices into the same note order. The note format itself is skills' to change.
+  def instruction_notes(opts, repo, ticket) when is_binary(ticket) do
+    with {:ok, %{stdout: stdout}} <-
+           Commands.script(opts, repo, "instruct.py", ["status", ticket, "--json"], :read_only),
+         {:ok, rows} when is_list(rows) <- JSON.decode(stdout),
+         {:ok, notes} <- instruction_rows(rows, ticket),
+         true <- map_size(notes) == length(rows),
+         true <- notes |> Map.values() |> Enum.uniq_by(& &1.first) |> length() == length(rows) do
+      {:ok, notes}
     else
-      _ -> {:error, :ticket_unavailable}
+      _ -> {:error, :instruction_history_unavailable}
     end
   end
 
-  def instruction_notes(%{"id" => ticket, "body" => body}) when is_binary(body) do
-    @instruction_note
-    |> Regex.scan(body, capture: :all_but_first)
-    |> Enum.with_index()
-    |> Enum.reduce_while({:ok, %{}}, fn {fields, index}, {:ok, notes} ->
-      case {fields, notes[hd(fields)]} do
-        {[id, "", "", status, _], %{status: previous} = row}
-        when status != "" and previous != "done" ->
-          {:cont, {:ok, Map.put(notes, id, %{row | status: status, last: index})}}
+  def instruction_notes(_opts, _repo, _ticket), do: {:error, :instruction_history_unavailable}
 
-        {[id, round, terminal, "", text], nil} ->
-          kind =
-            cond do
-              terminal != "" -> "stop"
-              text == "resume #{ticket}" -> "resume"
-              true -> "ordinary"
-            end
-
-          row = %{
-            id: id,
-            ticket: ticket,
-            terminal: terminal,
-            round: round_number(round),
-            kind: kind,
-            status: "recorded",
-            first: index,
-            last: index
-          }
-
-          {:cont, {:ok, Map.put(notes, id, row)}}
-
-        _ ->
-          {:halt, {:error, :ambiguous_instruction_history}}
+  defp instruction_rows(rows, ticket) do
+    Enum.reduce_while(rows, {:ok, %{}}, fn row, {:ok, notes} ->
+      case instruction_row(row, ticket) do
+        %{id: id} = note -> {:cont, {:ok, Map.put(notes, id, note)}}
+        nil -> {:halt, :error}
       end
     end)
   end
 
-  def instruction_notes(_), do: {:error, :instruction_history_unavailable}
-
-  defp round_number(round) do
-    case Integer.parse(round) do
-      {n, ""} when n > 0 -> n
+  defp instruction_row(
+         %{
+           "id" => id,
+           "kind" => kind,
+           "status" => status,
+           "round" => round,
+           "terminal" => terminal,
+           "order" => last,
+           "created_order" => first
+         },
+         ticket
+       )
+       when is_binary(id) and kind in ["stop", "resume", "ordinary"] and
+              status in ["recorded", "seen", "acting", "paused", "done"] and is_integer(first) and
+              is_integer(last) and first >= 0 and last >= first do
+    with true <- Regex.match?(~r/\A[0-9a-f]{12}\z/, id),
+         {:ok, round, terminal} <- stop_target(kind, round, terminal) do
+      %{
+        id: id,
+        ticket: ticket,
+        terminal: terminal,
+        round: round,
+        kind: kind,
+        status: status,
+        first: first,
+        last: last
+      }
+    else
       _ -> nil
     end
   end
+
+  defp instruction_row(_row, _ticket), do: nil
+
+  defp stop_target("stop", round, terminal) when is_binary(round) and is_binary(terminal) do
+    with {n, ""} when n > 0 <- Integer.parse(round),
+         true <- Regex.match?(~r/\At[a-zA-Z0-9]+\z/, terminal) do
+      {:ok, n, terminal}
+    else
+      _ -> :error
+    end
+  end
+
+  defp stop_target(kind, nil, nil) when kind != "stop", do: {:ok, nil, ""}
+  defp stop_target(_kind, _round, _terminal), do: :error
 
   defp tickets(opts, repo) do
     case Commands.docket(opts, repo, ["ls", "--json"]) do

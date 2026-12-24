@@ -96,6 +96,25 @@ if name == "launch.py" and args[:1] == ["prepare"]:
         print("launch: expected build name <ticket id>-<slug> with a lowercase kebab-case slug, "
               f"for example {ticket}-build", file=sys.stderr)
         sys.exit(2)
+if name == "instruct.py" and args[:1] == ["status"] and key not in answers:
+    # No canned history: skills' real instruct.py reads the stubbed ticket, so the
+    # tests keep no copy of the note format.
+    import subprocess
+    import tempfile
+    listed = answers.get("docket ls --json")
+    rows = listed if isinstance(listed, list) else []
+    row = next((row for row in rows if row.get("id") == args[1]), None)
+    if row is None:
+        sys.exit("unknown ticket: " + args[1])
+    real = Path(os.environ["FOREMAN_SKILLS_CHECKOUT"], "skills/dispatch/scripts", name)
+    with tempfile.TemporaryDirectory() as shim:
+        Path(shim, "row.json").write_text(json.dumps(row), encoding="utf-8")
+        docket = Path(shim, "docket")
+        docket.write_text(f"#!/bin/sh\ncat '{shim}/row.json'\n", encoding="utf-8")
+        docket.chmod(0o755)
+        env = dict(os.environ, PATH=shim + os.pathsep + os.environ["PATH"])
+        done = subprocess.run(["python3", "-B", str(real), *args], env=env, check=False)
+    sys.exit(done.returncode)
 if key not in answers:
     sys.exit("unexpected argv: " + key)
 answer = answers[key]
