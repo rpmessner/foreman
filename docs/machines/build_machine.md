@@ -48,7 +48,7 @@ stateDiagram-v2
     merging --> closing: merge_verified [clear] (actor: runner) / sync_main(), install()
     closing --> closing: evidence_written (actor: agent) / retire_close(), start_follow_up(), publish_records_pr()
     closing --> done: retired [clear] (actor: runner)
-    fsm_set_39 --> abandoned: abandoned (actor: owner) / log_end(), retire_keep()
+    fsm_set_39 --> abandoned: abandoned [pending_abandon_for_current_build] (actor: owner) / log_end(), retire_keep()
     fsm_set_40 --> held: no_row, timeout, result_unknown, agent_failed, launch_failed, install_failed, usage_limit (actor: world) / log_hold(), docket_hold(), start_recovery()
     fsm_set_41 --> held: owner_hold (actor: owner) / log_hold(), instruct_stop()
     held --> briefing: recovery_resume [return_to_only] (data: return_to) (actor: agent) / docket_release(), log_recovery()
@@ -106,7 +106,7 @@ stateDiagram-v2
     held --> awaiting_approve: owner_resume [matching_owner_stop] (data: return_to) (actor: owner) / instruct_resume(), log_recovery()
     held --> merging: owner_resume [matching_owner_stop] (data: return_to) (actor: owner) / instruct_resume(), log_recovery()
     held --> closing: owner_resume [matching_owner_stop] (data: return_to) (actor: owner) / instruct_resume(), log_recovery()
-    fsm_set_46 --> held: go_ready, research_sent_back, research_accepted, approved, recovery_resume, owner_resume (generated_from: &quot;spec row 35&quot;) / log_hold(), docket_hold(), start_recovery()
+    fsm_set_46 --> held: go_ready, research_sent_back, research_accepted, approved, abandoned, recovery_resume, owner_resume (generated_from: &quot;spec row 35&quot;) / log_hold(), docket_hold(), start_recovery()
     fsm_set_48 --> held: brief_written (generated_from: &quot;spec row 35&quot;) / log_hold(), docket_hold(), start_recovery()
     fsm_set_50 --> held: images (generated_from: &quot;spec row 35&quot;) / log_hold(), docket_hold(), start_recovery()
     fsm_set_51 --> held: reported (generated_from: &quot;spec row 35&quot;) / log_hold(), docket_hold(), start_recovery()
@@ -224,7 +224,8 @@ stateDiagram-v2
 | briefing | merge_verified | invalid |  |
 | briefing | evidence_written | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | briefing | retired | invalid |  |
-| briefing | abandoned | -> abandoned (actor: owner) | log_end(), retire_keep() |
+| briefing | abandoned [pending_abandon_for_current_build] | -> abandoned (actor: owner) | log_end(), retire_keep() |
+| briefing | abandoned | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | briefing | no_row | -> held (actor: world) | log_hold(), docket_hold(), start_recovery() |
 | briefing | timeout | -> held (actor: world) | log_hold(), docket_hold(), start_recovery() |
 | briefing | result_unknown | -> held (actor: world) | log_hold(), docket_hold(), start_recovery() |
@@ -270,7 +271,8 @@ stateDiagram-v2
 | launching | merge_verified | invalid |  |
 | launching | evidence_written | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | launching | retired | invalid |  |
-| launching | abandoned | -> abandoned (actor: owner) | log_end(), retire_keep() |
+| launching | abandoned [pending_abandon_for_current_build] | -> abandoned (actor: owner) | log_end(), retire_keep() |
+| launching | abandoned | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | launching | no_row | -> held (actor: world) | log_hold(), docket_hold(), start_recovery() |
 | launching | timeout | -> held (actor: world) | log_hold(), docket_hold(), start_recovery() |
 | launching | result_unknown | -> held (actor: world) | log_hold(), docket_hold(), start_recovery() |
@@ -314,7 +316,8 @@ stateDiagram-v2
 | designing | merge_verified | invalid |  |
 | designing | evidence_written | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | designing | retired | invalid |  |
-| designing | abandoned | -> abandoned (actor: owner) | log_end(), retire_keep() |
+| designing | abandoned [pending_abandon_for_current_build] | -> abandoned (actor: owner) | log_end(), retire_keep() |
+| designing | abandoned | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | designing | no_row | -> held (actor: world) | log_hold(), docket_hold(), start_recovery() |
 | designing | timeout | -> held (actor: world) | log_hold(), docket_hold(), start_recovery() |
 | designing | result_unknown | -> held (actor: world) | log_hold(), docket_hold(), start_recovery() |
@@ -358,7 +361,8 @@ stateDiagram-v2
 | design_review | merge_verified | invalid |  |
 | design_review | evidence_written | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | design_review | retired | invalid |  |
-| design_review | abandoned | -> abandoned (actor: owner) | log_end(), retire_keep() |
+| design_review | abandoned [pending_abandon_for_current_build] | -> abandoned (actor: owner) | log_end(), retire_keep() |
+| design_review | abandoned | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | design_review | no_row | -> held (actor: world) | log_hold(), docket_hold(), start_recovery() |
 | design_review | timeout | -> held (actor: world) | log_hold(), docket_hold(), start_recovery() |
 | design_review | result_unknown | -> held (actor: world) | log_hold(), docket_hold(), start_recovery() |
@@ -402,7 +406,8 @@ stateDiagram-v2
 | writing_design_question | merge_verified | invalid |  |
 | writing_design_question | evidence_written | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | writing_design_question | retired | invalid |  |
-| writing_design_question | abandoned | -> abandoned (actor: owner) | log_end(), retire_keep() |
+| writing_design_question | abandoned [pending_abandon_for_current_build] | -> abandoned (actor: owner) | log_end(), retire_keep() |
+| writing_design_question | abandoned | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | writing_design_question | no_row | -> held (actor: world) | log_hold(), docket_hold(), start_recovery() |
 | writing_design_question | timeout | -> held (actor: world) | log_hold(), docket_hold(), start_recovery() |
 | writing_design_question | result_unknown | -> held (actor: world) | log_hold(), docket_hold(), start_recovery() |
@@ -447,7 +452,8 @@ stateDiagram-v2
 | filing_design_question | merge_verified | invalid |  |
 | filing_design_question | evidence_written | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | filing_design_question | retired | invalid |  |
-| filing_design_question | abandoned | -> abandoned (actor: owner) | log_end(), retire_keep() |
+| filing_design_question | abandoned [pending_abandon_for_current_build] | -> abandoned (actor: owner) | log_end(), retire_keep() |
+| filing_design_question | abandoned | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | filing_design_question | no_row | -> held (actor: world) | log_hold(), docket_hold(), start_recovery() |
 | filing_design_question | timeout | -> held (actor: world) | log_hold(), docket_hold(), start_recovery() |
 | filing_design_question | result_unknown | -> held (actor: world) | log_hold(), docket_hold(), start_recovery() |
@@ -491,7 +497,8 @@ stateDiagram-v2
 | design_pick | merge_verified | invalid |  |
 | design_pick | evidence_written | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | design_pick | retired | invalid |  |
-| design_pick | abandoned | -> abandoned (actor: owner) | log_end(), retire_keep() |
+| design_pick | abandoned [pending_abandon_for_current_build] | -> abandoned (actor: owner) | log_end(), retire_keep() |
+| design_pick | abandoned | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | design_pick | no_row | -> held (actor: world) | log_hold(), docket_hold(), start_recovery() |
 | design_pick | timeout | -> held (actor: world) | log_hold(), docket_hold(), start_recovery() |
 | design_pick | result_unknown | -> held (actor: world) | log_hold(), docket_hold(), start_recovery() |
@@ -535,7 +542,8 @@ stateDiagram-v2
 | rebriefing | merge_verified | invalid |  |
 | rebriefing | evidence_written | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | rebriefing | retired | invalid |  |
-| rebriefing | abandoned | -> abandoned (actor: owner) | log_end(), retire_keep() |
+| rebriefing | abandoned [pending_abandon_for_current_build] | -> abandoned (actor: owner) | log_end(), retire_keep() |
+| rebriefing | abandoned | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | rebriefing | no_row | -> held (actor: world) | log_hold(), docket_hold(), start_recovery() |
 | rebriefing | timeout | -> held (actor: world) | log_hold(), docket_hold(), start_recovery() |
 | rebriefing | result_unknown | -> held (actor: world) | log_hold(), docket_hold(), start_recovery() |
@@ -580,7 +588,8 @@ stateDiagram-v2
 | relaunching | merge_verified | invalid |  |
 | relaunching | evidence_written | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | relaunching | retired | invalid |  |
-| relaunching | abandoned | -> abandoned (actor: owner) | log_end(), retire_keep() |
+| relaunching | abandoned [pending_abandon_for_current_build] | -> abandoned (actor: owner) | log_end(), retire_keep() |
+| relaunching | abandoned | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | relaunching | no_row | -> held (actor: world) | log_hold(), docket_hold(), start_recovery() |
 | relaunching | timeout | -> held (actor: world) | log_hold(), docket_hold(), start_recovery() |
 | relaunching | result_unknown | -> held (actor: world) | log_hold(), docket_hold(), start_recovery() |
@@ -626,7 +635,8 @@ stateDiagram-v2
 | building | merge_verified | invalid |  |
 | building | evidence_written | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | building | retired | invalid |  |
-| building | abandoned | -> abandoned (actor: owner) | log_end(), retire_keep() |
+| building | abandoned [pending_abandon_for_current_build] | -> abandoned (actor: owner) | log_end(), retire_keep() |
+| building | abandoned | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | building | no_row | -> held (actor: world) | log_hold(), docket_hold(), start_recovery() |
 | building | timeout | -> held (actor: world) | log_hold(), docket_hold(), start_recovery() |
 | building | result_unknown | -> held (actor: world) | log_hold(), docket_hold(), start_recovery() |
@@ -674,7 +684,8 @@ stateDiagram-v2
 | reviewing | merge_verified | invalid |  |
 | reviewing | evidence_written | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | reviewing | retired | invalid |  |
-| reviewing | abandoned | -> abandoned (actor: owner) | log_end(), retire_keep() |
+| reviewing | abandoned [pending_abandon_for_current_build] | -> abandoned (actor: owner) | log_end(), retire_keep() |
+| reviewing | abandoned | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | reviewing | no_row | -> held (actor: world) | log_hold(), docket_hold(), start_recovery() |
 | reviewing | timeout | -> held (actor: world) | log_hold(), docket_hold(), start_recovery() |
 | reviewing | result_unknown | -> held (actor: world) | log_hold(), docket_hold(), start_recovery() |
@@ -718,7 +729,8 @@ stateDiagram-v2
 | correcting | merge_verified | invalid |  |
 | correcting | evidence_written | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | correcting | retired | invalid |  |
-| correcting | abandoned | -> abandoned (actor: owner) | log_end(), retire_keep() |
+| correcting | abandoned [pending_abandon_for_current_build] | -> abandoned (actor: owner) | log_end(), retire_keep() |
+| correcting | abandoned | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | correcting | no_row | -> held (actor: world) | log_hold(), docket_hold(), start_recovery() |
 | correcting | timeout | -> held (actor: world) | log_hold(), docket_hold(), start_recovery() |
 | correcting | result_unknown | -> held (actor: world) | log_hold(), docket_hold(), start_recovery() |
@@ -762,7 +774,8 @@ stateDiagram-v2
 | trying | merge_verified | invalid |  |
 | trying | evidence_written | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | trying | retired | invalid |  |
-| trying | abandoned | -> abandoned (actor: owner) | log_end(), retire_keep() |
+| trying | abandoned [pending_abandon_for_current_build] | -> abandoned (actor: owner) | log_end(), retire_keep() |
+| trying | abandoned | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | trying | no_row | -> held (actor: world) | log_hold(), docket_hold(), start_recovery() |
 | trying | timeout | -> held (actor: world) | log_hold(), docket_hold(), start_recovery() |
 | trying | result_unknown | -> held (actor: world) | log_hold(), docket_hold(), start_recovery() |
@@ -807,7 +820,8 @@ stateDiagram-v2
 | writing_pr | merge_verified | invalid |  |
 | writing_pr | evidence_written | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | writing_pr | retired | invalid |  |
-| writing_pr | abandoned | -> abandoned (actor: owner) | log_end(), retire_keep() |
+| writing_pr | abandoned [pending_abandon_for_current_build] | -> abandoned (actor: owner) | log_end(), retire_keep() |
+| writing_pr | abandoned | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | writing_pr | no_row | -> held (actor: world) | log_hold(), docket_hold(), start_recovery() |
 | writing_pr | timeout | -> held (actor: world) | log_hold(), docket_hold(), start_recovery() |
 | writing_pr | result_unknown | -> held (actor: world) | log_hold(), docket_hold(), start_recovery() |
@@ -854,7 +868,8 @@ stateDiagram-v2
 | publishing | merge_verified | invalid |  |
 | publishing | evidence_written | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | publishing | retired | invalid |  |
-| publishing | abandoned | -> abandoned (actor: owner) | log_end(), retire_keep() |
+| publishing | abandoned [pending_abandon_for_current_build] | -> abandoned (actor: owner) | log_end(), retire_keep() |
+| publishing | abandoned | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | publishing | no_row | -> held (actor: world) | log_hold(), docket_hold(), start_recovery() |
 | publishing | timeout | -> held (actor: world) | log_hold(), docket_hold(), start_recovery() |
 | publishing | result_unknown | -> held (actor: world) | log_hold(), docket_hold(), start_recovery() |
@@ -899,7 +914,8 @@ stateDiagram-v2
 | awaiting_approve | merge_verified | invalid |  |
 | awaiting_approve | evidence_written | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | awaiting_approve | retired | invalid |  |
-| awaiting_approve | abandoned | -> abandoned (actor: owner) | log_end(), retire_keep() |
+| awaiting_approve | abandoned [pending_abandon_for_current_build] | -> abandoned (actor: owner) | log_end(), retire_keep() |
+| awaiting_approve | abandoned | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | awaiting_approve | no_row | -> held (actor: world) | log_hold(), docket_hold(), start_recovery() |
 | awaiting_approve | timeout | -> held (actor: world) | log_hold(), docket_hold(), start_recovery() |
 | awaiting_approve | result_unknown | -> held (actor: world) | log_hold(), docket_hold(), start_recovery() |
@@ -946,7 +962,8 @@ stateDiagram-v2
 | merging | merge_verified | invalid |  |
 | merging | evidence_written | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | merging | retired | invalid |  |
-| merging | abandoned | -> abandoned (actor: owner) | log_end(), retire_keep() |
+| merging | abandoned [pending_abandon_for_current_build] | -> abandoned (actor: owner) | log_end(), retire_keep() |
+| merging | abandoned | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | merging | no_row | -> held (actor: world) | log_hold(), docket_hold(), start_recovery() |
 | merging | timeout | -> held (actor: world) | log_hold(), docket_hold(), start_recovery() |
 | merging | result_unknown | -> held (actor: world) | log_hold(), docket_hold(), start_recovery() |
@@ -991,7 +1008,8 @@ stateDiagram-v2
 | closing | evidence_written | -> closing (actor: agent) | retire_close(), start_follow_up(), publish_records_pr() |
 | closing | retired [clear] | -> done (actor: runner) |  |
 | closing | retired | invalid |  |
-| closing | abandoned | -> abandoned (actor: owner) | log_end(), retire_keep() |
+| closing | abandoned [pending_abandon_for_current_build] | -> abandoned (actor: owner) | log_end(), retire_keep() |
+| closing | abandoned | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | closing | no_row | -> held (actor: world) | log_hold(), docket_hold(), start_recovery() |
 | closing | timeout | -> held (actor: world) | log_hold(), docket_hold(), start_recovery() |
 | closing | result_unknown | -> held (actor: world) | log_hold(), docket_hold(), start_recovery() |
@@ -1127,7 +1145,8 @@ stateDiagram-v2
 | asked | merge_verified | invalid |  |
 | asked | evidence_written | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | asked | retired | invalid |  |
-| asked | abandoned | -> abandoned (actor: owner) | log_end(), retire_keep() |
+| asked | abandoned [pending_abandon_for_current_build] | -> abandoned (actor: owner) | log_end(), retire_keep() |
+| asked | abandoned | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | asked | no_row | -> held (actor: world) | log_hold(), docket_hold(), start_recovery() |
 | asked | timeout | -> held (actor: world) | log_hold(), docket_hold(), start_recovery() |
 | asked | result_unknown | -> held (actor: world) | log_hold(), docket_hold(), start_recovery() |
@@ -1188,7 +1207,8 @@ stateDiagram-v2
 | held | merge_verified | invalid |  |
 | held | evidence_written | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | held | retired | invalid |  |
-| held | abandoned | -> abandoned (actor: owner) | log_end(), retire_keep() |
+| held | abandoned [pending_abandon_for_current_build] | -> abandoned (actor: owner) | log_end(), retire_keep() |
+| held | abandoned | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | held | no_row | -> held (actor: world) | log_hold(), docket_hold(), start_recovery() |
 | held | timeout | -> held (actor: world) | log_hold(), docket_hold(), start_recovery() |
 | held | result_unknown | -> held (actor: world) | log_hold(), docket_hold(), start_recovery() |

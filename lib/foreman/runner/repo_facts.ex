@@ -45,8 +45,9 @@ defmodule Foreman.Runner.RepoFacts do
   end
 
   def observations(opts, repo) do
-    with {:ok, %{"pending_instructions" => pending}} when is_list(pending) <-
+    with {:ok, %{"pending_instructions" => pending} = go} when is_list(pending) <-
            Commands.go_state(opts, repo),
+         {:ok, abandons} <- abandons(Map.get(go, "pending_abandons", [])),
          {:ok, %{} = holds} <- holds(opts, repo),
          {:ok, tickets} <- tickets(opts, repo),
          {:ok, questions} when is_list(questions) <-
@@ -54,6 +55,7 @@ defmodule Foreman.Runner.RepoFacts do
       {:ok,
        %{
          instructions: instructions(pending),
+         abandons: abandons,
          holds: holds,
          tickets: tickets,
          questions: Enum.group_by(Enum.filter(questions, &is_map/1), & &1["ticket"])
@@ -172,6 +174,25 @@ defmodule Foreman.Runner.RepoFacts do
   def owner_hold(%{"waits_on" => "https://github.com/" <> _}), do: nil
   def owner_hold(%{"reason" => reason} = hold) when is_binary(reason), do: hold
   def owner_hold(_), do: %{"reason" => "unrecognised docket hold"}
+
+  # go-state.py lists docket's accepted abandonments for current builds. More than one
+  # for a ticket is ambiguous, so neither is offered to the guard.
+  defp abandons(rows) when is_list(rows) do
+    if Enum.all?(rows, &match?(%{"ticket" => ticket} when is_binary(ticket), &1)) do
+      {:ok,
+       rows
+       |> Enum.group_by(& &1["ticket"])
+       |> Enum.flat_map(fn
+         {ticket, [row]} -> [{ticket, row}]
+         _ -> []
+       end)
+       |> Map.new()}
+    else
+      :error
+    end
+  end
+
+  defp abandons(_), do: :error
 
   defp instructions(rows) when is_list(rows) do
     rows

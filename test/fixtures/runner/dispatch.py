@@ -60,6 +60,21 @@ if answers.get("$hold_fixture"):
         Path("answers.json").write_text(json.dumps(answers), encoding="utf-8")
         print(json.dumps(holds[ticket] if args[0] == "hold" else ticket))
         sys.exit(0)
+if (answers.get("$stage_fixture") and name == "loop_record.py" and args[:1] == ["stage"]
+        and key not in answers):
+    _, ticket, *flags = args
+    options = {flag[2:]: value for flag, value in zip(flags[::2], flags[1::2], strict=True)}
+    loop = Path("builds", ticket, "loop.md")
+    stages = [json.loads(line[len("- Stage log: "):])
+              for line in loop.read_text(encoding="utf-8").splitlines()
+              if line.startswith("- Stage log: ")]
+    previous = [row for row in stages if row.get("kind") == "stage"][-1]["to"]
+    entry = dict(options, kind="stage", graph="allowed", at=datetime.now(timezone.utc).isoformat())
+    entry["from"] = previous
+    with open(loop, "a", encoding="utf-8") as record:
+        record.write("- Stage log: " + json.dumps(entry) + "\n")
+    print(f"stage {ticket}: {previous} -> {entry['to']}")
+    sys.exit(0)
 if name == "docket" and args[:1] == ["new"]:
     _, title, *options, output = args
     assert output == "--json"

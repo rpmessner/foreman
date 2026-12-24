@@ -1,10 +1,10 @@
 \* Model fragment. The table, state-to-stage map and edges are generated.
 VARIABLES st, ret, visible, go, head, reviewed, tried, picked, approved, merged,
           prevStage, viaStage, reentered, abandonedStep, reviewWaived, stopped, ownerResumeOK,
-          research, researchAccepted, researchPrepareOK
+          research, researchAccepted, researchPrepareOK, abandonOK
 vars == <<st, ret, visible, go, head, reviewed, tried, picked, approved, merged,
           prevStage, viaStage, reentered, abandonedStep, reviewWaived, stopped, ownerResumeOK,
-          research, researchAccepted, researchPrepareOK>>
+          research, researchAccepted, researchPrepareOK, abandonOK>>
 
 MaxHead == 3
 Eff(s, r) == IF s \in Interrupts THEN r ELSE s
@@ -29,7 +29,8 @@ GuardValues(payload) == [
   regate_passes |-> payload = "passes",
   regate_fails |-> payload = "fails",
   return_to_only |-> payload = ret /\ ret \in DOMAIN StageMap,
-  matching_owner_stop |-> stopped /\ payload = "ordered_resume"
+  matching_owner_stop |-> stopped /\ payload = "ordered_resume",
+  pending_abandon_for_current_build |-> payload = "pending_for_this_build"
 ]
 Payloads(event) == CASE
   event = "recovery_resume" -> DOMAIN StageMap \cup {"none"}
@@ -38,6 +39,7 @@ Payloads(event) == CASE
   [] event = "owner_hold" -> {"stop_completed", "other_hold"}
   [] event = "owner_resume" -> {"ordered_resume", "no_matching_instruction"}
   [] event = "research_sent_back" -> {"retired", "resources_remain"}
+  [] event = "abandoned" -> {"pending_for_this_build", "no_matching_abandonment"}
   [] OTHER -> {"none"}
 
 Guard(name, payload) == GuardValues(payload)[name]
@@ -71,6 +73,7 @@ Init ==
   /\ viaStage = "none" /\ reentered = FALSE /\ abandonedStep = FALSE /\ reviewWaived = FALSE
   /\ stopped = FALSE /\ ownerResumeOK = TRUE
   /\ research \in BOOLEAN /\ researchAccepted = FALSE /\ researchPrepareOK = TRUE
+  /\ abandonOK = TRUE
   /\ KnownNames
 
 \* A missed observed fact takes the generated hold row, not the success action of that fact.
@@ -99,16 +102,17 @@ Choose(from, event, to, via, reenter, fallback, payload, enabled) ==
     /\ merged' = (merged \/ effect = "merge")
     /\ researchAccepted' = (researchAccepted \/ effect = "researchAccept")
     /\ researchPrepareOK' = (effect # "researchPrepare" \/ (research /\ payload = "retired"))
+    /\ abandonOK' = (effect # "abandon" \/ payload = "pending_for_this_build")
     /\ UNCHANGED <<visible, go, approved, research>>
 
 OwnerGo == ~go /\ go' = TRUE
   /\ UNCHANGED <<st, ret, visible, head, reviewed, tried, picked, approved, merged,
                 prevStage, viaStage, reentered, abandonedStep, reviewWaived, stopped, ownerResumeOK,
-                research, researchAccepted, researchPrepareOK>>
+                research, researchAccepted, researchPrepareOK, abandonOK>>
 OwnerApproves == st = "awaiting_approve" /\ approved # head /\ approved' = head
   /\ UNCHANGED <<st, ret, visible, go, head, reviewed, tried, picked, merged,
                 prevStage, viaStage, reentered, abandonedStep, reviewWaived, stopped, ownerResumeOK,
-                research, researchAccepted, researchPrepareOK>>
+                research, researchAccepted, researchPrepareOK, abandonOK>>
 Ended == st \in Ends /\ UNCHANGED vars
 
 PublishStages == {"publish", "merge-approval", "integrate"}
@@ -140,3 +144,4 @@ VisibleTriedBeforePublish == (visible /\ NeedsPublishedHead) => tried = head
 OwnerResumeMatchesStop == ownerResumeOK
 CloseoutRequiresMergeOrResearchAccept == InStages(CloseoutStages) => merged \/ ResearchCloseout
 ResearchPrepareRequiresRetiredResearch == researchPrepareOK
+AbandonRequiresPendingAbandonment == abandonOK

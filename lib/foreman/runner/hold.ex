@@ -366,7 +366,9 @@ defmodule Foreman.Runner.Hold do
   def run({:log_end, _}, ctx, opts) do
     with :ok <- Drive.repo_clear(opts, ctx),
          address when is_binary(address) <- Drive.terminal(opts),
-         {:ok, fact} <- Records.owner_abandonment(ctx.record, ctx.ticket) do
+         {:ok, fact} <- Records.owner_abandonment(ctx.record, ctx.ticket),
+         # Re-read docket just before acting: same pending id, build and acceptance.
+         {:ok, ^fact} <- abandon_row(opts, ctx, fact["id"]) do
       evidence = JSON.encode!(%{owner_abandonment: fact})
 
       done(
@@ -399,8 +401,11 @@ defmodule Foreman.Runner.Hold do
     with :ok <- Drive.repo_clear(opts, ctx),
          {:ok, fact, status} <- Records.abandonment_end(ctx.repo, ctx.ticket) do
       case status do
-        "retired" ->
+        "handled" ->
           {:ok, []}
+
+        "retired" ->
+          abandon_outcome(opts, ctx, fact)
 
         "attempted" ->
           {:error, {:result_unknown, "Check interrupted abandon retirement for #{ctx.ticket}"}}
@@ -420,13 +425,59 @@ defmodule Foreman.Runner.Hold do
                      ["retire", ctx.ticket, "--keep", fact["reason"], "--abandon"],
                      {:may_act, "abandon retirement for #{ctx.ticket}"}
                    )
-                 ) do
-            retire_receipt(opts, ctx, "retired")
+                 ),
+               {:ok, []} <- retire_receipt(opts, ctx, "retired") do
+            abandon_outcome(opts, ctx, fact)
           else
             {:error, _} = error -> error
             _ -> {:error, :abandon_end_changed}
           end
       end
+    end
+  end
+
+  # Tell docket the abandonment was carried out, once, and only after the worktree,
+  # branch and terminal are verified gone.
+  defp abandon_outcome(opts, ctx, %{"id" => id, "acceptance" => acceptance} = fact) do
+    handled = Map.put(fact, "state", "handled")
+    detail = "retired by closeout.py retire --keep --abandon; worktree, branch and terminal gone"
+
+    with :ok <- Drive.repo_clear(opts, ctx),
+         {:retired, true} <- {:retired, Records.abandon_retired?(opts, ctx.repo, ctx.ticket)},
+         {:ok, ^fact, "retired"} <- Records.abandonment_end(ctx.repo, ctx.ticket),
+         _ =
+           Commands.script(
+             opts,
+             ctx.repo,
+             "instruct.py",
+             ["abandon-outcome", ctx.ticket, id, "--acceptance", acceptance, "--detail", detail],
+             {:may_act, "docket abandonment outcome for #{ctx.ticket}"}
+           ),
+         # The script's answer is not trusted alone: docket must list the row as handled.
+         {:ok, ^handled} <- abandon_row(opts, ctx, id) do
+      retire_receipt(opts, ctx, "handled")
+    else
+      {:retired, false} ->
+        {:error,
+         {:result_unknown,
+          "Abandon retirement for #{ctx.ticket} is not verified; outcome not recorded"}}
+
+      {:error, _} = error ->
+        error
+
+      _ ->
+        {:error,
+         {:result_unknown, "Abandonment outcome for #{ctx.ticket} is not confirmed in docket"}}
+    end
+  end
+
+  defp abandon_row(opts, ctx, id) do
+    with {:ok, rows} when is_list(rows) <-
+           Commands.docket(opts, ctx.repo, ["instruction", "list", ctx.ticket, "--json"]),
+         [row] <- Enum.filter(rows, &match?(%{"id" => ^id}, &1)) do
+      {:ok, Records.abandon_row(row)}
+    else
+      _ -> {:error, :owner_abandonment_unverified}
     end
   end
 

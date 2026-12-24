@@ -57,6 +57,9 @@ defmodule Foreman.Runner.Replay do
   defp context(%{"kind" => "check", "stage" => stage, "check" => kind} = row, ctx),
     do: {nil, put_in(ctx.checks[{stage, kind}], row)}
 
+  @abandon_recorded %{abandon_recorded: true}
+  @abandon_facts ["historical owner abandonment not independently recoverable"]
+
   defp context(%{"kind" => "event", "event" => "hold"} = hold, ctx),
     do: {nil, %{ctx | hold: hold, recovery: nil}}
 
@@ -96,6 +99,9 @@ defmodule Foreman.Runner.Replay do
     data = data |> Map.merge(extra) |> Map.merge(routing)
 
     data =
+      if data[:abandon_recorded], do: Map.merge(data, recorded_abandon(ticket)), else: data
+
+    data =
       if event in [:research_accepted, :research_sent_back],
         do: Map.merge(data, %{ticket: ticket, ticket_record: docket}),
         else: data
@@ -118,6 +124,26 @@ defmodule Foreman.Runner.Replay do
      ]}
   end
 
+  # A logged end cannot be checked against docket afterwards: the record stands in for
+  # the typed abandonment the guard needs, as recorded launches do for Go.
+  defp recorded_abandon(ticket) do
+    build = %{brief: "/recorded", terminal: "recorded"}
+
+    %{
+      ticket: ticket,
+      build: build,
+      abandon: %{
+        "kind" => "abandon",
+        "state" => "pending",
+        "ticket" => ticket,
+        "id" => "recorded",
+        "reason" => "recorded",
+        "acceptance" => "recorded",
+        "build" => %{"brief" => build.brief, "terminal" => build.terminal}
+      }
+    }
+  end
+
   defp project(:briefing, :go_ready, "start"), do: "select"
   defp project(state, _event, _from), do: @factory_stage[state]
 
@@ -136,7 +162,7 @@ defmodule Foreman.Runner.Replay do
   end
 
   defp recovery_input(%{recovery: %{"outcome" => "abandon"}}),
-    do: {:held, :abandoned, %{}, ["recovery abandoned"]}
+    do: {:held, :abandoned, @abandon_recorded, ["recovery abandoned" | @abandon_facts]}
 
   defp recovery_input(ctx) do
     {source, target} = recovery_states(ctx)
@@ -196,7 +222,9 @@ defmodule Foreman.Runner.Replay do
 
   defp stage_input(%{"from" => from, "to" => "end", "reason" => reason}, _, _)
        when reason in ["abandoned", "owner abandoned", "retired without a pull request"],
-       do: {default_state(from), :abandoned, %{}, ["abandon recorded"]}
+       do:
+         {default_state(from), :abandoned, @abandon_recorded,
+          ["abandon recorded" | @abandon_facts]}
 
   defp stage_input(%{"from" => from, "reason" => @verified_merge}, _, _)
        when from != "merge-approval",

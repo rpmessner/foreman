@@ -36,6 +36,33 @@ defmodule Foreman.BuildGuards do
     match?(%{research_resources: %{worktree: :gone, branch: :gone, terminal: :gone}}, data)
   end
 
+  # Row 34: docket's accepted, still pending abandonment names this ticket and the
+  # build the loop record currently describes (same brief and terminal).
+  def check(
+        :pending_abandon_for_current_build,
+        %{
+          ticket: ticket,
+          build: %{brief: "/" <> _ = brief, terminal: terminal},
+          abandon: %{
+            "kind" => "abandon",
+            "state" => "pending",
+            "ticket" => ticket,
+            "id" => id,
+            "reason" => reason,
+            "acceptance" => acceptance,
+            "build" => %{"brief" => brief, "terminal" => terminal}
+          }
+        },
+        _payload
+      )
+      when is_binary(ticket) and is_binary(terminal) and is_binary(id) and is_binary(reason) and
+             is_binary(acceptance) do
+    Enum.all?([terminal, id, reason, acceptance], &(String.valid?(&1) and String.trim(&1) != "")) and
+      not Regex.match?(~r/[\r\n\x00]/, id <> reason <> acceptance)
+  end
+
+  def check(:pending_abandon_for_current_build, _data, _payload), do: false
+
   def check(:approve_names_current_head, data, _payload),
     do:
       is_binary(data[:current_head]) and Regex.match?(~r/\A[0-9a-f]{40}\z/, data.current_head) and

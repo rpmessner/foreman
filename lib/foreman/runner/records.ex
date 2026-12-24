@@ -553,9 +553,57 @@ defmodule Foreman.Runner.Records do
     end
   end
 
-  def owner_abandonment(record, ticket) do
-    verified_abandonment(record[:owner_abandonment], ticket, build_start(record[:stages] || []))
+  @abandon_keys ~w(id kind ticket state reason acceptance build)
+
+  # The facts row 34's guard reads: docket's typed abandonment and the build loop.md names.
+  def abandon_facts(record, ticket) do
+    %{
+      ticket: ticket,
+      build: current_build(record[:fields]),
+      abandon: record[:owner_abandonment]
+    }
   end
+
+  def owner_abandonment(record, ticket),
+    do: verified_abandonment(abandon_facts(record, ticket))
+
+  def abandon_row(row), do: Map.take(row, @abandon_keys)
+
+  # After the end is logged: the worktree, local branch and build terminal must be gone
+  # before docket is told the abandonment was carried out.
+  def abandon_retired?(opts, repo, ticket) do
+    path = loop_path(repo, ticket)
+
+    with true <- safe_parent?(Path.dirname(path)) and regular?(path),
+         {:ok, text} <- File.read(path),
+         %{"Worktree" => "/" <> _ = tree, "Branch" => branch} = fields <-
+           Foreman.Runner.Packet.fields_in(text),
+         true <- File.lstat(tree) == {:error, :enoent},
+         {:ok, checkout} <- RepoFacts.research_checkout(opts, repo),
+         {:ok, _} <-
+           Commands.argv(
+             opts,
+             checkout,
+             ["git", "check-ref-format", "refs/heads/" <> branch],
+             :read_only
+           ),
+         {:ok, %{stdout: ""}} <-
+           Commands.argv(opts, checkout, ["git", "branch", "--list", "--", branch], :read_only) do
+      retired_terminal?(opts, repo, fields, text)
+    else
+      _ -> false
+    end
+  end
+
+  defp current_build(%{"Brief" => brief, "Terminal" => terminal})
+       when is_binary(brief) and is_binary(terminal) do
+    case String.split(terminal) do
+      [address | _] -> %{brief: brief, terminal: address}
+      _ -> nil
+    end
+  end
+
+  defp current_build(_fields), do: nil
 
   def abandonment_end(repo, ticket) do
     path = loop_path(repo, ticket)
@@ -566,12 +614,20 @@ defmodule Foreman.Runner.Records do
           %{stage: %{"to" => "end", "reason" => "owner abandoned", "evidence" => evidence}} = log} <-
            parse_log(text),
          true <- is_binary(evidence),
-         {:ok, %{"owner_abandonment" => fact}} <- JSON.decode(evidence),
-         {:ok, fact} <- verified_abandonment(fact, ticket, build_start(Enum.reverse(log.stages))) do
+         {:ok, %{"owner_abandonment" => %{"build" => %{"terminal" => terminal}} = fact}} <-
+           JSON.decode(evidence),
+         # Retirement may clear the terminal; the brief still names the abandoned build.
+         %{"Brief" => brief} <- Foreman.Runner.Packet.fields_in(text),
+         {:ok, fact} <-
+           verified_abandonment(%{
+             ticket: ticket,
+             build: %{brief: brief, terminal: terminal},
+             abandon: fact
+           }) do
       status =
         Enum.find_value(log.runner, fn
           %{"kind" => "result", "worker" => "retire-keep", "path" => ^path, "outcome" => outcome}
-          when outcome in ["attempted", "retired"] ->
+          when outcome in ["attempted", "retired", "handled"] ->
             outcome
 
           _ ->
@@ -584,31 +640,13 @@ defmodule Foreman.Runner.Records do
     end
   end
 
-  defp verified_abandonment(
-         %{
-           "kind" => "abandon",
-           "ticket" => ticket,
-           "build_started_at" => started,
-           "reason" => reason,
-           "evidence" => evidence
-         } = fact,
-         ticket,
-         %{"at" => started}
-       )
-       when is_binary(started) and is_binary(reason) and is_binary(evidence) do
-    if started != "" and String.trim(reason) != "" and String.trim(evidence) != "" and
-         not Regex.match?(~r/[\r\n\x00]/, reason) do
-      {:ok, Map.take(fact, ~w(kind ticket build_started_at reason evidence))}
-    else
-      {:error, :owner_abandonment_unverified}
-    end
+  defp verified_abandonment(%{abandon: %{} = fact} = facts) do
+    if Foreman.BuildGuards.check(:pending_abandon_for_current_build, facts, nil),
+      do: {:ok, abandon_row(fact)},
+      else: {:error, :owner_abandonment_unverified}
   end
 
-  defp verified_abandonment(_, _, _), do: {:error, :owner_abandonment_unverified}
-
-  defp build_start(stages) do
-    Enum.find(Enum.reverse(stages), &(&1["from"] == "start")) || List.first(stages)
-  end
+  defp verified_abandonment(_facts), do: {:error, :owner_abandonment_unverified}
 
   defp current_facts(state, log, opts, repo, ticket, dir) do
     if (log.hold || log.approval_attempt) && !opts[:observe_only],
