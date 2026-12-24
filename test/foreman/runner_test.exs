@@ -4233,6 +4233,85 @@ defmodule Foreman.RunnerTest do
     assert poll(runner)[ctx.repo].builds["demo-1"].state == :awaiting_approve
   end
 
+  @history "instruct.py status demo-1 --json"
+  defp history_rows do
+    [
+      %{
+        id: "123456abcdef",
+        kind: "stop",
+        status: "done",
+        round: "1",
+        terminal: "t9",
+        order: 1,
+        created_order: 0,
+        binding: true
+      },
+      %{
+        id: "abcdef123456",
+        kind: "resume",
+        status: "done",
+        round: nil,
+        terminal: nil,
+        order: 3,
+        created_order: 2,
+        binding: nil
+      }
+    ]
+  end
+
+  test "the instruction history comes from instruct.py status, not from the ticket's notes",
+       ctx do
+    {path, replay, _} = completed_resume_fixture(ctx)
+    [ticket] = read_answers(ctx.repo)["docket ls --json"]
+
+    # Notes in a form only skills' script understands: the runner has no parser of its own.
+    respond(ctx.repo, %{
+      "docket ls --json" => [%{ticket | "body" => "- some later note format\n"}],
+      @history => history_rows(),
+      replay => %{
+        "$raw" => "done abcdef123456\n",
+        "$merge_answers" => %{"docket hold --list --json" => %{}}
+      }
+    })
+
+    runner = start_supervised!({Runner, drive_opts(ctx)})
+    assert view(runner, ctx).state == :awaiting_approve
+    assert @history in calls(ctx.repo)
+    assert [%{"outcome" => "resume"}] = event_entries(path, "recovery")
+  end
+
+  test "an unreadable or malformed instruction history never resumes", ctx do
+    {path, replay, _} = completed_resume_fixture(ctx)
+    [stop, resume] = history_rows()
+
+    cases = [
+      {"command fails", %{"$exit" => 1, "body" => []}},
+      {"not a list", %{rows: [stop, resume]}},
+      {"not rows", ["stop", "resume"]},
+      {"no creation index", [stop, Map.delete(resume, :created_order)]},
+      {"created after its latest note", [stop, %{resume | created_order: 4}]},
+      {"negative index", [%{stop | created_order: -1}, resume]},
+      {"repeated id", [stop, resume, resume]},
+      {"repeated creation index", [stop, %{resume | created_order: 0}]},
+      {"unknown kind", [stop, %{resume | kind: "restart"}]},
+      {"unknown status", [stop, %{resume | status: "finished"}]},
+      {"malformed id", [stop, %{resume | id: "ABCDEF123456"}]},
+      {"stop without a round", [%{stop | round: nil}, resume]},
+      {"resume created before its stop completed",
+       [%{stop | order: 2}, %{resume | created_order: 1}]}
+    ]
+
+    for {reason, answer} <- cases do
+      respond(ctx.repo, %{@history => answer, replay => %{"$raw" => "done abcdef123456\n"}})
+      runner = start_supervised!({Runner, drive_opts(ctx)})
+      assert view(runner, ctx).state == :held, reason
+      refute Enum.any?(calls(ctx.repo), &String.starts_with?(&1, "instruct.py outcome")), reason
+      :ok = stop_supervised!(Runner)
+    end
+
+    assert event_entries(path, "recovery") == []
+  end
+
   @tag timeout: 150_000
   test "completed resumes do not replay for a different stop, round, terminal or hold", ctx do
     {path, replay, approved} = completed_resume_fixture(ctx)
