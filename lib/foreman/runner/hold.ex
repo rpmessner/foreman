@@ -3,9 +3,9 @@ defmodule Foreman.Runner.Hold do
   alias Foreman.{BuildGuards, BuildMachine}
   alias Foreman.Runner.{AgentResult, Commands, Drive, Lines, Packet, Records, RepoFacts}
 
-  defp observe_resume(ctx) do
-    ctx.record
-    |> resume_candidates(ctx.ticket)
+  defp observe_resume(opts, ctx) do
+    opts
+    |> resume_candidates(ctx.repo, ctx.record, ctx.ticket)
     |> Enum.find_value(fn data ->
       id = data.resume.id
       reason = "Owner resume instruction #{id}"
@@ -30,10 +30,10 @@ defmodule Foreman.Runner.Hold do
   end
 
   def observe(
-        _opts,
+        opts,
         %{record: %{hold: %{"cause" => "owner", "fact" => "stop instruction " <> stop}}} = ctx
       ) do
-    continue_stop(ctx.record, stop) || observe_resume(ctx)
+    continue_stop(opts, ctx.repo, ctx.ticket, ctx.record, stop) || observe_resume(opts, ctx)
   end
 
   def observe(opts, %{record: %{hold: %{} = hold} = record, return_to: return_to} = ctx) do
@@ -660,11 +660,14 @@ defmodule Foreman.Runner.Hold do
   defp verify_completed_resume(_opts, _ctx), do: :ok
 
   defp continue_stop(
+         opts,
+         repo,
+         ticket,
          %{docket_hold: nil, hold: %{"cause" => "owner", "fact" => "stop instruction " <> id}} =
            record,
          id
        ) do
-    with {:ok, notes} <- RepoFacts.instruction_notes(record[:ticket]),
+    with {:ok, notes} <- RepoFacts.instruction_notes(opts, repo, ticket),
          %{status: status, kind: "stop", terminal: terminal, round: round} <- notes[id],
          true <- status in ["recorded", "seen"],
          %{terminal: ^terminal, round: ^round} <- stopped_build(record.fields),
@@ -676,13 +679,13 @@ defmodule Foreman.Runner.Hold do
     end
   end
 
-  defp continue_stop(_record, _id), do: nil
+  defp continue_stop(_opts, _repo, _ticket, _record, _id), do: nil
 
   defp verify_continue_stop(opts, %{data: %{continue_stop: true}} = ctx, id) do
     with true <- Records.current?(ctx.repo, ctx.ticket, ctx.record),
-         {:ok, ticket} <- RepoFacts.ticket(opts, ctx.repo, ctx.ticket),
          {:ok, nil} <- RepoFacts.ticket_hold(opts, ctx.repo, ctx.ticket),
-         {:owner_hold, _} <- continue_stop(%{ctx.record | ticket: ticket, docket_hold: nil}, id) do
+         {:owner_hold, _} <-
+           continue_stop(opts, ctx.repo, ctx.ticket, %{ctx.record | docket_hold: nil}, id) do
       :ok
     else
       _ -> {:error, :owner_stop_changed}
@@ -697,10 +700,13 @@ defmodule Foreman.Runner.Hold do
   end
 
   defp current_resume(opts, ctx, id) do
-    with {:ok, ticket} <- RepoFacts.ticket(opts, ctx.repo, ctx.ticket),
-         {:ok, hold} <- RepoFacts.ticket_hold(opts, ctx.repo, ctx.ticket),
-         record = %{ctx.record | ticket: ticket, docket_hold: hold},
-         %{} = facts <- Enum.find(resume_candidates(record, ctx.ticket), &(&1.resume.id == id)) do
+    with {:ok, hold} <- RepoFacts.ticket_hold(opts, ctx.repo, ctx.ticket),
+         record = %{ctx.record | docket_hold: hold},
+         %{} = facts <-
+           Enum.find(
+             resume_candidates(opts, ctx.repo, record, ctx.ticket),
+             &(&1.resume.id == id)
+           ) do
       {:ok, facts}
     else
       _ -> {:error, :instruction_history_unavailable}
@@ -708,10 +714,12 @@ defmodule Foreman.Runner.Hold do
   end
 
   defp resume_candidates(
+         opts,
+         repo,
          %{hold: %{"fact" => "stop instruction " <> id}, fields: fields} = record,
          ticket
        ) do
-    with {:ok, notes} <- RepoFacts.instruction_notes(record[:ticket]),
+    with {:ok, notes} <- RepoFacts.instruction_notes(opts, repo, ticket),
          %{kind: "stop"} = stop <- notes[id],
          %{} = build <- stopped_build(fields) do
       newer_stop? =
