@@ -2,7 +2,7 @@
 id: fm-0v5.28
 title: "Use the typed relay fields from skills in the answer relay"
 type: task
-status: in_progress
+status: closed
 priority: 1
 parent: fm-0v5
 blocked_by: []
@@ -11,9 +11,9 @@ supersedes: []
 discovered_from: null
 labels: []
 created: 2026-12-23
-closed: null
-close_reason: null
-stage: "review"
+closed: 2026-12-23
+close_reason: "Merged PR 32 at cd93854: answerer receipt uses typed digest and question_id; answerer packet is JSON with relay_target read through validate_result.py answerer-packet. 43 relay tests and 7 bad-packet cases pass; mix precommit passed at publish; real loop_record.py accepted the receipt. Serial suite not run."
+stage: "end"
 ---
 
 ## For you
