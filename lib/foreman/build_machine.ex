@@ -1,10 +1,10 @@
-# Generated from skills f842e27baa62e241f6ed1a5ec5b3ac68886c1597. Do not edit; run mix foreman.factory.generate.
-# Blueprint SHA-256: f409a4d522b73b5b6070636e87b62b3bc635e8133f1e15f7818f746030c17651
+# Generated from skills aa7472c5c8f5d1422103b6ae5f493cd874409d93. Do not edit; run mix foreman.factory.generate.
+# Blueprint SHA-256: bab425ac7263a70c43908515d3db5ccb3fe3e3eab660ef554f99424a4c819215
 defmodule Foreman.BuildMachine do
   @moduledoc "Generated per-build transition table."
   use Foreman.Fsm
-  def pin, do: "f842e27baa62e241f6ed1a5ec5b3ac68886c1597"
-  def digest, do: "f409a4d522b73b5b6070636e87b62b3bc635e8133f1e15f7818f746030c17651"
+  def pin, do: "aa7472c5c8f5d1422103b6ae5f493cd874409d93"
+  def digest, do: "bab425ac7263a70c43908515d3db5ccb3fe3e3eab660ef554f99424a4c819215"
 
   initial(:waiting)
   state(:waiting)
