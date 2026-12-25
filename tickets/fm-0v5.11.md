@@ -2,7 +2,7 @@
 id: fm-0v5.11
 title: "Skills moves to drive"
 type: task
-status: open
+status: in_progress
 priority: 0
 parent: fm-0v5
 blocked_by: ["fm-0v5.10","fm-0v5.8","fm-0v5.9"]
@@ -13,6 +13,7 @@ labels: []
 created: 2026-12-19
 closed: null
 close_reason: null
+stage: "review"
 ---
 
 ## For you
@@ -43,3 +44,4 @@ Spec: docs/specs/factory-runner.md in the skills repo (merged in PR 234), with i
 - 2026-12-19 docket: Backlog: Created without an approved epic
 - 2026-12-20 user: Owner answer fm-q-24833b1ee06942d2 (2026-12-20): whether agreements on inferred inputs count toward the phase W bar is decided after the first real numbers from watching skills. Re-ask with the tally's inferred-input line once builds have been followed.
 - 2026-12-20 user: Before drive is enabled on skills: skills ticket sk-xr6.40 (gates outlive an outer cancel) must be merged. The runner treats an outer timeout of closeout.py as result-unknown and does not replay, but a surviving gate process could still be running. Found by the fm-0v5.7 build; filed by the skills coordinator 2026-12-20, waiting on the owner's Go there.
+- 2026-12-24 user: Owner answer fm-q-8af9bc5f1b3dc413 (2026-12-24): inferred agreements count; the bar is met (tally: 18 of 10 followed, last 5 agreed, 5 of 45 changes inferred), start this ticket. Found before starting: lib has no reader for house.yaml differences, so decision 28 (stage notes into agent packets; a note on a stage no agent works blocks driving) is not implemented; skills has three notes, all on stage build. Driving also needs no live skills coordinator (decision 26).

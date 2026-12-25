@@ -5,15 +5,32 @@ defmodule Foreman.Runner.RepoFacts do
 
   @review_id ~r/\A[a-z0-9][a-z0-9_.-]*-q-[0-9a-f]{16}\z/
 
+  # skills' factory-runner spec, decision 28.
+  @agent_stages ~w(prepare design build review correct try-it)
+  @no_agent_stages ~w(select publish merge-approval integrate close-out)
+
   # Match dispatch/instruct.py's note wire format, retaining the creation and
   # latest outcome positions separately. The pending projection omits both.
 
   def read(opts, path) do
     with {:ok, %{} = routes} <- Commands.docket(opts, path, ["coordinator", "--json"]),
          {:ok, route} <- route(routes[path]) do
-      case mode(opts, path) do
-        {:ok, mode} -> Map.merge(route, %{mode: mode, watch_confirmed?: true})
-        _ -> Map.merge(route, %{mode: :watch, watch_confirmed?: false})
+      case house(opts, path) do
+        {:ok, %{"x-house" => %{"runner" => "drive"}} = house} ->
+          # Decision 28: a repo with a note the runner cannot hand to an agent does not drive.
+          case notes_in(house) do
+            {:ok, _} ->
+              Map.merge(route, %{mode: :drive, watch_confirmed?: true})
+
+            {:error, {:repo_notes, reason}} ->
+              Map.merge(route, %{mode: :watch, watch_confirmed?: true, notes_refusal: reason})
+          end
+
+        {:ok, _} ->
+          Map.merge(route, %{mode: :watch, watch_confirmed?: true})
+
+        _ ->
+          Map.merge(route, %{mode: :watch, watch_confirmed?: false})
       end
     else
       _ -> %{mode: :watch, parked: false, coordinator: true, watch_confirmed?: false}
@@ -354,17 +371,51 @@ defmodule Foreman.Runner.RepoFacts do
   defp route(%{"source" => _}), do: {:ok, %{parked: false, coordinator: true}}
   defp route(_), do: {:error, :missing_route}
 
-  defp mode(opts, repo) do
+  # A repo's notes by stage, from the `x-house.differences` list in its factory file. Only
+  # stages an agent works may carry a note: the runner has nobody to hand the others to.
+  def notes(opts, repo) do
+    case house(opts, repo) do
+      {:ok, house} -> notes_in(house)
+      _ -> {:error, {:repo_notes, "the file cannot be read"}}
+    end
+  end
+
+  defp notes_in(%{"x-house" => %{"differences" => rows}}) when is_list(rows) do
+    Enum.reduce_while(rows, {:ok, []}, fn
+      %{"stage" => stage, "note" => note}, {:ok, notes}
+      when stage in @agent_stages and is_binary(note) ->
+        if String.trim(note) == "" or String.contains?(note, ["\n", "\r", "\0"]),
+          do:
+            {:halt, {:error, {:repo_notes, "a note on stage #{stage} is not one line of text"}}},
+          else: {:cont, {:ok, [{stage, note} | notes]}}
+
+      %{"stage" => stage, "note" => _}, _ when stage in @no_agent_stages ->
+        {:halt, {:error, {:repo_notes, "a note is on stage #{stage}, which no agent works"}}}
+
+      _, _ ->
+        {:halt, {:error, {:repo_notes, "a differences entry is not a known stage with a note"}}}
+    end)
+    |> case do
+      {:ok, notes} -> {:ok, Enum.reverse(notes)}
+      error -> error
+    end
+  end
+
+  defp notes_in(%{"x-house" => %{"differences" => _}}),
+    do: {:error, {:repo_notes, "differences is not a list"}}
+
+  defp notes_in(%{}), do: {:ok, []}
+
+  defp house(opts, repo) do
     path = Path.join([repo, ".factory", "imports", "house.yaml"])
 
     case File.lstat(path) do
       {:error, :enoent} ->
-        {:ok, :watch}
+        {:ok, %{}}
 
       {:ok, %{type: :regular}} ->
         case Commands.yaml(opts, repo, path, "parse_yaml_mapping") do
-          {:ok, %{"x-house" => %{"runner" => "drive"}}} -> {:ok, :drive}
-          {:ok, %{} = _data} -> {:ok, :watch}
+          {:ok, %{} = data} -> {:ok, data}
           error -> {:error, error}
         end
 

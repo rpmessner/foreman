@@ -1560,6 +1560,7 @@ defmodule Foreman.Runner.Drive do
 
   defp start_worker(opts, ctx, worker, round, head, inputs) when is_binary(head) do
     with :ok <- worker_clear(opts, ctx, worker),
+         {:ok, ctx} <- with_repo_notes(opts, ctx, worker),
          {:ok, packet} <- Packet.write(ctx, worker, round, head, inputs),
          {:ok, %{stdout: stdout}} <-
            launch(opts, ctx, [
@@ -1602,6 +1603,25 @@ defmodule Foreman.Runner.Drive do
 
   defp start_worker(_opts, _ctx, worker, _round, _head, _inputs),
     do: {:error, {:invalid_head, worker}}
+
+  # Decision 28: a repo's note goes to the agent working its stage. The builder has no
+  # packet of its own; the briefer writes its brief, so the briefer carries the builder's.
+  @builder_stages ~w(prepare design build correct)
+
+  defp with_repo_notes(opts, ctx, worker) do
+    stages =
+      if worker == "briefer",
+        do: @builder_stages,
+        else: List.wrap(Foreman.Runner.Build.stage_name(ctx[:to]))
+
+    case RepoFacts.notes(opts, ctx.repo) do
+      {:ok, notes} ->
+        {:ok, Map.put(ctx, :repo_notes, Enum.filter(notes, fn {stage, _} -> stage in stages end))}
+
+      {:error, {:repo_notes, reason}} ->
+        {:error, {:agent_failed, "repo notes unavailable: #{reason}"}}
+    end
+  end
 
   defp runner(opts, ctx, kind, fields),
     do: script(opts, ctx, "loop_record.py", ["runner", ctx.ticket, kind, JSON.encode!(fields)])
