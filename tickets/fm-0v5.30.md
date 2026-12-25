@@ -2,7 +2,7 @@
 id: fm-0v5.30
 title: "Bump the blueprint pin and act on typed owner abandonment"
 type: task
-status: in_progress
+status: closed
 priority: 0
 parent: fm-0v5
 blocked_by: []
@@ -11,9 +11,9 @@ supersedes: []
 discovered_from: null
 labels: []
 created: 2026-12-23
-closed: null
-close_reason: null
-stage: "review"
+closed: 2026-12-23
+close_reason: "Merged PR 35 at a6a47f3: pin f842e27 (digest f409a4d5, equal to the live skills factory.yaml); row 34 guard pending_abandon_for_current_build wired from go-state pending_abandons with re-read before end, one retire, verified retirement, then abandon-outcome confirmed handled in docket; model rule added; watch replay agrees with a recorded abandon. 6 abandonment tests, 13 non-matching cases, 23 model tests pass; mix precommit passed at publish. Not verified: a real docket abandonment with the real retire and outcome commands; serial suite."
+stage: "end"
 ---
 
 ## For you
