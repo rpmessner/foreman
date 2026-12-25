@@ -987,8 +987,47 @@ defmodule Foreman.RunnerTest do
     end
   end
 
-  defp prepare_dotted_ticket(ctx, type, namespace) do
-    mode(ctx.repo, "drive")
+  test "repo notes for the build stage reach the briefer's packet, and only those", ctx do
+    notes = [{"build", "Gates: python3 scripts/check.py"}, {"review", "Check the Mac head"}]
+    packet = File.read!(prepare_dotted_ticket(ctx, "task", "feat", notes))
+    assert packet =~ "## Repo notes"
+    assert packet =~ "- build: Gates: python3 scripts/check.py"
+    refute packet =~ "Check the Mac head"
+  end
+
+  test "a packet for a repo with no notes has no notes section", ctx do
+    refute File.read!(prepare_dotted_ticket(ctx, "task", "feat")) =~ "Repo notes"
+  end
+
+  for {name, yaml} <- [
+        {"a note on a stage no agent works",
+         "  differences:\n    - stage: publish\n      note: Tag the release\n"},
+        {"a note on an unknown stage",
+         "  differences:\n    - stage: deploy\n      note: Ship it\n"},
+        {"a note with no text", "  differences:\n    - stage: build\n"},
+        {"differences that are not a list", "  differences: none\n"}
+      ] do
+    @tag yaml: yaml
+    test "#{name} keeps a drive repo watching and says why once", ctx do
+      path = mode(ctx.repo, "drive")
+      File.write!(path, ctx.yaml, [:append])
+      respond(ctx.repo, %{"docket ready --go --json" => []})
+      route(ctx.repo, %{"source" => "covered", "global_address" => "t0"})
+      runner = start_supervised!({Runner, ctx.opts})
+      assert Runner.snapshot(runner)[ctx.repo].mode == :watching
+      assert_received {:line, line}
+      assert line =~ "not driving"
+      assert line =~ "house.yaml"
+      assert poll(runner)[ctx.repo].mode == :watching
+      refute_received {:line, _}
+
+      mode(ctx.repo, "drive")
+      assert poll(runner)[ctx.repo].mode == :driving
+    end
+  end
+
+  defp prepare_dotted_ticket(ctx, type, namespace, notes \\ []) do
+    mode(ctx.repo, "drive", notes)
     select(ctx.repo, "demo-1.7")
 
     respond(ctx.repo, %{
@@ -1036,6 +1075,7 @@ defmodule Foreman.RunnerTest do
     assert line =~ "AGENT briefer t9"
     assert File.read!(loop) =~ ~s("kind": "agent")
     assert File.read!(packet) =~ "result"
+    packet
   end
 
   test "an ended briefer without fills holds rather than launching", ctx do
@@ -5671,11 +5711,21 @@ defmodule Foreman.RunnerTest do
 
   defp route(repo, route), do: respond(repo, %{"docket coordinator --json" => %{repo => route}})
 
-  defp mode(repo, value) do
+  defp mode(repo, value, notes \\ []) do
     dir = Path.join([repo, ".factory", "imports"])
     File.mkdir_p!(dir)
     path = Path.join(dir, "house.yaml")
-    File.write!(path, "x-house:\n  runner: #{value}\n")
+
+    differences =
+      if notes == [],
+        do: "",
+        else:
+          "  differences:\n" <>
+            Enum.map_join(notes, fn {stage, note} ->
+              "    - stage: #{stage}\n      note: \"#{note}\"\n"
+            end)
+
+    File.write!(path, "x-house:\n  runner: #{value}\n" <> differences)
     path
   end
 

@@ -108,7 +108,7 @@ defmodule Foreman.Runner.Packet do
     Result: #{result}
 
     #{instructions(worker, ctx)}
-
+    #{repo_notes(worker, ctx[:repo_notes] || [])}
     ## Inputs
     #{Enum.map_join(inputs, "\n", &"- #{&1}")}
 
@@ -116,6 +116,20 @@ defmodule Foreman.Runner.Packet do
     """
 
     put(packet_path(ctx, worker, round), result, text)
+  end
+
+  defp repo_notes(_worker, []), do: ""
+
+  defp repo_notes(worker, notes) do
+    lead =
+      if worker == "briefer",
+        do:
+          "This repo's rules for the stages the builder works. Copy each into the brief " <>
+            "so the builder follows it, and list every gate command a build note names in Done when.",
+        else: "This repo's rules for this stage. Follow each."
+
+    "\n## Repo notes\n\n#{lead}\n\n" <>
+      Enum.map_join(notes, "\n", fn {stage, note} -> "- #{stage}: #{note}" end) <> "\n"
   end
 
   defp put(path, result, text) do

@@ -33,6 +33,7 @@ defmodule Foreman.Runner.Repo.Reader do
        opts: opts,
        mode: RepoMachine.__fsm__(:initial),
        builds: %{},
+       notes_refusal: nil,
        initial?: true
      }}
   end
@@ -42,6 +43,17 @@ defmodule Foreman.Runner.Repo.Reader do
     supervisor = Runner.child(state.parent, DynamicSupervisor)
     facts = RepoFacts.read(state.opts, state.path)
     {mode, []} = RepoMachine.step(state.mode, :reconcile, facts)
+    refusal = facts[:notes_refusal]
+
+    if refusal != nil and refusal != state.notes_refusal do
+      Lines.output(
+        state.opts,
+        "foreman: #{Path.basename(state.path)} is set to drive but is not driving: " <>
+          "#{refusal} (.factory/imports/house.yaml)"
+      )
+    end
+
+    state = %{state | notes_refusal: refusal}
 
     {queue, observations} =
       if mode == :driving do

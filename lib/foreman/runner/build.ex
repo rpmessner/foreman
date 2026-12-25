@@ -40,6 +40,8 @@ defmodule Foreman.Runner.Build do
 
   def start_link(args), do: GenServer.start_link(__MODULE__, args)
 
+  def stage_name(state), do: @stages[state]
+
   def observe(pid, record, driving?, question \\ nil),
     do: GenServer.call(pid, {:observe, record, driving?, question}, :infinity)
 
