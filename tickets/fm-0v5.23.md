@@ -2,7 +2,7 @@
 id: fm-0v5.23
 title: "Read instruction history from instruct.py status"
 type: task
-status: in_progress
+status: closed
 priority: 2
 parent: fm-0v5
 blocked_by: []
@@ -11,9 +11,9 @@ supersedes: []
 discovered_from: null
 labels: []
 created: 2026-12-22
-closed: null
-close_reason: null
-stage: "review"
+closed: 2026-12-23
+close_reason: "Merged PR 34 at 06bddd0: instruction history is read from instruct.py status --json (created_order and order); no copy of the note format remains in lib; 22 stop/resume/instruction tests and 13 malformed-history cases pass; mix precommit passed at publish. Not verified: a live Herdr stop and resume; serial suite."
+stage: "end"
 ---
 
 ## For you
