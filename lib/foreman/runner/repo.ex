@@ -34,6 +34,7 @@ defmodule Foreman.Runner.Repo.Reader do
        mode: RepoMachine.__fsm__(:initial),
        builds: %{},
        notes_refusal: nil,
+       settings_refusal: nil,
        initial?: true
      }}
   end
@@ -60,6 +61,24 @@ defmodule Foreman.Runner.Repo.Reader do
         {RepoFacts.queue(state.opts, state.path), RepoFacts.observations(state.opts, state.path)}
       else
         {{[], %{}}, RepoFacts.watch_observations(state.opts, state.path)}
+      end
+
+    # Said once per change, and only while a build waits to start.
+    state =
+      if mode == :driving and candidates(queue) != %{} do
+        refusal = RepoFacts.settings_refusal(state.opts, state.path)
+
+        if refusal != nil and refusal != state.settings_refusal do
+          Lines.output(
+            state.opts,
+            "foreman: leaves new builds in #{Path.basename(state.path)} to its coordinator: " <>
+              "#{refusal} (docket settings show)"
+          )
+        end
+
+        %{state | settings_refusal: refusal}
+      else
+        state
       end
 
     tickets =
@@ -156,7 +175,12 @@ defmodule Foreman.Runner.Repo.Reader do
 
     fresh = RepoFacts.read(state.opts, state.path)
 
-    with true <- hold_event? or not held,
+    # A build the runner already drives finishes under the rules it started with.
+    startable =
+      event != :go_ready or RepoFacts.settings_refusal(state.opts, state.path) == nil
+
+    with true <- startable,
+         true <- hold_event? or not held,
          {:driving, [step_build: nil]} <- RepoMachine.step(mode, :claimed_step, fresh) do
       data =
         if event == :go_ready,

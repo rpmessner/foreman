@@ -37,6 +37,41 @@ defmodule Foreman.Runner.RepoFacts do
     end
   end
 
+  # docket's project-settings spec, decision 47: the runner cannot follow a project's
+  # settings yet, so it starts no build where they differ from the template, or where
+  # docket cannot say. Returns why, or nil when the runner may start builds.
+  def settings_refusal(opts, repo) do
+    case Commands.docket(opts, repo, ["settings", "show", "--json"]) do
+      {:ok, %{"version" => 1, "unreadable" => nil, "settings" => rows, "custom_steps" => steps}}
+      when is_list(rows) and rows != [] and is_list(steps) ->
+        changed = for %{"changed" => true} = row <- rows, do: row["setting"]
+
+        cond do
+          not Enum.all?(
+            rows,
+            &match?(
+              %{"setting" => name, "changed" => flag}
+              when is_binary(name) and is_boolean(flag),
+              &1
+            )
+          ) ->
+            "docket cannot say whether the project's settings match its template"
+
+          changed != [] ->
+            "#{Enum.join(changed, ", ")} differs from the project's template"
+
+          steps != [] ->
+            "the project has custom steps"
+
+          true ->
+            nil
+        end
+
+      _ ->
+        "docket cannot say whether the project's settings match its template"
+    end
+  end
+
   def queue(opts, path) do
     with {:ok, ready} when is_list(ready) <-
            Commands.docket(opts, path, ["ready", "--go", "--json"]),
