@@ -28,3 +28,5 @@ No findings.
 Not verified here: the watcher on a release built from this pin; that follows the merge.
 
 Findings: 1 minor (Spec), no blockers.
+
+Round 2: the first gate failed on `test/foreman/factory_snapshot_test.exs`, which names the appended row by number (47, now 49). Fixed in `21eba1f`; that file passes (4 tests) and the second gate run passed all tests. Reviewed the one-line diff: no findings.
