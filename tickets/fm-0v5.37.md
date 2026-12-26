@@ -2,7 +2,7 @@
 id: fm-0v5.37
 title: "Bump the blueprint pin to skills 06ffe736 (skipped stage event)"
 type: chore
-status: in_progress
+status: closed
 priority: 0
 parent: fm-0v5
 blocked_by: ["fm-0v5.35"]
@@ -11,9 +11,9 @@ supersedes: []
 discovered_from: null
 labels: []
 created: 2026-12-26
-closed: null
-close_reason: null
-stage: "review"
+closed: 2026-12-26
+close_reason: "Merged as PR 42 (merge 10417db). factory.pin digest 24c536dc… equals sha256 of skills factory/factory.yaml; mix precommit passed in the publish gate. Not yet verified at close: the rebuilt watcher printing no digest-changed line."
+stage: "end"
 ---
 
 ## For you
