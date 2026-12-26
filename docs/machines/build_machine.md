@@ -42,15 +42,17 @@ stateDiagram-v2
     publishing --> awaiting_approve: published [clear] (actor: runner) / print_pr_line()
     publishing --> reviewing: gate_failed, conflict [clear] (actor: runner) / log_review(), start_reviewer_with_log()
     awaiting_approve --> merging: approved [approve_names_current_head] (actor: owner) / approved(), run_guarded_merge()
+    awaiting_approve --> merging: approval_gates_stale [approve_names_current_head and regate_passes] (actor: world) / approved(), run_guarded_merge()
+    awaiting_approve --> reviewing: approval_gates_stale [approve_names_current_head and regate_fails] (actor: world) / log_review(), start_reviewer()
     awaiting_approve --> reviewing: head_changed, sent_back (actor: world) / log_review(), start_reviewer()
     merging --> merging: merge_failed [clear and regate_passes] (actor: runner) / approved()
     merging --> reviewing: merge_failed [clear and regate_fails] (actor: runner) / log_review(), start_reviewer()
     merging --> closing: merge_verified [clear] (actor: runner) / sync_main(), install()
     closing --> closing: evidence_written (actor: agent) / retire_close(), start_follow_up(), publish_records_pr()
     closing --> done: retired [clear] (actor: runner)
-    fsm_set_39 --> abandoned: abandoned [pending_abandon_for_current_build] (actor: owner) / log_end(), retire_keep()
-    fsm_set_40 --> held: no_row, timeout, result_unknown, agent_failed, launch_failed, install_failed, usage_limit (actor: world) / log_hold(), docket_hold(), start_recovery()
-    fsm_set_41 --> held: owner_hold (actor: owner) / log_hold(), instruct_stop()
+    fsm_set_41 --> abandoned: abandoned [pending_abandon_for_current_build] (actor: owner) / log_end(), retire_keep()
+    fsm_set_42 --> held: no_row, timeout, result_unknown, agent_failed, launch_failed, install_failed, usage_limit (actor: world) / log_hold(), docket_hold(), start_recovery()
+    fsm_set_43 --> held: owner_hold (actor: owner) / log_hold(), instruct_stop()
     held --> briefing: recovery_resume [return_to_only] (data: return_to) (actor: agent) / docket_release(), log_recovery()
     held --> launching: recovery_resume [return_to_only] (data: return_to) (actor: agent) / docket_release(), log_recovery()
     held --> designing: recovery_resume [return_to_only] (data: return_to) (actor: agent) / docket_release(), log_recovery()
@@ -106,44 +108,44 @@ stateDiagram-v2
     held --> awaiting_approve: owner_resume [matching_owner_stop] (data: return_to) (actor: owner) / instruct_resume(), log_recovery()
     held --> merging: owner_resume [matching_owner_stop] (data: return_to) (actor: owner) / instruct_resume(), log_recovery()
     held --> closing: owner_resume [matching_owner_stop] (data: return_to) (actor: owner) / instruct_resume(), log_recovery()
-    fsm_set_46 --> held: go_ready, research_sent_back, research_accepted, approved, abandoned, recovery_resume, owner_resume (generated_from: &quot;spec row 35&quot;) / log_hold(), docket_hold(), start_recovery()
-    fsm_set_48 --> held: brief_written (generated_from: &quot;spec row 35&quot;) / log_hold(), docket_hold(), start_recovery()
-    fsm_set_50 --> held: images (generated_from: &quot;spec row 35&quot;) / log_hold(), docket_hold(), start_recovery()
-    fsm_set_51 --> held: reported (generated_from: &quot;spec row 35&quot;) / log_hold(), docket_hold(), start_recovery()
-    fsm_set_52 --> held: verdict_pass (generated_from: &quot;spec row 35&quot;) / log_hold(), docket_hold(), start_recovery()
-    fsm_set_53 --> held: design_question_written (generated_from: &quot;spec row 35&quot;) / log_hold(), docket_hold(), start_recovery()
-    fsm_set_54 --> held: verdict_findings (generated_from: &quot;spec row 35&quot;) / log_hold(), docket_hold(), start_recovery()
-    fsm_set_55 --> held: picked, revise (generated_from: &quot;spec row 35&quot;) / log_hold(), docket_hold(), start_recovery()
-    fsm_set_56 --> held: question (generated_from: &quot;spec row 35&quot;) / log_hold(), docket_hold(), start_recovery()
-    fsm_set_57 --> held: answered (generated_from: &quot;spec row 35&quot;) / log_hold(), docket_hold(), start_recovery()
-    fsm_set_58 --> held: owner_answered (generated_from: &quot;spec row 35&quot;) / log_hold(), docket_hold(), start_recovery()
-    fsm_set_59 --> held: verdict_sent_back (generated_from: &quot;spec row 35&quot;) / log_hold(), docket_hold(), start_recovery()
-    fsm_set_60 --> held: presented, try_failed (generated_from: &quot;spec row 35&quot;) / log_hold(), docket_hold(), start_recovery()
-    fsm_set_61 --> held: pr_written (generated_from: &quot;spec row 35&quot;) / log_hold(), docket_hold(), start_recovery()
-    fsm_set_62 --> held: head_changed, sent_back (generated_from: &quot;spec row 35&quot;) / log_hold(), docket_hold(), start_recovery()
-    fsm_set_63 --> held: evidence_written (generated_from: &quot;spec row 35&quot;) / log_hold(), docket_hold(), start_recovery()
-    fsm_set_64 --> held: recovery_owner, owner_released (generated_from: &quot;spec row 35&quot;) / log_hold(), docket_hold(), start_recovery()
+    fsm_set_48 --> held: go_ready, research_sent_back, research_accepted, approved, approval_gates_stale, abandoned, recovery_resume, owner_resume (generated_from: &quot;spec row 35&quot;) / log_hold(), docket_hold(), start_recovery()
+    fsm_set_50 --> held: brief_written (generated_from: &quot;spec row 35&quot;) / log_hold(), docket_hold(), start_recovery()
+    fsm_set_52 --> held: images (generated_from: &quot;spec row 35&quot;) / log_hold(), docket_hold(), start_recovery()
+    fsm_set_53 --> held: reported (generated_from: &quot;spec row 35&quot;) / log_hold(), docket_hold(), start_recovery()
+    fsm_set_54 --> held: verdict_pass (generated_from: &quot;spec row 35&quot;) / log_hold(), docket_hold(), start_recovery()
+    fsm_set_55 --> held: design_question_written (generated_from: &quot;spec row 35&quot;) / log_hold(), docket_hold(), start_recovery()
+    fsm_set_56 --> held: verdict_findings (generated_from: &quot;spec row 35&quot;) / log_hold(), docket_hold(), start_recovery()
+    fsm_set_57 --> held: picked, revise (generated_from: &quot;spec row 35&quot;) / log_hold(), docket_hold(), start_recovery()
+    fsm_set_58 --> held: question (generated_from: &quot;spec row 35&quot;) / log_hold(), docket_hold(), start_recovery()
+    fsm_set_59 --> held: answered (generated_from: &quot;spec row 35&quot;) / log_hold(), docket_hold(), start_recovery()
+    fsm_set_60 --> held: owner_answered (generated_from: &quot;spec row 35&quot;) / log_hold(), docket_hold(), start_recovery()
+    fsm_set_61 --> held: verdict_sent_back (generated_from: &quot;spec row 35&quot;) / log_hold(), docket_hold(), start_recovery()
+    fsm_set_62 --> held: presented, try_failed (generated_from: &quot;spec row 35&quot;) / log_hold(), docket_hold(), start_recovery()
+    fsm_set_63 --> held: pr_written (generated_from: &quot;spec row 35&quot;) / log_hold(), docket_hold(), start_recovery()
+    fsm_set_64 --> held: head_changed, sent_back (generated_from: &quot;spec row 35&quot;) / log_hold(), docket_hold(), start_recovery()
+    fsm_set_65 --> held: evidence_written (generated_from: &quot;spec row 35&quot;) / log_hold(), docket_hold(), start_recovery()
+    fsm_set_66 --> held: recovery_owner, owner_released (generated_from: &quot;spec row 35&quot;) / log_hold(), docket_hold(), start_recovery()
     state "designing, building, correcting" as fsm_set_16
-    state "briefing, launching, designing, design_review, writing_design_question, filing_design_question, design_pick, rebriefing, relaunching, building, reviewing, correcting, trying, writing_pr, publishing, awaiting_approve, merging, closing, asked, held" as fsm_set_39
-    state "briefing, launching, designing, design_review, writing_design_question, filing_design_question, design_pick, rebriefing, relaunching, building, reviewing, correcting, trying, writing_pr, publishing, awaiting_approve, merging, closing, asked, held" as fsm_set_40
     state "briefing, launching, designing, design_review, writing_design_question, filing_design_question, design_pick, rebriefing, relaunching, building, reviewing, correcting, trying, writing_pr, publishing, awaiting_approve, merging, closing, asked, held" as fsm_set_41
-    state "briefing, launching, designing, design_review, writing_design_question, filing_design_question, design_pick, rebriefing, relaunching, building, reviewing, correcting, trying, writing_pr, publishing, awaiting_approve, merging, closing, asked, held" as fsm_set_46
-    state "launching, designing, design_review, writing_design_question, filing_design_question, design_pick, relaunching, building, reviewing, correcting, trying, writing_pr, publishing, awaiting_approve, merging, closing, asked, held" as fsm_set_48
-    state "briefing, launching, design_review, writing_design_question, filing_design_question, design_pick, rebriefing, relaunching, building, reviewing, correcting, trying, writing_pr, publishing, awaiting_approve, merging, closing, asked, held" as fsm_set_50
-    state "briefing, launching, design_review, writing_design_question, filing_design_question, design_pick, rebriefing, relaunching, building, reviewing, trying, writing_pr, publishing, awaiting_approve, merging, closing, asked, held" as fsm_set_51
-    state "briefing, launching, designing, writing_design_question, filing_design_question, design_pick, rebriefing, relaunching, building, reviewing, correcting, trying, writing_pr, publishing, awaiting_approve, merging, closing, asked, held" as fsm_set_52
-    state "briefing, launching, designing, design_review, filing_design_question, design_pick, rebriefing, relaunching, building, reviewing, correcting, trying, writing_pr, publishing, awaiting_approve, merging, closing, asked, held" as fsm_set_53
-    state "briefing, launching, designing, writing_design_question, filing_design_question, design_pick, rebriefing, relaunching, building, correcting, trying, writing_pr, publishing, awaiting_approve, merging, closing, asked, held" as fsm_set_54
-    state "briefing, launching, designing, design_review, writing_design_question, filing_design_question, rebriefing, relaunching, building, reviewing, correcting, trying, writing_pr, publishing, awaiting_approve, merging, closing, asked, held" as fsm_set_55
-    state "briefing, launching, design_review, writing_design_question, filing_design_question, design_pick, rebriefing, relaunching, reviewing, trying, writing_pr, publishing, awaiting_approve, merging, closing, asked, held" as fsm_set_56
-    state "briefing, launching, designing, design_review, writing_design_question, filing_design_question, design_pick, rebriefing, relaunching, building, reviewing, correcting, trying, writing_pr, publishing, awaiting_approve, merging, closing, held" as fsm_set_57
-    state "briefing, launching, designing, design_review, writing_design_question, filing_design_question, design_pick, rebriefing, relaunching, building, reviewing, correcting, trying, writing_pr, publishing, awaiting_approve, merging, closing" as fsm_set_58
-    state "briefing, launching, designing, design_review, writing_design_question, filing_design_question, design_pick, rebriefing, relaunching, building, correcting, trying, writing_pr, publishing, awaiting_approve, merging, closing, asked, held" as fsm_set_59
-    state "briefing, launching, designing, design_review, writing_design_question, filing_design_question, design_pick, rebriefing, relaunching, building, reviewing, correcting, writing_pr, publishing, awaiting_approve, merging, closing, asked, held" as fsm_set_60
-    state "briefing, launching, designing, design_review, writing_design_question, filing_design_question, design_pick, rebriefing, relaunching, building, reviewing, correcting, trying, publishing, awaiting_approve, merging, closing, asked, held" as fsm_set_61
-    state "briefing, launching, designing, design_review, writing_design_question, filing_design_question, design_pick, rebriefing, relaunching, building, reviewing, correcting, trying, writing_pr, publishing, merging, closing, asked, held" as fsm_set_62
-    state "briefing, launching, designing, design_review, writing_design_question, filing_design_question, design_pick, rebriefing, relaunching, building, reviewing, correcting, trying, writing_pr, publishing, awaiting_approve, merging, asked, held" as fsm_set_63
-    state "briefing, launching, designing, design_review, writing_design_question, filing_design_question, design_pick, rebriefing, relaunching, building, reviewing, correcting, trying, writing_pr, publishing, awaiting_approve, merging, closing, asked" as fsm_set_64
+    state "briefing, launching, designing, design_review, writing_design_question, filing_design_question, design_pick, rebriefing, relaunching, building, reviewing, correcting, trying, writing_pr, publishing, awaiting_approve, merging, closing, asked, held" as fsm_set_42
+    state "briefing, launching, designing, design_review, writing_design_question, filing_design_question, design_pick, rebriefing, relaunching, building, reviewing, correcting, trying, writing_pr, publishing, awaiting_approve, merging, closing, asked, held" as fsm_set_43
+    state "briefing, launching, designing, design_review, writing_design_question, filing_design_question, design_pick, rebriefing, relaunching, building, reviewing, correcting, trying, writing_pr, publishing, awaiting_approve, merging, closing, asked, held" as fsm_set_48
+    state "launching, designing, design_review, writing_design_question, filing_design_question, design_pick, relaunching, building, reviewing, correcting, trying, writing_pr, publishing, awaiting_approve, merging, closing, asked, held" as fsm_set_50
+    state "briefing, launching, design_review, writing_design_question, filing_design_question, design_pick, rebriefing, relaunching, building, reviewing, correcting, trying, writing_pr, publishing, awaiting_approve, merging, closing, asked, held" as fsm_set_52
+    state "briefing, launching, design_review, writing_design_question, filing_design_question, design_pick, rebriefing, relaunching, building, reviewing, trying, writing_pr, publishing, awaiting_approve, merging, closing, asked, held" as fsm_set_53
+    state "briefing, launching, designing, writing_design_question, filing_design_question, design_pick, rebriefing, relaunching, building, reviewing, correcting, trying, writing_pr, publishing, awaiting_approve, merging, closing, asked, held" as fsm_set_54
+    state "briefing, launching, designing, design_review, filing_design_question, design_pick, rebriefing, relaunching, building, reviewing, correcting, trying, writing_pr, publishing, awaiting_approve, merging, closing, asked, held" as fsm_set_55
+    state "briefing, launching, designing, writing_design_question, filing_design_question, design_pick, rebriefing, relaunching, building, correcting, trying, writing_pr, publishing, awaiting_approve, merging, closing, asked, held" as fsm_set_56
+    state "briefing, launching, designing, design_review, writing_design_question, filing_design_question, rebriefing, relaunching, building, reviewing, correcting, trying, writing_pr, publishing, awaiting_approve, merging, closing, asked, held" as fsm_set_57
+    state "briefing, launching, design_review, writing_design_question, filing_design_question, design_pick, rebriefing, relaunching, reviewing, trying, writing_pr, publishing, awaiting_approve, merging, closing, asked, held" as fsm_set_58
+    state "briefing, launching, designing, design_review, writing_design_question, filing_design_question, design_pick, rebriefing, relaunching, building, reviewing, correcting, trying, writing_pr, publishing, awaiting_approve, merging, closing, held" as fsm_set_59
+    state "briefing, launching, designing, design_review, writing_design_question, filing_design_question, design_pick, rebriefing, relaunching, building, reviewing, correcting, trying, writing_pr, publishing, awaiting_approve, merging, closing" as fsm_set_60
+    state "briefing, launching, designing, design_review, writing_design_question, filing_design_question, design_pick, rebriefing, relaunching, building, correcting, trying, writing_pr, publishing, awaiting_approve, merging, closing, asked, held" as fsm_set_61
+    state "briefing, launching, designing, design_review, writing_design_question, filing_design_question, design_pick, rebriefing, relaunching, building, reviewing, correcting, writing_pr, publishing, awaiting_approve, merging, closing, asked, held" as fsm_set_62
+    state "briefing, launching, designing, design_review, writing_design_question, filing_design_question, design_pick, rebriefing, relaunching, building, reviewing, correcting, trying, publishing, awaiting_approve, merging, closing, asked, held" as fsm_set_63
+    state "briefing, launching, designing, design_review, writing_design_question, filing_design_question, design_pick, rebriefing, relaunching, building, reviewing, correcting, trying, writing_pr, publishing, merging, closing, asked, held" as fsm_set_64
+    state "briefing, launching, designing, design_review, writing_design_question, filing_design_question, design_pick, rebriefing, relaunching, building, reviewing, correcting, trying, writing_pr, publishing, awaiting_approve, merging, asked, held" as fsm_set_65
+    state "briefing, launching, designing, design_review, writing_design_question, filing_design_question, design_pick, rebriefing, relaunching, building, reviewing, correcting, trying, writing_pr, publishing, awaiting_approve, merging, closing, asked" as fsm_set_66
 ```
 
 | state | event | result | effects |
@@ -174,6 +176,7 @@ stateDiagram-v2
 | waiting | gate_failed | invalid |  |
 | waiting | conflict | invalid |  |
 | waiting | approved | invalid |  |
+| waiting | approval_gates_stale | invalid |  |
 | waiting | head_changed | invalid |  |
 | waiting | sent_back | invalid |  |
 | waiting | merge_failed | invalid |  |
@@ -218,6 +221,7 @@ stateDiagram-v2
 | briefing | gate_failed | invalid |  |
 | briefing | conflict | invalid |  |
 | briefing | approved | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
+| briefing | approval_gates_stale | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | briefing | head_changed | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | briefing | sent_back | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | briefing | merge_failed | invalid |  |
@@ -265,6 +269,7 @@ stateDiagram-v2
 | launching | gate_failed | invalid |  |
 | launching | conflict | invalid |  |
 | launching | approved | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
+| launching | approval_gates_stale | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | launching | head_changed | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | launching | sent_back | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | launching | merge_failed | invalid |  |
@@ -310,6 +315,7 @@ stateDiagram-v2
 | designing | gate_failed | invalid |  |
 | designing | conflict | invalid |  |
 | designing | approved | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
+| designing | approval_gates_stale | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | designing | head_changed | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | designing | sent_back | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | designing | merge_failed | invalid |  |
@@ -355,6 +361,7 @@ stateDiagram-v2
 | design_review | gate_failed | invalid |  |
 | design_review | conflict | invalid |  |
 | design_review | approved | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
+| design_review | approval_gates_stale | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | design_review | head_changed | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | design_review | sent_back | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | design_review | merge_failed | invalid |  |
@@ -400,6 +407,7 @@ stateDiagram-v2
 | writing_design_question | gate_failed | invalid |  |
 | writing_design_question | conflict | invalid |  |
 | writing_design_question | approved | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
+| writing_design_question | approval_gates_stale | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | writing_design_question | head_changed | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | writing_design_question | sent_back | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | writing_design_question | merge_failed | invalid |  |
@@ -446,6 +454,7 @@ stateDiagram-v2
 | filing_design_question | gate_failed | invalid |  |
 | filing_design_question | conflict | invalid |  |
 | filing_design_question | approved | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
+| filing_design_question | approval_gates_stale | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | filing_design_question | head_changed | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | filing_design_question | sent_back | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | filing_design_question | merge_failed | invalid |  |
@@ -491,6 +500,7 @@ stateDiagram-v2
 | design_pick | gate_failed | invalid |  |
 | design_pick | conflict | invalid |  |
 | design_pick | approved | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
+| design_pick | approval_gates_stale | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | design_pick | head_changed | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | design_pick | sent_back | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | design_pick | merge_failed | invalid |  |
@@ -536,6 +546,7 @@ stateDiagram-v2
 | rebriefing | gate_failed | invalid |  |
 | rebriefing | conflict | invalid |  |
 | rebriefing | approved | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
+| rebriefing | approval_gates_stale | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | rebriefing | head_changed | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | rebriefing | sent_back | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | rebriefing | merge_failed | invalid |  |
@@ -582,6 +593,7 @@ stateDiagram-v2
 | relaunching | gate_failed | invalid |  |
 | relaunching | conflict | invalid |  |
 | relaunching | approved | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
+| relaunching | approval_gates_stale | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | relaunching | head_changed | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | relaunching | sent_back | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | relaunching | merge_failed | invalid |  |
@@ -629,6 +641,7 @@ stateDiagram-v2
 | building | gate_failed | invalid |  |
 | building | conflict | invalid |  |
 | building | approved | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
+| building | approval_gates_stale | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | building | head_changed | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | building | sent_back | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | building | merge_failed | invalid |  |
@@ -678,6 +691,7 @@ stateDiagram-v2
 | reviewing | gate_failed | invalid |  |
 | reviewing | conflict | invalid |  |
 | reviewing | approved | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
+| reviewing | approval_gates_stale | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | reviewing | head_changed | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | reviewing | sent_back | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | reviewing | merge_failed | invalid |  |
@@ -723,6 +737,7 @@ stateDiagram-v2
 | correcting | gate_failed | invalid |  |
 | correcting | conflict | invalid |  |
 | correcting | approved | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
+| correcting | approval_gates_stale | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | correcting | head_changed | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | correcting | sent_back | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | correcting | merge_failed | invalid |  |
@@ -768,6 +783,7 @@ stateDiagram-v2
 | trying | gate_failed | invalid |  |
 | trying | conflict | invalid |  |
 | trying | approved | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
+| trying | approval_gates_stale | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | trying | head_changed | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | trying | sent_back | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | trying | merge_failed | invalid |  |
@@ -814,6 +830,7 @@ stateDiagram-v2
 | writing_pr | gate_failed | invalid |  |
 | writing_pr | conflict | invalid |  |
 | writing_pr | approved | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
+| writing_pr | approval_gates_stale | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | writing_pr | head_changed | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | writing_pr | sent_back | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | writing_pr | merge_failed | invalid |  |
@@ -862,6 +879,7 @@ stateDiagram-v2
 | publishing | conflict [clear] | -> reviewing (actor: runner) | log_review(), start_reviewer_with_log() |
 | publishing | conflict | invalid |  |
 | publishing | approved | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
+| publishing | approval_gates_stale | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | publishing | head_changed | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | publishing | sent_back | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | publishing | merge_failed | invalid |  |
@@ -908,6 +926,9 @@ stateDiagram-v2
 | awaiting_approve | conflict | invalid |  |
 | awaiting_approve | approved [approve_names_current_head] | -> merging (actor: owner) | approved(), run_guarded_merge() |
 | awaiting_approve | approved | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
+| awaiting_approve | approval_gates_stale [approve_names_current_head and regate_passes] | -> merging (actor: world) | approved(), run_guarded_merge() |
+| awaiting_approve | approval_gates_stale [approve_names_current_head and regate_fails] | -> reviewing (actor: world) | log_review(), start_reviewer() |
+| awaiting_approve | approval_gates_stale | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | awaiting_approve | head_changed | -> reviewing (actor: world) | log_review(), start_reviewer() |
 | awaiting_approve | sent_back | -> reviewing (actor: world) | log_review(), start_reviewer() |
 | awaiting_approve | merge_failed | invalid |  |
@@ -953,6 +974,7 @@ stateDiagram-v2
 | merging | gate_failed | invalid |  |
 | merging | conflict | invalid |  |
 | merging | approved | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
+| merging | approval_gates_stale | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | merging | head_changed | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | merging | sent_back | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | merging | merge_failed [clear and regate_passes] | -> merging (actor: runner) | approved() |
@@ -1001,6 +1023,7 @@ stateDiagram-v2
 | closing | gate_failed | invalid |  |
 | closing | conflict | invalid |  |
 | closing | approved | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
+| closing | approval_gates_stale | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | closing | head_changed | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | closing | sent_back | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | closing | merge_failed | invalid |  |
@@ -1047,6 +1070,7 @@ stateDiagram-v2
 | done | gate_failed | invalid |  |
 | done | conflict | invalid |  |
 | done | approved | invalid |  |
+| done | approval_gates_stale | invalid |  |
 | done | head_changed | invalid |  |
 | done | sent_back | invalid |  |
 | done | merge_failed | invalid |  |
@@ -1091,6 +1115,7 @@ stateDiagram-v2
 | abandoned | gate_failed | invalid |  |
 | abandoned | conflict | invalid |  |
 | abandoned | approved | invalid |  |
+| abandoned | approval_gates_stale | invalid |  |
 | abandoned | head_changed | invalid |  |
 | abandoned | sent_back | invalid |  |
 | abandoned | merge_failed | invalid |  |
@@ -1139,6 +1164,7 @@ stateDiagram-v2
 | asked | gate_failed | invalid |  |
 | asked | conflict | invalid |  |
 | asked | approved | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
+| asked | approval_gates_stale | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | asked | head_changed | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | asked | sent_back | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | asked | merge_failed | invalid |  |
@@ -1201,6 +1227,7 @@ stateDiagram-v2
 | held | gate_failed | invalid |  |
 | held | conflict | invalid |  |
 | held | approved | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
+| held | approval_gates_stale | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | held | head_changed | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | held | sent_back | -> held (generated_from: "spec row 35") | log_hold(), docket_hold(), start_recovery() |
 | held | merge_failed | invalid |  |
