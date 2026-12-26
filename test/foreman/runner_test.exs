@@ -1026,6 +1026,94 @@ defmodule Foreman.RunnerTest do
     end
   end
 
+  for {name, answer, why} <- [
+        {"one changed setting",
+         %{
+           "version" => 1,
+           "unreadable" => nil,
+           "custom_steps" => [],
+           "settings" => [
+             %{"setting" => "go", "changed" => false},
+             %{"setting" => "try_it", "changed" => true}
+           ]
+         }, "try_it differs from the project's template"},
+        {"a custom step",
+         %{
+           "version" => 1,
+           "unreadable" => nil,
+           "custom_steps" => [%{"name" => "lint"}],
+           "settings" => [%{"setting" => "go", "changed" => false}]
+         }, "the project has custom steps"},
+        {"settings docket cannot read",
+         %{
+           "version" => 1,
+           "unreadable" => "the file is damaged",
+           "custom_steps" => [],
+           "settings" => [%{"setting" => "go", "changed" => false}]
+         }, "docket cannot say"},
+        {"an answer in a newer format",
+         %{"version" => 2, "unreadable" => nil, "custom_steps" => [], "settings" => []},
+         "docket cannot say"},
+        {"a failed settings command", %{"$exit" => 1, "body" => %{}}, "docket cannot say"}
+      ] do
+    @tag answer: answer, why: why
+    test "#{name} leaves new builds to the coordinator until the settings match again", ctx do
+      mode(ctx.repo, "drive")
+      select(ctx.repo, "demo-1")
+
+      respond(ctx.repo, %{
+        "docket ls --json" => [%{id: "demo-1", title: "Scratch", type: "task", status: "open"}],
+        "docket settings show --json" => ctx.answer
+      })
+
+      opts = ctx.opts |> Keyword.delete(:effects) |> Keyword.put(:terminal, "t75")
+      runner = start_supervised!({Runner, opts})
+      seen = Runner.snapshot(runner)[ctx.repo]
+      assert seen.mode == :driving
+      assert %{state: :waiting} = seen.builds["demo-1"]
+      assert_received {:line, line}
+      assert line =~ "leaves new builds in scratch to its coordinator"
+      assert line =~ ctx.why
+      assert %{state: :waiting} = poll(runner)[ctx.repo].builds["demo-1"]
+      refute_received {:line, _}
+      refute Enum.any?(calls(ctx.repo), &String.starts_with?(&1, "launch.py"))
+
+      respond(ctx.repo, %{"docket settings show --json" => unchanged_settings()})
+      _ = poll(runner)
+      assert Enum.any?(calls(ctx.repo), &String.starts_with?(&1, "launch.py prepare demo-1 "))
+    end
+  end
+
+  test "a build the runner already drives goes on after the project's settings change", ctx do
+    mode(ctx.repo, "drive")
+    path = loop(ctx.repo, "demo-1", "prepare", "prepared")
+
+    receipt = %{
+      kind: "agent",
+      at: DateTime.utc_now(),
+      worker: "briefer",
+      harness: "pi",
+      model: "provider/model",
+      terminal: "t9",
+      round: 1,
+      head: @head,
+      inputs: []
+    }
+
+    File.write!(path, "- Runner: " <> JSON.encode!(receipt) <> "\n", [:append])
+
+    respond(ctx.repo, %{
+      "hc get t9 --json" => %{address: "t9", state: "finished", exit_code: 0},
+      "docket settings show --json" => %{"$exit" => 1, "body" => %{}}
+    })
+
+    opts = ctx.opts |> Keyword.delete(:effects) |> Keyword.put(:terminal, "t75")
+    runner = start_supervised!({Runner, opts})
+
+    assert %{state: :held, cause: "agent-failed"} =
+             Runner.snapshot(runner)[ctx.repo].builds["demo-1"]
+  end
+
   defp prepare_dotted_ticket(ctx, type, namespace, notes \\ []) do
     mode(ctx.repo, "drive", notes)
     select(ctx.repo, "demo-1.7")
@@ -5755,8 +5843,17 @@ defmodule Foreman.RunnerTest do
     })
   end
 
+  defp unchanged_settings,
+    do: %{
+      "version" => 1,
+      "unreadable" => nil,
+      "custom_steps" => [],
+      "settings" => [%{"setting" => "go", "changed" => false}]
+    }
+
   defp baseline(repo) do
     %{
+      "docket settings show --json" => unchanged_settings(),
       "docket repo status --json" => %{"status" => "Added"},
       "docket coordinator --json" => %{
         "global" => %{"source" => "global", "address" => "t0"},
