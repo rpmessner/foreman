@@ -434,7 +434,62 @@ defmodule Foreman.RunnerTest do
     refute "input inferred from coordinator destination" in facts
   end
 
-  defp watch_skills_merge(ctx, changes \\ %{}) do
+  for {result, to} <- [{"pass", "integrate"}, {"fail", "review"}] do
+    @tag regate: result, regate_to: to
+    test "watch replays a stale approval whose regate #{result}ed", ctx do
+      head = "99b7cd1100d8f9c3e2a0aa88828cdd4a6d4badba"
+
+      regate = %{
+        kind: "check",
+        check: "gate",
+        stage: "merge-approval",
+        head: head,
+        result: ctx.regate
+      }
+
+      assert %{"agree" => true, "runner_to" => to, "facts" => facts} =
+               watch_skills_merge(
+                 ctx,
+                 %{
+                   "to" => ctx.regate_to,
+                   "reason" => "owner approved this head",
+                   "evidence" => "https://github.com/rpmessner/skills/pull/285 at #{head}"
+                 },
+                 [regate]
+               )
+
+      assert to == ctx.regate_to
+      assert "input approval_gates_stale" in facts
+      assert "regate #{ctx.regate}" in facts
+      assert bugs(ctx.repo) == []
+    end
+  end
+
+  test "watch ignores a regate recorded for another head", ctx do
+    head = "99b7cd1100d8f9c3e2a0aa88828cdd4a6d4badba"
+
+    regate = %{
+      kind: "check",
+      check: "gate",
+      stage: "merge-approval",
+      head: String.duplicate("b", 40),
+      result: "pass"
+    }
+
+    assert %{"agree" => true, "runner_to" => "integrate", "facts" => facts} =
+             watch_skills_merge(
+               ctx,
+               %{
+                 "reason" => "owner approved this head",
+                 "evidence" => "https://github.com/rpmessner/skills/pull/285 at #{head}"
+               },
+               [regate]
+             )
+
+    assert "input approved" in facts
+  end
+
+  defp watch_skills_merge(ctx, changes \\ %{}, checks \\ []) do
     fixture = Path.join(__DIR__, "../fixtures/runner/sk-xr6.33-stages.txt")
 
     {baseline, [publish, "- Stage log: " <> approval | rest]} =
@@ -446,8 +501,9 @@ defmodule Foreman.RunnerTest do
     _ = Runner.snapshot(runner)
 
     File.write!(path, publish, [:append])
+    Enum.each(checks, &append_entry(path, &1))
     append_entry(path, Map.merge(JSON.decode!(approval), changes))
-    File.write!(path, rest, [:append])
+    if changes["to"] in [nil, "integrate"], do: File.write!(path, rest, [:append])
     _ = poll(runner)
 
     [watch] = Enum.filter(watch_lines(path), &(&1["from"] == "merge-approval"))
@@ -2090,6 +2146,105 @@ defmodule Foreman.RunnerTest do
     assert Runner.snapshot(runner)[ctx.repo].builds["demo-1"].state == :held
     assert "closeout.py approved demo-1" in calls(ctx.repo)
     refute Enum.any?(calls(ctx.repo), &String.starts_with?(&1, "gh pr merge"))
+  end
+
+  # Refusal texts from skills closeout.py require_gates.
+  @stale_approvals [
+    {"missing gates",
+     "refused at approved demo-1: missing gates; run closeout.py regate demo-1 --gate '<command>' for all checks\n"},
+    {"gates against another base",
+     "refused at approved demo-1: gates ran against another base; run closeout.py regate demo-1 for the current base\n"}
+  ]
+
+  for {label, refusal} <- @stale_approvals do
+    @tag stale_refusal: refusal
+    test "an approval refused for #{label} regates once and merges", ctx do
+      {path, merge, approved} = integration_fixture(ctx)
+      regate = "closeout.py regate demo-1 --gate mix precommit"
+      accepted = read_answers(ctx.repo)[approved]
+
+      respond(ctx.repo, %{
+        approved => failed_reply(2, ctx.stale_refusal),
+        regate => %{"$raw" => "regate demo-1: ok\n", "$merge_answers" => %{approved => accepted}},
+        merge => %{"$raw" => "merged\n"}
+      })
+
+      runner = start_supervised!({Runner, drive_opts(ctx) |> with_stub_merge(ctx.root)})
+      assert view(runner, ctx).state == :merging
+      assert File.read!(path) =~ ~s("to":"integrate")
+
+      assert Enum.filter(calls(ctx.repo), &(&1 in [approved, merge, regate])) == [
+               approved,
+               regate,
+               approved,
+               merge
+             ]
+    end
+  end
+
+  test "a stale approval whose regate fails goes back to review without merging", ctx do
+    {path, merge, approved} = integration_fixture(ctx)
+    start = review_start(Path.dirname(path), 1)
+    regate = "closeout.py regate demo-1 --gate mix precommit"
+    {_, refusal} = hd(@stale_approvals)
+
+    respond(ctx.repo, %{
+      approved => failed_reply(2, refusal),
+      regate =>
+        failed_reply(
+          1,
+          "failed at regate demo-1: gate exited 7.\nlog: /tmp/demo/builds/demo-1/gate-fail-1.log\n"
+        ),
+      "launch.py review-start demo-1" =>
+        append_reply(path, stage_line("merge-approval", "review")),
+      start => worker_reply("reviewer", 1, "t10"),
+      merge => %{"$raw" => "merged\n"}
+    })
+
+    runner = start_supervised!({Runner, drive_opts(ctx) |> with_stub_merge(ctx.root)})
+    assert view(runner, ctx).state == :reviewing
+    calls = calls(ctx.repo)
+    assert Enum.filter(calls, &(&1 in [approved, merge, regate])) == [approved, regate]
+    assert start in calls
+  end
+
+  test "an approval still refused as stale after its regate holds without a second regate",
+       ctx do
+    {_path, merge, approved} = integration_fixture(ctx)
+    regate = "closeout.py regate demo-1 --gate mix precommit"
+    {_, refusal} = hd(@stale_approvals)
+
+    respond(ctx.repo, %{
+      approved => failed_reply(2, refusal),
+      regate => %{"$raw" => "regate demo-1: ok\n"},
+      merge => %{"$raw" => "merged\n"}
+    })
+
+    runner = start_supervised!({Runner, drive_opts(ctx) |> with_stub_merge(ctx.root)})
+    assert %{state: :held, return_to: :awaiting_approve} = view(runner, ctx)
+    assert poll(runner)[ctx.repo].builds["demo-1"].state == :held
+
+    assert Enum.filter(calls(ctx.repo), &(&1 in [approved, merge, regate])) == [
+             approved,
+             regate,
+             approved
+           ]
+  end
+
+  test "any other approval refusal holds without a regate", ctx do
+    {_path, merge, approved} = integration_fixture(ctx)
+    regate = "closeout.py regate demo-1 --gate mix precommit"
+
+    respond(ctx.repo, %{
+      approved =>
+        failed_reply(2, "refused at approved demo-1: pull request checks are failing\n"),
+      regate => %{"$raw" => "regate demo-1: ok\n"},
+      merge => %{"$raw" => "merged\n"}
+    })
+
+    runner = start_supervised!({Runner, drive_opts(ctx) |> with_stub_merge(ctx.root)})
+    assert %{state: :held, return_to: :awaiting_approve} = view(runner, ctx)
+    assert Enum.filter(calls(ctx.repo), &(&1 in [approved, merge, regate])) == [approved]
   end
 
   test "a failed merge regates once before retrying the guarded line", ctx do

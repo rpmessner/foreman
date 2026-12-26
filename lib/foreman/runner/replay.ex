@@ -300,6 +300,13 @@ defmodule Foreman.Runner.Replay do
         {:awaiting_approve, :head_changed, %{},
          ["return to review recorded", "published head changed"]}
 
+      approval_regate(ctx) == "fail" ->
+        current = head(ctx.previous)
+
+        {:awaiting_approve, :approval_gates_stale,
+         %{current_head: current, approved_head: current, regate: "fail"},
+         ["return to review recorded", "regate fail" | inferred("approval implied by the regate")]}
+
       row["reason"] == "review sent the work back to build" ->
         {:awaiting_approve, :sent_back, %{},
          ["return to review recorded", "send-back reason logged"]}
@@ -328,11 +335,17 @@ defmodule Foreman.Runner.Replay do
           {nil, []}
       end
 
-    {:awaiting_approve, :approved, %{current_head: current, approved_head: approved},
-     [
-       "approval head #{approved || "unrecoverable"}",
-       "published head #{current || "unrecoverable"}" | inference_facts
-     ]}
+    facts = [
+      "approval head #{approved || "unrecoverable"}",
+      "published head #{current || "unrecoverable"}" | inference_facts
+    ]
+
+    if row["to"] == "integrate" and approval_regate(ctx) == "pass" do
+      {:awaiting_approve, :approval_gates_stale,
+       %{current_head: current, approved_head: approved, regate: "pass"}, ["regate pass" | facts]}
+    else
+      {:awaiting_approve, :approved, %{current_head: current, approved_head: approved}, facts}
+    end
   end
 
   defp stage_input(%{"from" => "integrate", "to" => "review"}, ctx, _) do
@@ -464,6 +477,17 @@ defmodule Foreman.Runner.Replay do
 
       _ ->
         inferred("reported input implied by review entry; historical report not linked")
+    end
+  end
+
+  # closeout.py regate logs its gate check under the stage it ran in.
+  defp approval_regate(ctx) do
+    case ctx.checks[{"merge-approval", "gate"}] do
+      %{"result" => result} = check when result in ["pass", "fail"] ->
+        if head(check) == head(ctx.previous), do: result
+
+      _ ->
+        nil
     end
   end
 

@@ -5,6 +5,8 @@ defmodule Foreman.Runner.Integration do
   @sha ~r/\A[0-9a-f]{40}\z/
   @merge ~r/\Agh pr merge ([1-9][0-9]*) --merge --repo ([\w.-]+\/[\w.-]+) --match-head-commit ([0-9a-f]{40})\z/
   @pull ~r{\Ahttps://github\.com/([\w.-]+/[\w.-]+)/pull/([1-9][0-9]*)\z}
+  # The two refusals of skills closeout.py require_gates. Only these lead to a regate.
+  @stale_gates ["missing gates; run closeout.py regate ", "gates ran against another base; run "]
 
   def observe(opts, %{from: :awaiting_approve, record: %{approval: approval, head: head}} = ctx) do
     current = approval["head"]
@@ -75,7 +77,13 @@ defmodule Foreman.Runner.Integration do
         {:ok, [], %{merge_line: line}}
       end
     else
-      error -> Drive.failure(error, error)
+      {:failed, %{stderr: stderr}} = error when is_binary(stderr) ->
+        if String.contains?(stderr, @stale_gates),
+          do: {:error, {:approval_gates_stale, String.trim(stderr)}},
+          else: Drive.failure(error, error)
+
+      error ->
+        Drive.failure(error, error)
     end
   end
 
