@@ -35,6 +35,7 @@ GuardValues(payload) == [
 Payloads(event) == CASE
   event = "recovery_resume" -> DOMAIN StageMap \cup {"none"}
   [] event = "merge_failed" -> {"passes", "fails"}
+  [] event = "approval_gates_stale" -> {"passes", "fails"}
   [] event = "reported" -> {"required", "not_required", "unknown"}
   [] event = "owner_hold" -> {"stop_completed", "other_hold"}
   [] event = "owner_resume" -> {"ordered_resume", "no_matching_instruction"}
@@ -53,6 +54,7 @@ EventKinds == [
   try_failed |-> "none", pr_written |-> "none", published |-> "none", gate_failed |-> "none",
   conflict |-> "none", approved |-> "none", head_changed |-> "newHead", sent_back |-> "none",
   merge_failed |-> "none", merge_verified |-> "merge", evidence_written |-> "none",
+  approval_gates_stale |-> "none",
   retired |-> "none", abandoned |-> "abandon", no_row |-> "none", timeout |-> "none",
   result_unknown |-> "none", agent_failed |-> "none", launch_failed |-> "none",
   install_failed |-> "none", usage_limit |-> "none", owner_hold |-> "ownerHold",

@@ -21,6 +21,9 @@ defmodule Foreman.BuildModelCheck do
           "-XX:+UseParallelGC",
           "-XX:ActiveProcessorCount=4",
           "-Xmx512m",
+          # Next is one disjunct per table row, which TLC walks recursively: the default
+          # thread stack overflows at about 120 rows.
+          "-Xss16m",
           "-cp",
           jar,
           "tlc2.TLC",

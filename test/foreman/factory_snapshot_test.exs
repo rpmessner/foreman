@@ -25,7 +25,7 @@ defmodule Foreman.FactorySnapshotTest do
 
     assert_rejected(
       &String.replace(&1, "\nx-house:\n", "\n" <> row <> "\nx-house:\n"),
-      "row 47 (jumped): no blueprint edge 'build' -> 'integrate'"
+      "row 49 (jumped): no blueprint edge 'build' -> 'integrate'"
     )
   end
 
