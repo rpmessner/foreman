@@ -2,7 +2,7 @@
 id: fm-0v5.31
 title: "Runner leaves projects with changed stages to the coordinator"
 type: feature
-status: in_progress
+status: closed
 priority: 2
 parent: fm-0v5
 blocked_by: ["docket-n0r.2"]
@@ -11,9 +11,9 @@ supersedes: []
 discovered_from: null
 labels: []
 created: 2026-12-25
-closed: null
-close_reason: null
-stage: "review"
+closed: 2026-12-25
+close_reason: "PR 39 merged; six new runner tests pass and mix precommit passed in the publish gate; against the installed docket, skills reads as unchanged and foreman as no answer"
+stage: "end"
 ---
 
 ## For you
