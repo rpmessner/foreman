@@ -1,10 +1,10 @@
-# Generated from skills 27e451b97b819417d294e8326ad22404c9059383. Do not edit; run mix foreman.factory.generate.
-# Blueprint SHA-256: b8c9feec013073d39456ccdb1064822a57cd5e5faa26381ff5f0b29802b2ae00
+# Generated from skills 545626f44fc9e5b61884c83d87a7967912dfc757. Do not edit; run mix foreman.factory.generate.
+# Blueprint SHA-256: efcb5f77a7f03489718cb272ea005b3708b6170812531b974abf5fa738ff2528
 defmodule Foreman.BuildMachine do
   @moduledoc "Generated per-build transition table."
   use Foreman.Fsm
-  def pin, do: "27e451b97b819417d294e8326ad22404c9059383"
-  def digest, do: "b8c9feec013073d39456ccdb1064822a57cd5e5faa26381ff5f0b29802b2ae00"
+  def pin, do: "545626f44fc9e5b61884c83d87a7967912dfc757"
+  def digest, do: "efcb5f77a7f03489718cb272ea005b3708b6170812531b974abf5fa738ff2528"
 
   initial(:waiting)
   state(:waiting)
@@ -55,6 +55,7 @@ defmodule Foreman.BuildMachine do
   event(:gate_failed, source: :claimed)
   event(:conflict, source: :claimed)
   event(:approved, source: :observed)
+  event(:approval_gates_stale, source: :observed)
   event(:head_changed, source: :observed)
   event(:sent_back, source: :observed)
   event(:merge_failed, source: :claimed)
@@ -383,6 +384,22 @@ defmodule Foreman.BuildMachine do
     notes: [actor: :owner]
   )
 
+  transition(:approval_gates_stale,
+    from: :awaiting_approve,
+    to: :merging,
+    guard: [:approve_names_current_head, :regate_passes],
+    do: [approved: nil, run_guarded_merge: nil],
+    notes: [actor: :world]
+  )
+
+  transition(:approval_gates_stale,
+    from: :awaiting_approve,
+    to: :reviewing,
+    guard: [:approve_names_current_head, :regate_fails],
+    do: [log_review: nil, start_reviewer: nil],
+    notes: [actor: :world]
+  )
+
   transition([:head_changed, :sent_back],
     from: :awaiting_approve,
     to: :reviewing,
@@ -612,6 +629,7 @@ defmodule Foreman.BuildMachine do
       :research_sent_back,
       :research_accepted,
       :approved,
+      :approval_gates_stale,
       :abandoned,
       :recovery_resume,
       :owner_resume
@@ -664,6 +682,7 @@ defmodule Foreman.BuildMachine do
       :try_failed,
       :pr_written,
       :approved,
+      :approval_gates_stale,
       :head_changed,
       :sent_back,
       :evidence_written,

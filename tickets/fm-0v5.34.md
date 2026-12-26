@@ -2,7 +2,7 @@
 id: fm-0v5.34
 title: "Bump the blueprint pin for the second protected-paths change"
 type: task
-status: in_progress
+status: closed
 priority: 0
 parent: fm-0v5
 blocked_by: []
@@ -11,9 +11,9 @@ supersedes: []
 discovered_from: null
 labels: []
 created: 2026-12-25
-closed: null
-close_reason: null
-stage: "review"
+closed: 2026-12-25
+close_reason: "PR 40 merged; factory.pin is 27e451b/b8c9feec, equal to the live skills factory.yaml sha256; mix precommit passed in the publish gate"
+stage: "end"
 ---
 
 ## For you
