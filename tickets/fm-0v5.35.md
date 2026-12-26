@@ -2,7 +2,7 @@
 id: fm-0v5.35
 title: "Bump the blueprint pin for the stale-approval rows"
 type: task
-status: in_progress
+status: closed
 priority: 0
 parent: fm-0v5
 blocked_by: []
@@ -11,9 +11,9 @@ supersedes: []
 discovered_from: null
 labels: []
 created: 2026-12-26
-closed: null
-close_reason: null
-stage: "publish"
+closed: 2026-12-26
+close_reason: "PR 41 merged at 95dfd9f (main 2b212b9): pin 545626f/efcb5f77, two approval_gates_stale rows generated, model event added, mix precommit passed (342 tests, model check clean). Skills has since moved to 06ffe736; fm-0v5.37 carries that pin and the watcher restart."
+stage: "end"
 ---
 
 ## For you
