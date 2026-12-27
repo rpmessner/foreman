@@ -251,6 +251,10 @@ defmodule Foreman.Runner.Build do
           {:error, :routing_requires_review} when event == :pr_written ->
             transition(state, :routing_requires_review, %{clear: data[:clear] == true})
 
+          {:error, {:approval_gates_stale, _}}
+          when event == :approved and state.view.state == :awaiting_approve ->
+            regate_stale_approval(state, data)
+
           {:error, :relay_deferred} when state.view.state == :asked ->
             {:reply, :ok, state}
 
@@ -269,6 +273,14 @@ defmodule Foreman.Runner.Build do
 
       {:error, _} = error ->
         {:reply, error, state}
+    end
+  end
+
+  # The refusal only read inputs. A second stale refusal, on the regated row, holds.
+  defp regate_stale_approval(state, data) do
+    case Integration.probe_regate(state.opts, effect_context(state, :awaiting_approve, data)) do
+      {:ok, measured} -> transition(state, :approval_gates_stale, measured)
+      {:error, reason} -> hold(state, :awaiting_approve, :approval_gates_stale, data, reason)
     end
   end
 
@@ -712,6 +724,10 @@ defmodule Foreman.Runner.Build do
 
   defp effect_failure({event, text}) when is_map_key(@hold_causes, event), do: {event, text}
   defp effect_failure(:timeout), do: {:timeout, "effect timed out"}
+
+  defp effect_failure({:approval_gates_stale, text}),
+    do: {:no_row, "approval still refused after a regate: " <> text}
+
   defp effect_failure(reason), do: {:no_row, message(reason)}
 
   defp message(text) when is_binary(text), do: text
