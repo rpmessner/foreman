@@ -1,0 +1,28 @@
+schemaVersion: "0.2.0"
+name: gated
+repositories:
+  - owner: acme
+    name: app
+workerDefaults: {}
+blueprint:
+  worker: lead
+  start:
+    to: spec
+  stages:
+    spec:
+      worker: implementer
+      prompt:
+        file: stages/spec.md
+      gates:
+        signoff:
+          prompt: Review the spec.
+          outputs: Approve or request changes.
+      to:
+        - stage: spec
+          when: Changes requested.
+        - stage: handoff
+          when: Approved.
+    handoff:
+      worker: lead
+      prompt: Report the result.
+      to: end

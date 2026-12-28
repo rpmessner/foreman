@@ -1,0 +1,17 @@
+schemaVersion: "0.2.0"
+name: combined
+repositories: [{owner: acme, name: app}]
+extends: missing/defaults
+workerDefaults: {}
+blueprint:
+  worker: lead
+  start: {to: start-missing}
+  stages:
+    build:
+      worker: absent
+      displayName: false
+      prompt: {file: stages/build.md}
+      to: finish-missing
+    handoff:
+      extends: undeclared/nested
+      to: end

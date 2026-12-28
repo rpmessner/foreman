@@ -1,0 +1,5 @@
+schemaVersion: "0.2.0"
+name: unresolved-import
+repositories: [{owner: acme, name: app}]
+extends: central/defaults
+workerDefaults: {}

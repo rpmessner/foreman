@@ -1,0 +1,9 @@
+schemaVersion: "0.2.0"
+name: duplicate-keys
+repositories: [{owner: acme, name: app}]
+workerDefaults:
+  model: first
+  model: second
+x-extension:
+  repeated: first
+  repeated: second

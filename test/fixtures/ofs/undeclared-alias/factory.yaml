@@ -1,0 +1,11 @@
+schemaVersion: "0.2.0"
+name: undeclared-alias
+repositories: [{owner: acme, name: app}]
+extends:
+  - central/defaults
+workerDefaults: {}
+blueprint:
+  worker: lead
+  start: {to: build}
+  stages:
+    build: {worker: central/developer, prompt: Build it., to: end}

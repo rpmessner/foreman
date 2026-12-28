@@ -1,0 +1,3 @@
+source: github.com:acme/shared@v1
+settings:
+  include: [defaults]
