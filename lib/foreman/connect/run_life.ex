@@ -23,6 +23,7 @@ defmodule Foreman.Connect.RunLife do
   guard(:agent_only_done?)
   guard(:matching_answer?)
   guard(:can_decline_offer?)
+  guard(:unapproved_merge?)
   guard(:can_finish?)
 
   effects([
@@ -36,6 +37,7 @@ defmodule Foreman.Connect.RunLife do
     :stale_answer,
     :stop_run,
     :record_finish,
+    :blocked_merge,
     :blocked_finish,
     :foreman_only_finish
   ])
@@ -99,6 +101,13 @@ defmodule Foreman.Connect.RunLife do
 
   transition(:finish,
     from: :finishable,
+    to: :stay,
+    guard: :unapproved_merge?,
+    do: [blocked_merge: nil]
+  )
+
+  transition(:finish,
+    from: :finishable,
     to: :finished,
     guard: :can_finish?,
     do: [record_finish: nil]
@@ -132,6 +141,21 @@ defmodule Foreman.Connect.RunLife do
 
   def can_decline_offer?(_data, %{frame: %{"outcome" => outcome}}),
     do: outcome in ~w(stopped failed)
+
+  def unapproved_merge?(record, %{frame: %{"outcome" => "merged"} = frame}) do
+    pin = frame["commit"]
+
+    case record["last_outcome"] do
+      %{"type" => "answer", "outcome" => outcome, "commit" => ^pin}
+      when is_binary(pin) and outcome in ~w(approved merged) ->
+        false
+
+      _ ->
+        true
+    end
+  end
+
+  def unapproved_merge?(_record, _payload), do: false
 
   def can_finish?(_data, %{frame: %{"outcome" => "done"}, allowed: allowed, context: context}) do
     match?(%{unmerged_commits?: false, open_pull_request?: false}, context) and :end in allowed
