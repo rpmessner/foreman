@@ -38,6 +38,14 @@ defmodule Foreman.Connect.Session do
   def request(session, event, context \\ %{}),
     do: GenServer.call(session, {:request, event, context}, :infinity)
 
+  @doc "Saves the worktree, pinned base commit, branch, and complete list of terminals for a run."
+  def record_workspace(session, run, workspace),
+    do: GenServer.call(session, {:record_workspace, run, workspace})
+
+  @doc "Finds the live run that explicitly owns this Herdr address."
+  def run_for_terminal(session, terminal),
+    do: GenServer.call(session, {:run_for_terminal, terminal})
+
   @impl true
   def init(opts) do
     Process.flag(:trap_exit, true)
@@ -69,6 +77,27 @@ defmodule Foreman.Connect.Session do
   end
 
   @impl true
+  def handle_call({:run_for_terminal, terminal}, _from, state) do
+    {:reply, terminal_run(state, terminal), state}
+  end
+
+  def handle_call({:record_workspace, run, workspace}, _from, state) do
+    records = runs(state)
+
+    with %{"status" => status} = record when status != "finished" <- records[run],
+         true <- Runs.valid_workspace?(workspace),
+         false <- Enum.any?(workspace["terminals"], &(owners(Map.delete(records, run), &1) != [])) do
+      next = Map.put(record, "workspace", workspace)
+
+      case Runs.put(state.folder, next) do
+        :ok -> {:reply, :ok, put_in(state.conversation.runs[run], next)}
+        {:error, reason} -> {:reply, {:error, reason}, state}
+      end
+    else
+      _ -> {:reply, {:error, :invalid_workspace}, state}
+    end
+  end
+
   def handle_call({:request, event, context}, _from, state) do
     case SessionLife.step(state.phase, :request, nil) do
       {_, [send_request: nil]} ->
@@ -83,7 +112,8 @@ defmodule Foreman.Connect.Session do
   defp send_request(state, {:send, origin, frame}, context)
        when origin in [:agent, :foreman] and is_map(frame) and not is_map_key(frame, "id") and
               is_map(context) do
-    with {:ok, id} <- allocate_id(state),
+    with :ok <- check_terminal(state, frame["run"], context),
+         {:ok, id} <- allocate_id(state),
          {:ok, result} <- step(state, {:send, origin, Map.put(frame, "id", id)}, context) do
       case commit(state, result) do
         {state, :ok} ->
@@ -102,6 +132,32 @@ defmodule Foreman.Connect.Session do
 
   defp send_request(state, _event, _context),
     do: {state, {:error, issue(:invalid, "Supply a local request without a frame id.")}}
+
+  defp check_terminal(state, run, %{terminal_workspace: {terminal, workspace}}) do
+    case terminal_run(state, terminal) do
+      {:ok, %{"run" => ^run, "workspace" => ^workspace}} -> :ok
+      _ -> {:error, issue(:unknown_run, "This terminal does not belong to that run anymore.")}
+    end
+  end
+
+  defp check_terminal(_state, _run, _context), do: :ok
+
+  defp runs(%{conversation: nil}), do: %{}
+  defp runs(state), do: state.conversation.runs
+
+  defp terminal_run(state, terminal) do
+    case owners(runs(state), terminal) do
+      [record] -> {:ok, Map.take(record, ["run", "workspace"])}
+      _ -> {:error, issue(:unknown_run, "This terminal does not belong to a run.")}
+    end
+  end
+
+  defp owners(records, terminal) do
+    for {_, %{"status" => status, "workspace" => %{"terminals" => terminals}} = record} <-
+          records,
+        status != "finished" and terminal in terminals,
+        do: record
+  end
 
   @impl true
   def handle_info({:timeout, ref, :reconnect}, %{reconnect: ref} = state)

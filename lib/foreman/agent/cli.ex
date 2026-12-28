@@ -1,0 +1,72 @@
+defmodule Foreman.Agent.CLI do
+  @moduledoc false
+  alias Foreman.Agent.Local
+
+  def main(argv) do
+    case run(argv, System.get_env("HC_TERMINAL_ID"), Local.namespace()) do
+      {0, sentence} ->
+        IO.puts(sentence)
+
+      {status, sentence} ->
+        IO.puts(:stderr, sentence)
+        System.halt(status)
+    end
+  end
+
+  def run(argv, terminal, namespace) do
+    with {:ok, action} <- parse(argv),
+         {:ok, sentence} <- Local.call(namespace, terminal, action) do
+      {0, sentence}
+    else
+      {:error, sentence} -> {1, sentence}
+    end
+  end
+
+  defp parse(["stage", path]) do
+    if path != "" and not Regex.match?(~r{\A/|//|/\z|[[:cntrl:]]}, path) do
+      {:ok, ["stage", path]}
+    else
+      {:error, "Use foreman stage followed by a stage path."}
+    end
+  end
+
+  defp parse(["stage" | _]), do: {:error, "Use foreman stage followed by a stage path."}
+
+  defp parse(["ask", "question" | args]) do
+    switches = [title: :string, option: :keep, recommendation: :string, evidence: :keep]
+
+    case OptionParser.parse(args, strict: switches) do
+      {options, [prompt], []} when prompt != "" ->
+        content = %{
+          "title" => Keyword.get(options, :title, "Question"),
+          "text" => prompt,
+          "options" => Keyword.get_values(options, :option),
+          "recommendation" => options[:recommendation],
+          "evidence" => Keyword.get_values(options, :evidence)
+        }
+
+        {:ok, ["ask", "question", content]}
+
+      _ ->
+        {:error,
+         "Use foreman ask question followed by a prompt and optional --title, --option, --recommendation or --evidence flags."}
+    end
+  end
+
+  defp parse(["ask", "pictures", path]) do
+    with {:ok, bytes} <- File.read(path),
+         {:ok, content} when is_map(content) <- JSON.decode(bytes) do
+      {:ok, ["ask", "pictures", content]}
+    else
+      _ ->
+        {:error,
+         "Give foreman ask pictures a readable JSON file containing your picture choices."}
+    end
+  end
+
+  defp parse(["ask", "merge" | _]), do: {:error, "Only foreman can ask for merge approval."}
+  defp parse(["ask" | _]), do: {:error, "Use foreman ask question or foreman ask pictures."}
+  defp parse(["done", summary]) when summary != "", do: {:ok, ["done", summary]}
+  defp parse(["done" | _]), do: {:error, "Use foreman done followed by one summary."}
+  defp parse(_), do: {:error, "Use stage, ask or done."}
+end
