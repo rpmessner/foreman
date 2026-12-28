@@ -123,6 +123,32 @@ defmodule Foreman.ConnectSessionTest do
   end
 
   @tag :tmp_dir
+  test "recorded terminals still identify their run after a restart", %{tmp_dir: folder} do
+    {session, child} = start_session_with_hello(folder, handler: {Handler, {self(), :accept}})
+    receive_frame(session, child, offer("run-1"))
+    expect_frame(child, %{"type" => "ack", "id" => "d-1"})
+
+    workspace = %{
+      "terminals" => ["t1", "machine/t2"],
+      "worktree" => folder,
+      "base_commit" => String.duplicate("1", 40),
+      "branch" => "feature"
+    }
+
+    assert :ok = Session.record_workspace(session, "run-1", workspace)
+    assert :ok = stop_supervised(Session)
+    {session, child} = start_session(folder)
+    expect_frame(child, hello(["run-1"]))
+    receive_frame(session, child, hello([]))
+
+    assert {:ok, %{"run" => "run-1", "workspace" => ^workspace}} =
+             Session.run_for_terminal(session, "machine/t2")
+
+    assert {:ok, %{"run" => "run-1"}} = Session.run_for_terminal(session, "t1")
+    assert {:error, %{code: :unknown_run}} = Session.run_for_terminal(session, "machine/t3")
+  end
+
+  @tag :tmp_dir
   test "pending frames retry on a timer until acknowledged or permanently refused", %{
     tmp_dir: folder
   } do

@@ -153,12 +153,19 @@ defmodule Foreman.Connect do
         )
 
       {_, [blocked_finish: nil]} ->
-        problem(
-          state,
-          :not_allowed,
-          "Done requires a factory exit, no unmerged commits and no open pull request.",
-          frame: payload.frame
-        )
+        message =
+          case payload.context do
+            %{unmerged_commits?: true} ->
+              "You cannot finish while this branch has unmerged commits."
+
+            %{open_pull_request?: true} ->
+              "You cannot finish while this branch has an open pull request."
+
+            _ ->
+              "Done requires a factory exit, no unmerged commits and no open pull request."
+          end
+
+        problem(state, :not_allowed, message, frame: payload.frame)
 
       {:error, _} ->
         problem(state, :out_of_date, "This event is not available in the run's current state.",

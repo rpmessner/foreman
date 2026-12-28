@@ -1,0 +1,83 @@
+defmodule Foreman.Agent.Commands do
+  @moduledoc false
+  alias Foreman.Connect.Session
+
+  def run(session, terminal, action, facts) do
+    with {:ok, %{"run" => run, "workspace" => workspace}} <-
+           Session.run_for_terminal(session, terminal) do
+      context = %{terminal_workspace: {terminal, workspace}}
+
+      case action do
+        ["done", summary] when is_binary(summary) and summary != "" ->
+          finish(session, run, summary, context, facts, workspace)
+
+        _ ->
+          perform(session, run, action, context)
+      end
+    else
+      {:error, %{message: sentence}} -> {:error, sentence}
+    end
+  end
+
+  defp perform(session, run, ["stage", path], context) when is_binary(path) do
+    parts = String.split(path, "/")
+    frame = %{"type" => "progress", "run" => run, "stage" => parts, "note" => ""}
+
+    case Session.request(session, {:send, :agent, frame}, context) do
+      {:ok, _} ->
+        {:ok, "Stage #{path} set."}
+
+      {:error, %{allowed: []}} ->
+        {:error, "No stage is allowed next."}
+
+      {:error, %{allowed: allowed}} ->
+        names = Enum.map_join(allowed, ", ", &Enum.join(&1, "/"))
+        {:error, "Stage #{path} is not allowed next. You can enter these stages next: #{names}."}
+
+      {:error, %{message: sentence}} ->
+        {:error, sentence}
+    end
+  end
+
+  defp perform(session, run, ["ask", kind, content], context)
+       when kind in ["question", "pictures"] and is_map(content) do
+    frame = %{
+      "type" => "ask",
+      "run" => run,
+      "kind" => kind,
+      "ask" => Base.url_encode64(:crypto.strong_rand_bytes(16), padding: false),
+      "content" => content
+    }
+
+    sentence =
+      case kind do
+        "question" -> "You will be told when your question is answered."
+        "pictures" -> "You will be told when your pictures are reviewed."
+      end
+
+    submit(session, frame, context, sentence)
+  end
+
+  defp perform(_session, _run, _action, _context), do: {:error, "Use stage, ask or done."}
+
+  defp finish(session, run, summary, context, facts, workspace) do
+    case facts.check(workspace) do
+      {:ok, result} ->
+        frame = %{"type" => "finish", "run" => run, "outcome" => "done", "summary" => summary}
+        submit(session, frame, Map.merge(result, context), "Run finished.")
+
+      {:error, :git} ->
+        {:error, "Foreman could not check the run's branch for unmerged commits."}
+
+      {:error, :github} ->
+        {:error, "Foreman could not check GitHub for an open pull request."}
+    end
+  end
+
+  defp submit(session, frame, context, success) do
+    case Session.request(session, {:send, :agent, frame}, context) do
+      {:ok, _} -> {:ok, success}
+      {:error, %{message: sentence}} -> {:error, sentence}
+    end
+  end
+end

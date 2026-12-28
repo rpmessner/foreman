@@ -90,6 +90,30 @@ defmodule Foreman.Runs do
   # Run IDs come from the wire, not from the filesystem's filename alphabet.
   defp name(run), do: Base.encode16(:crypto.hash(:sha256, run), case: :lower) <> ".json"
 
+  @doc false
+  def valid_workspace?(
+        %{
+          "terminals" => terminals,
+          "worktree" => worktree,
+          "base_commit" => base,
+          "branch" => branch
+        } = workspace
+      )
+      when map_size(workspace) == 4 and is_binary(worktree) and is_binary(base) and
+             is_binary(branch) do
+    strings?(terminals) and Enum.all?(terminals, &(&1 != "")) and
+      Enum.uniq(terminals) == terminals and String.valid?(worktree) and
+      Path.type(worktree) == :absolute and
+      Regex.match?(~r/\A(?:[0-9a-f]{40}|[0-9a-f]{64})\z/, base) and
+      String.valid?(branch) and branch != "" and not String.starts_with?(branch, "-") and
+      not String.contains?(branch, <<0>>) and not String.contains?(worktree, <<0>>)
+  end
+
+  def valid_workspace?(_), do: false
+
+  defp valid_record?(%{"workspace" => workspace} = record, schemas),
+    do: valid_workspace?(workspace) and valid_record?(Map.delete(record, "workspace"), schemas)
+
   defp valid_record?(
          %{
            "run" => run,
