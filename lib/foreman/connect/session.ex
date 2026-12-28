@@ -1,0 +1,435 @@
+defmodule Foreman.Connect.Session do
+  @moduledoc """
+  Owns one Docket child and a single-writer run folder. Nothing starts this
+  session automatically.
+
+  Pass `:runs_folder`, `:factory` (loaded with `Foreman.FactorySpec.load/1`),
+  and the child's `:cwd`. Keep `.frame-id` with the run files: it records the
+  highest frame ID reserved even after that frame leaves the outbox.
+
+  `:command` defaults to `{"docket", ["connect"]}` and `:transport` to the port
+  adapter. `:handler` is `{module, argument}`; without one, new offers are
+  declined. The handler runs in this process and must not call it synchronously.
+
+  Timing options are positive milliseconds: `:reconnect_delay` (250),
+  `:reconnect_ceiling` (30,000), and `:retry_interval` (5,000). The optional
+  `:timer` follows `:erlang.start_timer/3`'s reference and message contract.
+  Incoming lines are limited to 1 MiB, excluding the newline.
+  """
+  use GenServer
+
+  alias Foreman.{Connect, Runs}
+  alias Foreman.Connect.{FrameIds, PortTransport, SessionLife}
+  require Logger
+
+  @line_limit 1_048_576
+
+  def start_link(opts), do: GenServer.start_link(__MODULE__, opts)
+
+  @doc """
+  Sends `{:send, :agent | :foreman, frame}` on a greeted connection. Omit the
+  frame ID; the session assigns it. Ask IDs and `Connect.step/3` context facts
+  still come from the caller.
+
+  Returns `{:ok, id}` once saved and written, not once acknowledged, or
+  `{:error, %{code: code, message: sentence}}`. A write error with `queued?: true`
+  and `id` means it was saved and will be replayed; do not resubmit it.
+  """
+  def request(session, event, context \\ %{}),
+    do: GenServer.call(session, {:request, event, context}, :infinity)
+
+  @impl true
+  def init(opts) do
+    Process.flag(:trap_exit, true)
+    ceiling = milliseconds(opts, :reconnect_ceiling, 30_000)
+    delay = min(milliseconds(opts, :reconnect_delay, 250), ceiling)
+
+    state = %{
+      folder: opts |> Keyword.fetch!(:runs_folder) |> Path.expand(),
+      factory: Keyword.fetch!(opts, :factory),
+      transport: Keyword.get(opts, :transport, PortTransport),
+      command: Keyword.get(opts, :command, {"docket", ["connect"]}),
+      cwd: opts |> Keyword.fetch!(:cwd) |> Path.expand(),
+      timer: Keyword.get(opts, :timer, &:erlang.start_timer/3),
+      handler: Keyword.get(opts, :handler),
+      initial_delay: delay,
+      delay: delay,
+      ceiling: ceiling,
+      retry_interval: milliseconds(opts, :retry_interval, 5_000),
+      reconnect: nil,
+      retry: nil,
+      phase: SessionLife.__fsm__(:initial),
+      child: nil,
+      conversation: nil,
+      fragment: {0, []},
+      line_number: 0
+    }
+
+    {:ok, open(state)}
+  end
+
+  @impl true
+  def handle_call({:request, event, context}, _from, state) do
+    case SessionLife.step(state.phase, :request, nil) do
+      {_, [send_request: nil]} ->
+        {state, reply} = send_request(state, event, context)
+        {:reply, reply, track_retries(state)}
+
+      {:error, _} ->
+        {:reply, {:error, issue(:unavailable, "Docket has not completed hello.")}, state}
+    end
+  end
+
+  defp send_request(state, {:send, origin, frame}, context)
+       when origin in [:agent, :foreman] and is_map(frame) and not is_map_key(frame, "id") and
+              is_map(context) do
+    with {:ok, id} <- allocate_id(state),
+         {:ok, result} <- step(state, {:send, origin, Map.put(frame, "id", id)}, context) do
+      case commit(state, result) do
+        {state, :ok} ->
+          {state, {:ok, id}}
+
+        {state, {:error, %{operation: :write} = problem}} ->
+          {state, {:error, Map.merge(problem, %{id: id, queued?: true})}}
+
+        failure ->
+          failure
+      end
+    else
+      {:error, _} = failure -> {state, failure}
+    end
+  end
+
+  defp send_request(state, _event, _context),
+    do: {state, {:error, issue(:invalid, "Supply a local request without a frame id.")}}
+
+  @impl true
+  def handle_info({:timeout, ref, :reconnect}, %{reconnect: ref} = state)
+      when is_reference(ref) do
+    {:noreply, open(%{state | reconnect: nil})}
+  end
+
+  def handle_info({:timeout, ref, :retry}, %{retry: ref} = state) when is_reference(ref),
+    do: {:noreply, transition(%{state | retry: nil}, :retry)}
+
+  def handle_info({child, {:data, bytes}}, %{child: child} = state) when not is_nil(child) do
+    {:noreply, receive_bytes(state, child, bytes)}
+  end
+
+  def handle_info({child, {:exit_status, _status}}, %{child: child} = state)
+      when not is_nil(child),
+      do: {:noreply, transition(state, :lost)}
+
+  def handle_info({:EXIT, child, _reason}, %{child: child} = state) when not is_nil(child),
+    do: {:noreply, transition(state, :lost)}
+
+  def handle_info(_message, state), do: {:noreply, state}
+
+  @impl true
+  def terminate(_reason, state), do: close(state)
+
+  defp milliseconds(opts, key, default) do
+    case Keyword.get(opts, key, default) do
+      value when is_integer(value) and value > 0 -> value
+      _ -> raise ArgumentError, "#{key} must be positive milliseconds"
+    end
+  end
+
+  defp open(state) do
+    case Runs.open(state.folder) do
+      {:ok, runs, problems} ->
+        Enum.each(problems, &notify(state, {:unreadable_run, &1}))
+
+        case state.transport.open(state.command, state.cwd) do
+          {:ok, child} ->
+            state = %{state | conversation: Connect.new(state.factory, runs), child: child}
+            transition(state, :opened)
+
+          {:error, reason} ->
+            notify(
+              state,
+              problem(:unavailable, "Could not open the Docket child.", reason: reason)
+            )
+
+            transition(state, :lost)
+        end
+
+      {:error, reason} ->
+        notify(state, problem(:unavailable, "Could not open the run store.", reason: reason))
+        transition(state, :lost)
+    end
+  end
+
+  defp receive_bytes(%{child: child} = state, child, bytes) when bytes != "" do
+    case :binary.split(bytes, "\n") do
+      [partial] ->
+        %{state | fragment: append(state.fragment, partial)}
+
+      [last, rest] ->
+        line = finish_line(append(state.fragment, last))
+        state = %{state | fragment: {0, []}, line_number: state.line_number + 1}
+        state |> transition(:line, line) |> receive_bytes(child, rest)
+    end
+  end
+
+  defp receive_bytes(state, _child, _bytes), do: state
+
+  defp append(fragment, ""), do: fragment
+
+  defp append({size, parts}, bytes) when size + byte_size(bytes) <= @line_limit,
+    do: {size + byte_size(bytes), [:binary.copy(bytes) | parts]}
+
+  defp append(_fragment, _bytes), do: :overlong
+
+  defp finish_line(:overlong), do: :overlong
+  defp finish_line({_size, parts}), do: parts |> Enum.reverse() |> IO.iodata_to_binary()
+
+  defp transition(state, event, payload \\ nil) do
+    {phase, [{effect, nil}]} = SessionLife.step(state.phase, event, nil)
+    connection_effect(effect, %{state | phase: phase}, payload)
+  end
+
+  defp connection_effect(:send_hello, state, _payload), do: run_event(state, :hello)
+
+  defp connection_effect(effect, state, :overlong)
+       when effect in [:read_greeting, :receive_line] do
+    notify(
+      state,
+      numbered(state, problem(:invalid, "A Docket line exceeded #{@line_limit} bytes.", []))
+    )
+
+    state
+  end
+
+  defp connection_effect(:read_greeting, state, line) do
+    case step(state, line, %{}) do
+      {:ok, {_, _, [{kind, _} | _]} = result} when kind in [:problem, :grant_diagnostic] ->
+        state |> commit(result, line) |> elem(0)
+
+      {:ok, {_, _, []} = result} ->
+        case JSON.decode(line) do
+          {:ok, %{"type" => "hello"}} ->
+            case commit(state, result, line) do
+              {state, :ok} -> state |> transition(:greeted) |> track_retries()
+              {state, {:error, _}} -> state
+            end
+
+          _ ->
+            unexpected_greeting(state, line)
+        end
+
+      {:ok, _run_effects} ->
+        unexpected_greeting(state, line)
+
+      {:error, _} ->
+        state
+    end
+  end
+
+  defp connection_effect(:receive_line, state, line),
+    do: state |> run_event(line) |> track_retries()
+
+  defp connection_effect(:retry_pending, state, _payload) do
+    state.conversation.runs
+    |> Enum.sort()
+    |> Enum.flat_map(fn {_, record} -> Enum.map(record["outbox"], & &1["id"]) end)
+    |> Enum.reduce_while(state, fn id, state ->
+      case run_event(state, {:retry, id}) do
+        %{child: nil} = state -> {:halt, state}
+        state -> {:cont, state}
+      end
+    end)
+    |> track_retries()
+  end
+
+  defp connection_effect(:reset_delay, state, _payload), do: %{state | delay: state.initial_delay}
+
+  defp connection_effect(:reconnect, state, _payload) do
+    close(state)
+    cancel(state.retry)
+    ref = state.timer.(state.delay, self(), :reconnect)
+
+    %{
+      state
+      | child: nil,
+        reconnect: ref,
+        retry: nil,
+        delay: min(state.delay * 2, state.ceiling),
+        fragment: {0, []},
+        line_number: 0
+    }
+  end
+
+  defp unexpected_greeting(state, line) do
+    effect = problem(:invalid, "Docket must send hello before run frames.", line: line)
+    notify(state, numbered(state, effect))
+    state
+  end
+
+  defp track_retries(%{child: nil} = state), do: state
+
+  defp track_retries(state) do
+    pending? = Enum.any?(state.conversation.runs, fn {_, run} -> run["outbox"] != [] end)
+
+    case {pending?, state.retry} do
+      {true, nil} ->
+        %{state | retry: state.timer.(state.retry_interval, self(), :retry)}
+
+      {false, ref} ->
+        cancel(ref)
+        %{state | retry: nil}
+
+      {true, _ref} ->
+        state
+    end
+  end
+
+  defp cancel(nil), do: :ok
+  defp cancel(ref), do: Process.cancel_timer(ref)
+
+  defp run_event(state, event), do: state |> apply_event(event) |> elem(0)
+
+  defp apply_event(state, event) do
+    with {:ok, result} <- step(state, event, %{}),
+         {:ok, result} <- decide_offer(state, event, result) do
+      commit(state, result, event)
+    else
+      {:error, _problem} = error -> {state, error}
+    end
+  end
+
+  # Preview the pure result to consult the handler only for a genuinely new,
+  # valid offer. :offer is a decision; :start is the saved, committed effect.
+  defp decide_offer(state, line, {_, _, effects} = result) do
+    case List.keyfind(effects, :start, 0) do
+      {:start, offer} ->
+        case notify(state, {:offer, offer}) do
+          {:ok, :accept} -> {:ok, result}
+          {:ok, _} -> decline(state, line)
+          :error -> {:error, issue(:unavailable, "The offer handler failed.")}
+        end
+
+      nil ->
+        {:ok, result}
+    end
+  end
+
+  defp decline(state, line) do
+    with {:ok, id} <- allocate_id(state) do
+      step(state, line, %{
+        decline: %{id: id, outcome: "failed", summary: "No Foreman handler accepted the run."}
+      })
+    end
+  end
+
+  defp allocate_id(state) do
+    case FrameIds.next(state.folder) do
+      {:ok, _id} = success ->
+        success
+
+      {:error, reason} ->
+        problem =
+          issue(:unavailable, "Could not reserve a frame id.",
+            operation: :reserve_id,
+            reason: reason
+          )
+
+        notify(state, {:problem, problem})
+        {:error, problem}
+    end
+  end
+
+  defp step(state, event, context) do
+    {:ok, Connect.step(state.conversation, event, context)}
+  rescue
+    error ->
+      Logger.error("Docket conversation step raised #{inspect(error.__struct__)}")
+      {:error, issue(:unavailable, "Could not process the Docket event.")}
+  end
+
+  defp commit(state, {next, lines, effects}, event \\ nil) do
+    effects = if is_binary(event), do: Enum.map(effects, &numbered(state, &1)), else: effects
+    {writes, remaining} = Enum.split_with(effects, &match?({:persist, _}, &1))
+
+    case persist(state.folder, writes) do
+      :ok ->
+        state = %{state | conversation: next}
+        written = write(state, lines)
+
+        Enum.each(remaining, fn effect ->
+          if effect != :close_connection, do: notify(state, effect)
+        end)
+
+        state =
+          if :close_connection in remaining or written != :ok,
+            do: transition(state, :lost),
+            else: state
+
+        case {written, List.keyfind(remaining, :problem, 0)} do
+          {{:error, _} = failure, _} -> {state, failure}
+          {:ok, {:problem, issue}} -> {state, {:error, issue}}
+          {:ok, nil} -> {state, :ok}
+        end
+
+      {:error, run, reason} ->
+        {:problem, issue} =
+          problem(:unavailable, "Could not save the run.",
+            operation: :persist,
+            run: run,
+            reason: reason
+          )
+
+        notify(state, {:problem, issue})
+        {state, {:error, issue}}
+    end
+  end
+
+  defp persist(folder, writes) do
+    Enum.reduce_while(writes, :ok, fn {:persist, record}, :ok ->
+      case Runs.put(folder, record) do
+        :ok -> {:cont, :ok}
+        {:error, reason} -> {:halt, {:error, record["run"], reason}}
+      end
+    end)
+  end
+
+  defp write(state, lines) do
+    Enum.reduce_while(lines, :ok, fn line, :ok ->
+      case state.transport.write(state.child, [line, "\n"]) do
+        :ok ->
+          {:cont, :ok}
+
+        {:error, reason} ->
+          {:problem, issue} =
+            problem(:unavailable, "Could not write to the Docket child.",
+              operation: :write,
+              reason: reason
+            )
+
+          notify(state, {:problem, issue})
+          {:halt, {:error, issue}}
+      end
+    end)
+  end
+
+  defp problem(code, message, details), do: {:problem, issue(code, message, details)}
+  defp issue(code, message, details \\ []), do: Map.new([code: code, message: message] ++ details)
+
+  defp numbered(state, {:problem, %{code: :invalid} = issue}),
+    do: {:problem, Map.put(issue, :line_number, state.line_number)}
+
+  defp numbered(_state, effect), do: effect
+
+  defp notify(%{handler: nil}, _effect), do: {:ok, nil}
+
+  defp notify(%{handler: {handler, argument}}, effect) do
+    {:ok, handler.handle(effect, argument)}
+  rescue
+    error ->
+      Logger.error("Docket effect handler raised #{inspect(error.__struct__)}")
+      :error
+  end
+
+  defp close(%{child: nil}), do: :ok
+  defp close(state), do: state.transport.close(state.child)
+end

@@ -1,47 +1,44 @@
 ## Summary
 
-Second slice of the new runner (fm-2hj): foreman speaks docket's connection format and remembers its runs across a restart. It starts no agent, opens no terminal and merges nothing: effects come back as data for a later slice to carry out. The old runner is untouched.
+Third slice of the new runner (fm-2hj): the process that holds the connection to docket. Nothing starts it yet, so foreman still starts no agent and merges nothing. The old runner is untouched.
 
 ```text
-Foreman.Connect.step(state, line from docket | local request, context)
-  -> {new state, lines to send, effects}
-     check the line against docket's schema (vendored from docket PR 656)
-     look up the run, step its life table, name what to do
-       start    -> ack, {:start, offer}      (or decline with stopped/failed)
-       answer   -> ack, {:answer, frame}     (applied once, even if redelivered)
-       stop     -> ack, {:stop, frame}
-       refusal  -> stop repeating the frame, record the code on the run
-     {:persist, record} comes first; the caller saves before sending
-
-Foreman.Runs.open(folder) / put(folder, record)
-  one file per run, written to a temp file, synced, renamed
-  an unreadable file is reported by name and skipped
+Foreman.Connect.Session (not started by anything yet)
+  open the runs folder, start the child: docket connect
+  send hello, wait for docket's hello, then replay what was never acknowledged
+  for each line from docket
+    Foreman.Connect.step
+    save every changed run          (a failed save sends nothing, acknowledges nothing)
+    adopt the new state, write the lines, hand the other effects to the handler
+  child exits -> runs untouched, start it again after a growing delay (250 ms to 30 s)
+  unacknowledged frame -> repeated every 5 s until docket acknowledges or refuses it
+  a start is accepted only if the handler says so; otherwise declined with failed
 ```
 
-Rules held in the table (`lib/foreman/connect/run_life.ex`):
+Two fixes to slice 2's code from its review:
 
-- `done` is refused unless the run is at a factory exit with no unmerged commits and no open pull request.
-- An agent may ask `question` or `pictures` and finish only with `done`. Only foreman asks `merge` or sends `merged`, `stopped` or `failed`.
-- A stage the factory does not allow next is refused, and the allowed ones are named.
+- A local request that reuses an id still in the outbox is refused instead of queued twice.
+- A `merged` finish is refused unless the last answer was `approved` or `merged` for that same commit.
 
 ## Evidence
 
-- **Before:** foreman has no code for docket's connection.
-  **After:** `mix test test/foreman/connect_test.exs test/foreman/connect_conversations_test.exs test/foreman/runs_test.exs`: 24 tests, 0 failures, each seen failing first. The three conversations docket recorded are replayed line by line, including a lost acknowledgement across a restart of the real store.
-- `mix precommit` passed on `e819427`, first run.
-- The vendored schema and conversations are byte-identical to docket commit `bae8a014` (`cmp`), and the installed docket's `docket connect --schema` prints the same schema.
-- Nothing to try: no command or screen changes in this slice.
-- Not verified: a live `docket connect`, starting an agent, power loss, two writers on one store.
-- Known next step: docket's next schema (docket-583) moves the connection to version 2 and lets foreman refuse a line. This slice is on version 1 and logs a bad line without answering it.
+- **Before:** nothing in foreman can hold docket's connection.
+  **After:** `mix test` on the five connection test files: 43 tests, 0 failures, each new test seen failing first. Docket's three recorded conversations run end to end through the session with the store reopened between connections. No test waits on real time.
+- Moving the write ahead of the save made the "failed save sends nothing" test fail, and restoring the order made it pass.
+- The real child-program transport is exercised against `head -n 1`.
+- `mix precommit` passed on `84e9ae1` when run with `--max-cases 1`. The first parallel run had one failure in an existing slice 1 test that shares Mix's build lock with another test; that flake is older than this change.
+- Nothing to try: no command or screen changes, and nothing starts the session.
+- Not verified: a live `docket connect`, starting an agent, a merge, power loss, two writers on one runs folder, a child that never reads its input.
+- Still on connection version 1. Docket's merged version 2 (with foreman's refusals) is the next slice and must land before foreman connects to a real docket.
 
 ## Merge Danger
 
 **Door:** two-way
 
-New, separate modules, tests and two vendored files. Nothing calls them yet. Reverting removes them.
+New modules and tests, plus two small guards in code that nothing calls yet. Reverting removes them.
 
 **Blast Radius:** none
 
-No existing module, command or dependency changes.
+Not in the supervisor, the release commands or any mix task.
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)

@@ -57,6 +57,7 @@ defmodule Foreman.Connect do
   def step(state, {:send, origin, frame}, context) when origin in [:foreman, :agent] do
     with {:ok, _line} <- Wire.encode(frame, state.schemas),
          {:ok, event} <- request_event(frame),
+         nil <- pending(state, frame["id"]),
          {:ok, record} <- Map.fetch(state.runs, frame["run"]) do
       payload = %{
         frame: frame,
@@ -67,8 +68,19 @@ defmodule Foreman.Connect do
 
       send_event(state, record, event, payload)
     else
-      :invalid -> problem(state, :invalid, "The requested frame is not valid.", frame: frame)
-      :error -> problem(state, :unknown_run, "Foreman does not hold this run.", frame: frame)
+      :invalid ->
+        problem(state, :invalid, "The requested frame is not valid.", frame: frame)
+
+      :error ->
+        problem(state, :unknown_run, "Foreman does not hold this run.", frame: frame)
+
+      {_, _} ->
+        problem(
+          state,
+          :invalid,
+          "This frame id is already in the outbox. Retry the pending frame instead.",
+          frame: frame
+        )
     end
   end
 
@@ -107,6 +119,14 @@ defmodule Foreman.Connect do
 
       {_, [foreman_only_finish: nil]} ->
         problem(state, :not_allowed, "An agent may only send a done finish.",
+          frame: payload.frame
+        )
+
+      {_, [blocked_merge: nil]} ->
+        problem(
+          state,
+          :not_allowed,
+          "Merged requires an approved or already merged answer for that commit.",
           frame: payload.frame
         )
 
