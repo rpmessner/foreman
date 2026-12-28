@@ -11,6 +11,7 @@ stateDiagram-v2
     offered --> offered: finish [agent_only_done?] / foreman_only_finish()
     offered --> finished: finish [can_decline_offer?] / record_finish()
     finishable --> finished: finish [can_finish?] / record_finish()
+    offered --> offered: recover_workspace / interrupt_start()
     state "finishable: working, waiting, stopping" as finishable
     state "moving: offered, working" as moving
     state "stoppable: offered, working, waiting" as stoppable

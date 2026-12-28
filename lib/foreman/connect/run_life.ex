@@ -16,6 +16,7 @@ defmodule Foreman.Connect.RunLife do
   event(:answer)
   event(:stop)
   event(:finish)
+  event(:recover_workspace)
 
   guard(:declined?)
   guard(:allowed_stage?)
@@ -39,7 +40,9 @@ defmodule Foreman.Connect.RunLife do
     :record_finish,
     :blocked_merge,
     :blocked_finish,
-    :foreman_only_finish
+    :foreman_only_finish,
+    :interrupt_start,
+    :end_workspace
   ])
 
   transition(:start, from: :unseen, to: :finished, guard: :declined?, do: [decline: nil])
@@ -116,6 +119,17 @@ defmodule Foreman.Connect.RunLife do
   transition(:finish, from: :finishable, to: :stay, do: [blocked_finish: nil])
   invalid(:finish, from: :any)
 
+  transition(:recover_workspace, from: :offered, to: :stay, do: [interrupt_start: nil])
+
+  transition(:recover_workspace,
+    from: [:stopping, :finished],
+    to: :stay,
+    do: [end_workspace: nil]
+  )
+
+  ignore(:recover_workspace, from: [:working, :waiting])
+  invalid(:recover_workspace, from: :unseen)
+
   def allowed_ask?(_record, %{origin: :foreman}), do: true
 
   def allowed_ask?(_record, %{origin: :agent, frame: %{"kind" => kind}}),
@@ -162,6 +176,13 @@ defmodule Foreman.Connect.RunLife do
   end
 
   def can_finish?(_data, _payload), do: true
+
+  def allowed_stage?(%{"status" => "offered", "launch" => _}, %{
+        origin: :foreman,
+        context: %{started_workspace: _},
+        frame: %{"stage" => ["start"]}
+      }),
+      do: true
 
   def allowed_stage?(_data, %{frame: %{"stage" => path}, allowed: allowed}), do: path in allowed
 

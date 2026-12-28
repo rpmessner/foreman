@@ -1,0 +1,280 @@
+defmodule Foreman.Connect.Runner do
+  @moduledoc false
+
+  alias Foreman.{Connect.Blueprint, Connect.RunnerCommands, Runs}
+
+  @default_agent {"pi", ["--model", "openai-codex/gpt-6.2-sol"]}
+  @origin "refs/remotes/origin/main"
+
+  def prepare(opts, factory, offer) do
+    with {:ok, checkout} <- checkout(offer["checkout"]),
+         {:ok, stage, worker} <- Blueprint.entry(factory),
+         {:ok, command} <- agent_command(opts, factory.manifest, worker.frontmatter),
+         {:ok, _} <-
+           run(opts, checkout, "git", [
+             "fetch",
+             "--no-tags",
+             "origin",
+             "+refs/heads/main:#{@origin}"
+           ]),
+         {:ok, output} <-
+           run(opts, checkout, "git", ["rev-parse", "--verify", "#{@origin}^{commit}"]) do
+      slug =
+        offer["ticket"]
+        |> String.downcase()
+        |> String.replace(~r/[^a-z0-9-]+/, "-")
+        |> String.slice(0, 12)
+
+      nonce = Base.encode16(:crypto.strong_rand_bytes(8), case: :lower)
+      name = "#{slug}-#{nonce}"
+
+      workspace = %{
+        "worktree" => Path.join(checkout <> "-worktrees", name),
+        "branch" => "feat/#{name}",
+        "base_commit" => String.trim(output),
+        "terminals" => []
+      }
+
+      if Runs.valid_workspace?(workspace) do
+        launch = %{"checkout" => checkout, "name" => name, "workspace" => workspace}
+
+        {:ok, launch,
+         {command, prompt(factory, offer, checkout, workspace, stage, worker), stage}}
+      else
+        {:error, "Git did not return a commit for origin/main."}
+      end
+    end
+  end
+
+  def launch(opts, launch, offer, {{program, args}, prompt, stage}, permit_terminal) do
+    %{"checkout" => checkout, "name" => name, "workspace" => workspace} = launch
+    %{"worktree" => path, "branch" => branch, "base_commit" => pin} = workspace
+
+    with {:tree, {:ok, _}} <-
+           {:tree, run(opts, checkout, "git", ["worktree", "add", "-b", branch, path, pin])},
+         {:permit, :ok} <- {:permit, permit_terminal.()},
+         {:ok, output} <-
+           command(
+             opts,
+             checkout,
+             "hc",
+             [
+               "run",
+               "--json",
+               "--bg",
+               "--no-parent",
+               "--no-notify",
+               "--name",
+               name,
+               "--cwd",
+               path
+             ] ++
+               labels(name, offer["ticket"], opts) ++ ["--", program | args] ++ [prompt]
+           ),
+         {:ok, %{"address" => terminal, "state" => "live", "name" => ^name, "cwd" => ^path}} <-
+           JSON.decode(output),
+         true <- local_terminal?(terminal) do
+      {:ok, %{workspace | "terminals" => [terminal]}, stage}
+    else
+      {:tree, {:error, reason}} ->
+        {:error, reason}
+
+      {:permit, {:error, reason}} ->
+        {:error, "Could not authorize terminal startup: #{inspect(reason)}."}
+
+      {:error, :enoent, _} ->
+        {:error, "Could not find hc.", :no_terminal}
+
+      {:error, status, output} ->
+        failure("hc run", status, output)
+
+      _ ->
+        {:error, "Herdr did not return a live local terminal."}
+    end
+  end
+
+  def rollback(opts, %{"checkout" => repo, "name" => name, "workspace" => workspace}, terminal?) do
+    path = workspace["worktree"]
+    branch = "refs/heads/" <> workspace["branch"]
+
+    with :ok <- if(terminal?, do: end_attempt(opts, repo, name, path), else: :ok),
+         {:ok, listing} <- run(opts, repo, "git", ["worktree", "list", "--porcelain", "-z"]),
+         :ok <- remove_tree(opts, repo, path, branch, listing),
+         {:ok, refs} <- run(opts, repo, "git", ["for-each-ref", "--format=%(refname)", branch]),
+         :ok <- remove_branch(opts, repo, branch, workspace["base_commit"], refs) do
+      # The daemon may have accepted the launch before the hc client died.
+      # Check again after removing its cwd, which also prevents any later spawn.
+      if terminal?, do: end_attempt(opts, repo, name, path), else: :ok
+    end
+  end
+
+  # An unsuccessful hc run may have registered a terminal. Require the token,
+  # name and cwd before killing a terminal not yet in the workspace snapshot.
+  defp end_attempt(opts, repo, name, path) do
+    with {:ok, output} <-
+           run(opts, repo, "hc", ["ls", "--json", "--label", "foreman.launch=#{name}"]),
+         {:ok, %{"terminals" => entries}} when is_list(entries) <- JSON.decode(output) do
+      terminals =
+        for %{"name" => ^name, "cwd" => ^path, "address" => terminal} <- entries, do: terminal
+
+      end_terminals(opts, terminals, repo)
+    else
+      {:error, reason} when is_binary(reason) -> {:error, reason}
+      _ -> {:error, "Could not read Herdr's terminal list."}
+    end
+  end
+
+  def end_terminals(opts, terminals, cwd) do
+    Enum.reduce_while(terminals, :ok, fn terminal, :ok ->
+      case end_terminal(opts, terminal, cwd) do
+        :ok -> {:cont, :ok}
+        error -> {:halt, error}
+      end
+    end)
+  end
+
+  defp end_terminal(opts, terminal, cwd) do
+    if local_terminal?(terminal) do
+      case command(opts, cwd, "hc", ["kill", "--json", terminal]) do
+        {:ok, _} ->
+          :ok
+
+        {:error, status, output} when status in [3, 11] ->
+          case JSON.decode(output) do
+            {:ok, %{"error" => %{"kind" => kind}}} when kind in ["not_found", "finished"] -> :ok
+            _ -> failure("hc kill", status, output)
+          end
+
+        {:error, status, output} ->
+          failure("hc kill", status, output)
+      end
+    else
+      {:error, "Not a local Herdr terminal: #{inspect(terminal)}."}
+    end
+  end
+
+  defp local_terminal?(address),
+    do: is_binary(address) and Regex.match?(~r/\At[a-z0-9]+\z/, address)
+
+  defp remove_tree(opts, repo, path, branch, listing) do
+    entries = String.split(listing, <<0, 0>>, trim: true)
+
+    case Enum.find(entries, &String.starts_with?(&1, "worktree #{path}\0")) do
+      nil ->
+        # The path is unique to the persisted attempt. A dying Git can leave
+        # it behind before its worktree registration is visible.
+        case File.rm_rf(path) do
+          {:ok, _} -> :ok
+          {:error, reason, _} -> {:error, "Could not remove partial worktree: #{reason}."}
+        end
+
+      entry ->
+        if "branch #{branch}" in String.split(entry, <<0>>) do
+          result(run(opts, repo, "git", ["worktree", "remove", "--force", path]))
+        else
+          {:error, "Worktree #{path} no longer belongs to the launch branch."}
+        end
+    end
+  end
+
+  defp remove_branch(opts, repo, branch, pin, refs) do
+    if branch in String.split(refs, "\n", trim: true),
+      do: result(run(opts, repo, "git", ["update-ref", "-d", branch, pin])),
+      else: :ok
+  end
+
+  defp result({:ok, _}), do: :ok
+  defp result(error), do: error
+
+  defp checkout(path) do
+    if Path.type(path) == :absolute and path != "/" and not String.contains?(path, <<0>>),
+      do: {:ok, Path.expand(path)},
+      else: {:error, "The offered checkout must be an absolute repository path."}
+  end
+
+  defp labels(name, ticket, opts) do
+    (Keyword.get(opts, :labels, []) ++
+       ["ticket=#{ticket}", "herdr.space=#{name}", "foreman.launch=#{name}"])
+    |> Enum.flat_map(&["--label", &1])
+  end
+
+  defp agent_command(opts, manifest, fields) do
+    {default_program, default_args} = Keyword.get(opts, :agent_command, @default_agent)
+    defaults = manifest["workerDefaults"] || manifest["agentDefaults"] || %{}
+    inherited = defaults["harness"] || %{}
+    overrides = fields["harness"] || %{}
+    harness = Map.merge(inherited, Map.reject(overrides, fn {_, value} -> is_nil(value) end))
+    model = fields["model"] || harness["model"] || defaults["model"]
+
+    case {harness["type"], model} do
+      {nil, nil} ->
+        {:ok, {default_program, default_args}}
+
+      {nil, model} ->
+        {:ok, {default_program, replace_model(default_args, model)}}
+
+      {"pi", model} ->
+        {:ok, {"pi", replace_model([], model || "openai-codex/gpt-6.2-sol")}}
+
+      {type, model} when type in ["claude", "claude-code"] ->
+        {:ok, {"claude", replace_model([], model || "sonnet")}}
+
+      {type, _} ->
+        {:error, "Cannot start a worker with harness #{inspect(type)}."}
+    end
+  end
+
+  defp replace_model(["--model", _ | rest], ""), do: rest
+  defp replace_model(["--model", _ | rest], model), do: ["--model", model | rest]
+  defp replace_model([arg | rest], model), do: [arg | replace_model(rest, model)]
+  defp replace_model([], ""), do: []
+  defp replace_model([], model), do: ["--model", model]
+
+  defp prompt(factory, offer, checkout, workspace, stage, worker) do
+    """
+    Foreman run #{offer["run"]}: #{offer["ticket"]} — #{offer["title"]}
+    Project: #{offer["project"]}
+    Checkout: #{checkout}
+    Worktree: #{workspace["worktree"]}
+    Branch: #{workspace["branch"]} (base #{workspace["base_commit"]})
+    Initial stage: #{if stage == [], do: "root", else: Enum.join(stage, "/")}
+
+    Worker instructions:
+    #{String.trim(worker.prompt)}
+
+    Factory blueprint (stage routes, ownership and gates):
+    #{JSON.encode!(factory.manifest["blueprint"])}
+
+    Ticket:
+    #{offer["body"]}
+
+    Manage this run from this terminal with `foreman stage <stage/path>`,
+    `foreman ask question '<question>'` or `foreman ask pictures <choices.json>`,
+    and `foreman done '<summary>'` for work that needs no merge.
+    Foreman records the initial stage at launch. Do not use docket directly,
+    start child agents yourself, or merge from this terminal. Child runs and
+    merge approval are not wired up yet; do not bypass a missing gate.
+    """
+  end
+
+  defp run(opts, cwd, program, args) do
+    case command(opts, cwd, program, args) do
+      {:ok, _} = ok -> ok
+      {:error, status, output} -> failure("#{program} #{hd(args)}", status, output)
+    end
+  end
+
+  defp command(opts, cwd, program, args) do
+    {module, arg} = Keyword.get(opts, :commands, {RunnerCommands.System, nil})
+    module.run(arg, program, args, cwd)
+  end
+
+  defp failure(command, status, output) do
+    detail =
+      if String.valid?(output),
+        do: output |> String.trim() |> String.slice(0, 300),
+        else: "non-UTF-8 output"
+
+    {:error, String.trim("#{command} failed (#{status}). #{detail}")}
+  end
+end

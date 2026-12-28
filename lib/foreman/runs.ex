@@ -111,6 +111,14 @@ defmodule Foreman.Runs do
 
   def valid_workspace?(_), do: false
 
+  defp valid_record?(%{"claim" => id, "workspace" => _} = record, schemas) when is_binary(id),
+    do: String.valid?(id) and valid_record?(Map.delete(record, "claim"), schemas)
+
+  defp valid_record?(%{"launch" => launch} = record, schemas),
+    do:
+      not Map.has_key?(record, "workspace") and valid_launch?(launch) and
+        valid_record?(Map.delete(record, "launch"), schemas)
+
   defp valid_record?(%{"workspace" => workspace} = record, schemas),
     do: valid_workspace?(workspace) and valid_record?(Map.delete(record, "workspace"), schemas)
 
@@ -136,6 +144,21 @@ defmodule Foreman.Runs do
   end
 
   defp valid_record?(_record, _schemas), do: false
+
+  defp valid_launch?(%{"terminal_requested" => true} = launch),
+    do: valid_launch?(Map.delete(launch, "terminal_requested"))
+
+  defp valid_launch?(%{"checkout" => checkout, "name" => name, "workspace" => workspace} = launch)
+       when map_size(launch) == 3 and is_binary(checkout) and is_binary(name) do
+    String.valid?(checkout) and Path.type(checkout) == :absolute and
+      not String.contains?(checkout, <<0>>) and
+      Regex.match?(~r/\A[a-z0-9-]{1,12}-[0-9a-f]{16}\z/, name) and
+      valid_workspace?(workspace) and workspace["terminals"] == [] and
+      workspace["branch"] == "feat/#{name}" and
+      workspace["worktree"] == Path.join(checkout <> "-worktrees", name)
+  end
+
+  defp valid_launch?(_), do: false
 
   defp strings?(list),
     do: is_list(list) and Enum.all?(list, &(is_binary(&1) and String.valid?(&1)))

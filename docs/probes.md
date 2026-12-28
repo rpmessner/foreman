@@ -110,3 +110,9 @@ ticket
 ```
 
 Conclusion: `--children-of <runner>` selects direct children, and `--label ticket=<id>` narrows the snapshot and live events to one exact ticket. For a stream across tickets, use the child filter and check for a `ticket` label in the runner.
+
+## Launch and recovery by label
+
+`hc run --json --bg --no-parent --name <name> --cwd <path> --label scratch=1 -- <program> <args>` returned a JSON object with `address`, `state: "live"`, `name` and `cwd`. Arguments containing spaces and semicolons arrived unchanged. A missing executable returned `spawn_failed` and no terminal address.
+
+`hc ls --json --label foreman.launch=<token>` returned matching live terminals with their names and launch directories, but without their labels. Do not use `--all` here: it also returned finished terminals that did not match the label. `hc kill --json <address>` returned `state: "finished"` and `reason: "killed"`.

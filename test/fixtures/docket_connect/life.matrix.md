@@ -7,6 +7,7 @@
 | unseen | answer | invalid |  |
 | unseen | stop | invalid |  |
 | unseen | finish | invalid |  |
+| unseen | recover_workspace | invalid |  |
 | offered | start | invalid |  |
 | offered | progress [allowed_stage?] | -> working | record_stage() |
 | offered | progress | stay | name_allowed_stages() |
@@ -16,6 +17,7 @@
 | offered | finish [agent_only_done?] | stay | foreman_only_finish() |
 | offered | finish [can_decline_offer?] | -> finished | record_finish() |
 | offered | finish | invalid |  |
+| offered | recover_workspace | stay | interrupt_start() |
 | working | start | invalid |  |
 | working | progress [allowed_stage?] | -> working | record_stage() |
 | working | progress | stay | name_allowed_stages() |
@@ -27,6 +29,7 @@
 | working | finish [unapproved_merge?] | stay | blocked_merge() |
 | working | finish [can_finish?] | -> finished | record_finish() |
 | working | finish | stay | blocked_finish() |
+| working | recover_workspace | ignored |  |
 | waiting | start | invalid |  |
 | waiting | progress | invalid |  |
 | waiting | ask | invalid |  |
@@ -37,6 +40,7 @@
 | waiting | finish [unapproved_merge?] | stay | blocked_merge() |
 | waiting | finish [can_finish?] | -> finished | record_finish() |
 | waiting | finish | stay | blocked_finish() |
+| waiting | recover_workspace | ignored |  |
 | stopping | start | invalid |  |
 | stopping | progress | invalid |  |
 | stopping | ask | invalid |  |
@@ -46,9 +50,11 @@
 | stopping | finish [unapproved_merge?] | stay | blocked_merge() |
 | stopping | finish [can_finish?] | -> finished | record_finish() |
 | stopping | finish | stay | blocked_finish() |
+| stopping | recover_workspace | stay | end_workspace() |
 | finished | start | invalid |  |
 | finished | progress | invalid |  |
 | finished | ask | invalid |  |
 | finished | answer | invalid |  |
 | finished | stop | invalid |  |
 | finished | finish | invalid |  |
+| finished | recover_workspace | stay | end_workspace() |
