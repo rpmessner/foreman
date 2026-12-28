@@ -32,7 +32,7 @@ defmodule Foreman.Connect.PortTransport do
 
   @impl true
   def write(child, bytes) do
-    if Port.command(child, bytes, [:nosuspend]), do: :ok, else: {:error, :busy}
+    if Port.command(child, bytes), do: :ok, else: {:error, :closed}
   rescue
     ArgumentError -> {:error, :closed}
   end
