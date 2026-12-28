@@ -1,0 +1,358 @@
+defmodule Foreman.Connect do
+  @moduledoc """
+  Pure docket conversation. `step/3` returns `{next, lines, effects}`.
+
+  Before using `next` or sending any returned line, the caller commits the
+  `{:persist, record}` effects with `Foreman.Runs.put/2`. If a write fails, keep
+  the old state and do not send. Other effects are instructions or diagnostics,
+  not operations this module performs. Returned lines do not contain newlines.
+
+  Local data requests carry a frame id unique to this sender across reconnects.
+  The caller also assigns distinct ask ids within a run. Use `{:retry, id}` to
+  repeat an outstanding frame, not a new local request with the same id.
+  """
+
+  alias Foreman.Connect.{Blueprint, RunLife, Wire}
+
+  @doc "Uses one caller-selected default factory and the records read from the run store."
+  def new(factory, runs \\ %{}), do: %{factory: factory, runs: runs, schemas: Wire.build()}
+
+  @doc """
+  Steps an incoming JSON line, `:hello` to begin a connection, `{:retry, id}`,
+  or `{:send, :agent | :foreman, frame}` for a local progress, ask or finish.
+
+  Context may supply `%{decline: %{id: id, outcome: outcome, summary: summary}}`
+  for a start that cannot be accepted. A `done` request needs both context
+  facts `unmerged_commits?: false` and `open_pull_request?: false`.
+  """
+  def step(state, event, context \\ %{})
+
+  def step(state, :hello, _context) do
+    hello = %{
+      "type" => "hello",
+      "version" => Wire.version(),
+      "runs" => Enum.sort(Map.keys(state.runs))
+    }
+
+    emit(state, [hello], [])
+  end
+
+  def step(state, line, context) when is_binary(line) do
+    case Wire.decode(line, state.schemas) do
+      {:ok, frame} ->
+        receive_frame(state, frame, line, context)
+
+      :invalid ->
+        problem(state, :invalid, "The docket line is not a valid connection frame.", line: line)
+    end
+  end
+
+  def step(state, {:retry, id}, _context) do
+    case pending(state, id) do
+      {_, frame} -> emit(state, [frame], [])
+      nil -> {state, [], []}
+    end
+  end
+
+  def step(state, {:send, origin, frame}, context) when origin in [:foreman, :agent] do
+    with {:ok, _line} <- Wire.encode(frame, state.schemas),
+         {:ok, event} <- request_event(frame),
+         {:ok, record} <- Map.fetch(state.runs, frame["run"]) do
+      payload = %{
+        frame: frame,
+        origin: origin,
+        context: context,
+        allowed: Blueprint.next(state.factory, record["stage"])
+      }
+
+      send_event(state, record, event, payload)
+    else
+      :invalid -> problem(state, :invalid, "The requested frame is not valid.", frame: frame)
+      :error -> problem(state, :unknown_run, "Foreman does not hold this run.", frame: frame)
+    end
+  end
+
+  defp request_event(%{"type" => "progress"}), do: {:ok, :progress}
+  defp request_event(%{"type" => "ask"}), do: {:ok, :ask}
+  defp request_event(%{"type" => "finish"}), do: {:ok, :finish}
+  defp request_event(_frame), do: :invalid
+
+  defp send_event(state, record, event, payload) do
+    case transition(record, event, payload) do
+      {next, [record_stage: nil]} ->
+        send_record(state, %{record | "stage" => payload.frame["stage"]}, next, payload.frame)
+
+      {_, [name_allowed_stages: nil]} ->
+        allowed = Enum.reject(payload.allowed, &(&1 == :end))
+        names = Enum.map_join(allowed, ", ", &Enum.join(&1, "/"))
+
+        message =
+          if names == "", do: "No stage is allowed next.", else: "Allowed next stages: #{names}."
+
+        problem(state, :not_allowed, message, allowed: allowed)
+
+      {next, [open_ask: nil]} ->
+        frame = payload.frame
+        pin = if frame["kind"] == "merge", do: frame["content"]["commit"]
+        ask = %{"kind" => frame["kind"], "commit" => pin}
+        send_record(state, put_in(record["asks"][frame["ask"]], ask), next, frame)
+
+      {_, [blocked_ask: nil]} ->
+        problem(state, :not_allowed, "Only foreman can ask for merge approval.",
+          frame: payload.frame
+        )
+
+      {next, [record_finish: nil]} ->
+        send_record(state, finish_record(record, payload.frame), next, payload.frame)
+
+      {_, [foreman_only_finish: nil]} ->
+        problem(state, :not_allowed, "An agent may only send a done finish.",
+          frame: payload.frame
+        )
+
+      {_, [blocked_finish: nil]} ->
+        problem(
+          state,
+          :not_allowed,
+          "Done requires a factory exit, no unmerged commits and no open pull request.",
+          frame: payload.frame
+        )
+
+      {:error, _} ->
+        problem(state, :out_of_date, "This event is not available in the run's current state.",
+          frame: payload.frame
+        )
+    end
+  end
+
+  defp transition(record, event, payload) do
+    status = Enum.find(RunLife.__fsm__(:states), &(Atom.to_string(&1) == record["status"]))
+    RunLife.step(status, {event, payload}, record)
+  end
+
+  defp send_record(state, record, next, frame) do
+    save(state, enqueue(record, next, frame), [frame], [])
+  end
+
+  defp enqueue(record, next, frame) do
+    %{record | "status" => Atom.to_string(next), "outbox" => record["outbox"] ++ [frame]}
+  end
+
+  defp finish_record(record, frame) do
+    %{record | "last_outcome" => Map.take(frame, ~w(type outcome summary commit)), "asks" => %{}}
+  end
+
+  defp receive_frame(state, %{"type" => "hello", "version" => version}, line, _context) do
+    if version == Wire.version() do
+      frames = state.runs |> Enum.sort() |> Enum.flat_map(fn {_, record} -> record["outbox"] end)
+      emit(state, frames, [])
+    else
+      {state, [],
+       [
+         problem_effect(:out_of_date, "Docket sent an unsupported connection version.",
+           line: line
+         ),
+         :close_connection
+       ]}
+    end
+  end
+
+  defp receive_frame(
+         state,
+         %{"type" => "start", "id" => id, "run" => run} = offer,
+         _line,
+         context
+       ) do
+    cond do
+      handled?(state, id) -> emit(state, [ack(id)], [])
+      Map.has_key?(state.runs, run) -> emit(state, [ack(id)], [])
+      true -> start(state, offer, Map.get(context, :decline))
+    end
+  end
+
+  defp receive_frame(state, %{"type" => "ack", "id" => id}, _line, _context) do
+    acknowledge_outgoing(state, id, [])
+  end
+
+  defp receive_frame(state, %{"type" => "refusal"} = frame, _line, _context) do
+    case frame["id"] do
+      nil -> {state, [], [{:grant_diagnostic, frame}]}
+      id -> refuse_outgoing(state, id, frame)
+    end
+  end
+
+  defp receive_frame(state, %{"type" => type, "id" => id, "run" => run} = frame, _line, _context)
+       when type in ["answer", "stop"] do
+    reply = ack(id)
+
+    case Map.fetch(state.runs, run) do
+      {:ok, record} ->
+        if handled?(state, id) do
+          emit(state, [reply], [])
+        else
+          next = %{record | "handled" => [id | record["handled"]]}
+          receive_event(state, next, incoming_event(type), frame, reply)
+        end
+
+      :error ->
+        emit(state, [reply], [])
+    end
+  end
+
+  defp incoming_event("answer"), do: :answer
+  defp incoming_event("stop"), do: :stop
+
+  defp receive_event(state, record, event, frame, reply) do
+    case transition(record, event, %{frame: frame}) do
+      {next, [deliver_answer: nil]} ->
+        {_, asks} = Map.pop(record["asks"], frame["ask"])
+        outcome = Map.take(frame, ~w(type ask outcome commit text option))
+
+        updated = %{
+          record
+          | "status" => Atom.to_string(next),
+            "asks" => asks,
+            "last_outcome" => outcome
+        }
+
+        save(state, updated, [reply], [{:answer, frame}])
+
+      {next, [stop_run: nil]} ->
+        updated = %{record | "status" => Atom.to_string(next), "asks" => %{}}
+        save(state, updated, [reply], [{:stop, frame}])
+
+      {_, [stale_answer: nil]} ->
+        discard(state, record, frame, reply, "The answer does not match an open ask and its pin.")
+
+      {:error, _} ->
+        discard(state, record, frame, reply, "The run is not waiting for this event.")
+    end
+  end
+
+  defp discard(state, record, frame, reply, message) do
+    save(state, record, [reply], [problem_effect(:out_of_date, message, frame: frame)])
+  end
+
+  defp refuse_outgoing(state, id, frame) do
+    case {frame["code"], pending(state, id)} do
+      {"unavailable", {_, sent}} ->
+        {state, [], [{:refusal, frame, sent}]}
+
+      {_, {record, sent}} ->
+        refusal = %{"code" => frame["code"], "id" => id, "type" => sent["type"]}
+        recorded = %{record | "refusals" => [refusal | record["refusals"]]}
+        remove_pending(state, recorded, id, [{:refusal, frame, sent}])
+
+      {_, nil} ->
+        if recorded_refusal?(state, id) do
+          {state, [], []}
+        else
+          {state, [], [{:refusal, frame, nil}]}
+        end
+    end
+  end
+
+  defp recorded_refusal?(state, id) do
+    Enum.any?(state.runs, fn {_, record} -> Enum.any?(record["refusals"], &(&1["id"] == id)) end)
+  end
+
+  defp acknowledge_outgoing(state, id, effects) do
+    case pending(state, id) do
+      {record, _} -> remove_pending(state, record, id, effects)
+      nil -> {state, [], effects}
+    end
+  end
+
+  defp pending(state, id) do
+    Enum.find_value(state.runs, fn {_, record} ->
+      case Enum.find(record["outbox"], &(&1["id"] == id)) do
+        nil -> nil
+        sent -> {record, sent}
+      end
+    end)
+  end
+
+  defp remove_pending(state, record, id, effects) do
+    updated = %{record | "outbox" => Enum.reject(record["outbox"], &(&1["id"] == id))}
+    save(state, updated, [], effects)
+  end
+
+  defp start(state, offer, decision) do
+    record = %{
+      "run" => offer["run"],
+      "ticket" => offer["ticket"],
+      "stage" => [],
+      "status" => "offered",
+      "asks" => %{},
+      "handled" => [offer["id"]],
+      "outbox" => [],
+      "last_outcome" => nil,
+      "refusals" => []
+    }
+
+    with {:ok, decline} <- decline_frame(state, offer["run"], decision) do
+      reply = ack(offer["id"])
+
+      case RunLife.step(:unseen, {:start, %{decline: decline}}, record) do
+        {:offered, [accept: nil]} ->
+          save(state, record, [reply], [{:start, offer}])
+
+        {:finished, [decline: nil]} ->
+          record = record |> finish_record(decline) |> enqueue(:finished, decline)
+          save(state, record, [reply, decline], [])
+      end
+    else
+      :invalid ->
+        problem(state, :invalid, "A declined offer needs a stopped or failed finish.",
+          decision: decision
+        )
+    end
+  end
+
+  defp decline_frame(_state, _run, nil), do: {:ok, nil}
+
+  defp decline_frame(state, run, %{id: id, outcome: outcome, summary: summary})
+       when outcome in ~w(stopped failed) do
+    frame = %{
+      "type" => "finish",
+      "id" => id,
+      "run" => run,
+      "outcome" => outcome,
+      "summary" => summary,
+      "commit" => nil
+    }
+
+    case Wire.encode(frame, state.schemas) do
+      {:ok, _} -> {:ok, frame}
+      :invalid -> :invalid
+    end
+  end
+
+  defp decline_frame(_state, _run, _decision), do: :invalid
+
+  defp handled?(state, id), do: Enum.any?(state.runs, fn {_, run} -> id in run["handled"] end)
+
+  defp ack(id), do: %{"type" => "ack", "id" => id}
+
+  defp save(state, record, frames, effects) do
+    next = put_in(state.runs[record["run"]], record)
+    emit(next, frames, [{:persist, record} | effects])
+  end
+
+  defp emit(state, frames, effects) do
+    lines =
+      Enum.map(frames, fn frame ->
+        {:ok, line} = Wire.encode(frame, state.schemas)
+        line
+      end)
+
+    {state, lines, effects}
+  end
+
+  defp problem(state, code, message, details) do
+    {state, [], [problem_effect(code, message, details)]}
+  end
+
+  defp problem_effect(code, message, details),
+    do: {:problem, Map.new([code: code, message: message] ++ details)}
+end
