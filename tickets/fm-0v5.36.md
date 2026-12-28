@@ -2,7 +2,7 @@
 id: fm-0v5.36
 title: "Runner regates a stale approval and merges"
 type: feature
-status: in_progress
+status: closed
 priority: 0
 parent: fm-0v5
 blocked_by: ["fm-0v5.35"]
@@ -11,9 +11,9 @@ supersedes: []
 discovered_from: null
 labels: []
 created: 2026-12-26
-closed: null
-close_reason: null
-stage: "review"
+closed: 2026-12-26
+close_reason: "Merged as PR 43. mix precommit passed in the publish gate on the merged pin bump (350 tests). Runner tests cover: stale refusal regates once then merges; failed regate returns to review; second stale refusal holds; other refusals hold; watch replays. Not verified: a real stale approval in a live driven project."
+stage: "end"
 ---
 
 ## For you
