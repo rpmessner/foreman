@@ -26,10 +26,10 @@ defmodule Foreman.RunsTest do
     assert {:ok, [_, _]} = File.ls(folder)
     reopened = Connect.new(factory, records)
     assert {^reopened, [hello], []} = Connect.step(reopened, :hello)
-    assert JSON.decode!(hello) == %{"type" => "hello", "version" => 1, "runs" => [run, "run/2"]}
+    assert JSON.decode!(hello) == %{"type" => "hello", "version" => 2, "runs" => [run, "run/2"]}
     assert {^reopened, [^ack], []} = Connect.step(reopened, offer)
-    reply = ~s({"type":"hello","version":1,"runs":[]})
-    assert {^reopened, [^progress], []} = Connect.step(reopened, reply)
+    reply = ~s({"type":"hello","version":2,"runs":[]})
+    assert {%{runs: ^records}, [^progress], []} = Connect.step(reopened, reply)
   end
 
   @tag :tmp_dir
@@ -98,8 +98,8 @@ defmodule Foreman.RunsTest do
     reopened = Connect.new(factory, reopened_records)
     assert {^reopened, [], []} = Connect.step(reopened, JSON.encode!(permanent))
 
-    assert {^reopened, [], []} =
-             Connect.step(reopened, ~s({"type":"hello","version":1,"runs":[]}))
+    assert {%{runs: ^reopened_records}, [], []} =
+             Connect.step(reopened, ~s({"type":"hello","version":2,"runs":[]}))
   end
 
   defp offer(run, id) do

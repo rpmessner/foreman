@@ -67,6 +67,26 @@ defmodule Foreman.ConnectConversationsTest do
            )
   end
 
+  test "replays the recorded refusals by line, by id, and for a newer hello" do
+    s = session(working("run-1"))
+
+    replayed =
+      replay(41..43, s, %{
+        41 => {:with_facts, "{", %{line_number: 2}},
+        42 => {:with_facts, ~s({"type":"start","id":"d-2"}), %{line_number: 3}},
+        43 => ~s({"type":"hello","version":3,"runs":[]})
+      })
+
+    assert [
+             {:problem, %{code: :invalid}},
+             {:problem, %{code: :invalid}},
+             {:problem, %{code: :out_of_date}},
+             :close_connection
+           ] = replayed.effects
+
+    assert replayed.state.runs == s.state.runs
+  end
+
   defp replay(range, session, drivers) do
     final =
       @fixture
@@ -169,7 +189,7 @@ defmodule Foreman.ConnectConversationsTest do
 
   defp working(run) do
     s = session(Connect.new(factory()))
-    s = advance(s, ~s({"type":"hello","version":1,"runs":[]}))
+    s = advance(s, ~s({"type":"hello","version":2,"runs":[]}))
 
     s =
       advance(

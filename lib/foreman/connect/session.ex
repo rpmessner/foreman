@@ -181,7 +181,7 @@ defmodule Foreman.Connect.Session do
 
   defp append(_fragment, _bytes), do: :overlong
 
-  defp finish_line(:overlong), do: :overlong
+  defp finish_line(:overlong), do: {:overlong, @line_limit}
   defp finish_line({_size, parts}), do: parts |> Enum.reverse() |> IO.iodata_to_binary()
 
   defp transition(state, event, payload \\ nil) do
@@ -190,16 +190,6 @@ defmodule Foreman.Connect.Session do
   end
 
   defp connection_effect(:send_hello, state, _payload), do: run_event(state, :hello)
-
-  defp connection_effect(effect, state, :overlong)
-       when effect in [:read_greeting, :receive_line] do
-    notify(
-      state,
-      numbered(state, problem(:invalid, "A Docket line exceeded #{@line_limit} bytes.", []))
-    )
-
-    state
-  end
 
   defp connection_effect(:read_greeting, state, line) do
     case step(state, line, %{}) do
@@ -340,6 +330,11 @@ defmodule Foreman.Connect.Session do
   end
 
   defp step(state, event, context) do
+    context =
+      if incoming_line?(event),
+        do: Map.put(context, :line_number, state.line_number),
+        else: context
+
     {:ok, Connect.step(state.conversation, event, context)}
   rescue
     error ->
@@ -348,7 +343,7 @@ defmodule Foreman.Connect.Session do
   end
 
   defp commit(state, {next, lines, effects}, event \\ nil) do
-    effects = if is_binary(event), do: Enum.map(effects, &numbered(state, &1)), else: effects
+    effects = if incoming_line?(event), do: Enum.map(effects, &numbered(state, &1)), else: effects
     {writes, remaining} = Enum.split_with(effects, &match?({:persist, _}, &1))
 
     case persist(state.folder, writes) do
@@ -414,6 +409,9 @@ defmodule Foreman.Connect.Session do
 
   defp problem(code, message, details), do: {:problem, issue(code, message, details)}
   defp issue(code, message, details \\ []), do: Map.new([code: code, message: message] ++ details)
+
+  defp incoming_line?({:overlong, _limit}), do: true
+  defp incoming_line?(event), do: is_binary(event)
 
   defp numbered(state, {:problem, %{code: :invalid} = issue}),
     do: {:problem, Map.put(issue, :line_number, state.line_number)}
