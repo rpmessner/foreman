@@ -253,6 +253,62 @@ defmodule Foreman.ConnectTest do
     assert {^next, [], []} = Connect.step(next, ~s({"type":"ack","id":"f-1"}))
   end
 
+  test "random repeats of handled docket frames do not affect the lifecycle" do
+    :rand.seed(:exsss, {2, 9, 7})
+    question = ask("question", %{"title" => "Source", "text" => "Which?"})
+    answer = answer("answered", nil) |> Map.put("option", "Handbook") |> JSON.encode!()
+    stop = ~s({"type":"stop","id":"d-3","run":"run-1","reason":"Owner request."})
+
+    finish = %{
+      "type" => "finish",
+      "id" => "f-3",
+      "run" => "run-1",
+      "outcome" => "stopped",
+      "summary" => "Stopped."
+    }
+
+    script = [
+      start_line(),
+      {:send, :agent, progress("f-1", ["research", "sources"])},
+      {:send, :agent, question},
+      answer,
+      stop,
+      {:send, :foreman, finish}
+    ]
+
+    for _ <- 1..12 do
+      {finished, _} =
+        Enum.reduce(script, {Connect.new(factory()), []}, fn event, {state, handled} ->
+          {next, [line], [{:persist, _} | _]} = Connect.step(state, event)
+          handled = if is_binary(event), do: [{event, line} | handled], else: handled
+
+          for {prior, ack} <- Enum.take_random(handled, Enum.random(0..length(handled))) do
+            assert {^next, [^ack], []} = Connect.step(next, prior)
+          end
+
+          {next, handled}
+        end)
+
+      assert {^finished, [], [{:problem, %{code: :out_of_date}}]} =
+               Connect.step(finished, {:send, :agent, progress("f-4", ["review"])})
+    end
+  end
+
+  test "the shared default factory can be supplied directly from FactorySpec.load" do
+    folder = Path.expand("../fixtures/ofs/gated", __DIR__)
+    assert {:ok, loaded} = Foreman.FactorySpec.load(folder)
+    state = offered(loaded)
+
+    assert {^state, [], [{:problem, %{allowed: [["spec"]]}}]} =
+             Connect.step(state, {:send, :agent, progress("f-1", ["handoff"])})
+
+    assert {working, [_], [{:persist, _}]} =
+             Connect.step(state, {:send, :agent, progress("f-1", ["spec"])})
+
+    assert {_, [_], [{:persist, %{"stage" => ["handoff"]}}]} =
+             Connect.step(working, {:send, :agent, progress("f-2", ["handoff"])})
+  end
+
   defp waiting(origin, kind, content) do
     {waiting, [_], [{:persist, _}]} = Connect.step(working(), {:send, origin, ask(kind, content)})
     waiting
