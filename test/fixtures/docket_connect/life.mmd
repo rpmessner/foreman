@@ -1,0 +1,16 @@
+stateDiagram-v2
+    [*] --> unseen
+    unseen --> finished: start [declined?] / decline()
+    unseen --> offered: start / accept()
+    moving --> working: progress [allowed_stage?] / record_stage()
+    working --> waiting: ask [allowed_ask?] / open_ask()
+    working --> working: ask / blocked_ask()
+    waiting --> working: answer [matching_answer?] / deliver_answer()
+    waiting --> waiting: answer / stale_answer()
+    stoppable --> stopping: stop / stop_run()
+    offered --> offered: finish [agent_only_done?] / foreman_only_finish()
+    offered --> finished: finish [can_decline_offer?] / record_finish()
+    finishable --> finished: finish [can_finish?] / record_finish()
+    state "finishable: working, waiting, stopping" as finishable
+    state "moving: offered, working" as moving
+    state "stoppable: offered, working, waiting" as stoppable

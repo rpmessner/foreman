@@ -1,0 +1,146 @@
+defmodule Foreman.Connect.RunLife do
+  @moduledoc false
+  use Foreman.Fsm
+
+  initial(:unseen)
+  state(:unseen)
+  state(:offered)
+  state(:working)
+  state(:waiting)
+  state(:stopping)
+  state(:finished)
+
+  event(:start)
+  event(:progress)
+  event(:ask)
+  event(:answer)
+  event(:stop)
+  event(:finish)
+
+  guard(:declined?)
+  guard(:allowed_stage?)
+  guard(:allowed_ask?)
+  guard(:agent_only_done?)
+  guard(:matching_answer?)
+  guard(:can_decline_offer?)
+  guard(:can_finish?)
+
+  effects([
+    :decline,
+    :accept,
+    :record_stage,
+    :name_allowed_stages,
+    :open_ask,
+    :blocked_ask,
+    :deliver_answer,
+    :stale_answer,
+    :stop_run,
+    :record_finish,
+    :blocked_finish,
+    :foreman_only_finish
+  ])
+
+  transition(:start, from: :unseen, to: :finished, guard: :declined?, do: [decline: nil])
+  transition(:start, from: :unseen, to: :offered, do: [accept: nil])
+  invalid(:start, from: :any)
+
+  group(:moving, [:offered, :working])
+
+  transition(:progress,
+    from: :moving,
+    to: :working,
+    guard: :allowed_stage?,
+    do: [record_stage: nil]
+  )
+
+  transition(:progress, from: :moving, to: :stay, do: [name_allowed_stages: nil])
+  invalid(:progress, from: :any)
+
+  transition(:ask, from: :working, to: :waiting, guard: :allowed_ask?, do: [open_ask: nil])
+  transition(:ask, from: :working, to: :stay, do: [blocked_ask: nil])
+  invalid(:ask, from: :any)
+
+  transition(:answer,
+    from: :waiting,
+    to: :working,
+    guard: :matching_answer?,
+    do: [deliver_answer: nil]
+  )
+
+  transition(:answer, from: :waiting, to: :stay, do: [stale_answer: nil])
+  invalid(:answer, from: :any)
+
+  group(:stoppable, [:offered, :working, :waiting])
+  transition(:stop, from: :stoppable, to: :stopping, do: [stop_run: nil])
+  invalid(:stop, from: :any)
+
+  group(:finishable, [:working, :waiting, :stopping])
+
+  transition(:finish,
+    from: :offered,
+    to: :stay,
+    guard: :agent_only_done?,
+    do: [foreman_only_finish: nil]
+  )
+
+  transition(:finish,
+    from: :finishable,
+    to: :stay,
+    guard: :agent_only_done?,
+    do: [foreman_only_finish: nil]
+  )
+
+  transition(:finish,
+    from: :offered,
+    to: :finished,
+    guard: :can_decline_offer?,
+    do: [record_finish: nil]
+  )
+
+  transition(:finish,
+    from: :finishable,
+    to: :finished,
+    guard: :can_finish?,
+    do: [record_finish: nil]
+  )
+
+  transition(:finish, from: :finishable, to: :stay, do: [blocked_finish: nil])
+  invalid(:finish, from: :any)
+
+  def allowed_ask?(_record, %{origin: :foreman}), do: true
+
+  def allowed_ask?(_record, %{origin: :agent, frame: %{"kind" => kind}}),
+    do: kind in ~w(question pictures)
+
+  def matching_answer?(record, %{frame: %{"ask" => id, "outcome" => outcome} = frame}) do
+    case record["asks"][id] do
+      %{"kind" => "merge", "commit" => pin} when outcome in ~w(approved merged out_of_date) ->
+        frame["commit"] == pin
+
+      %{} ->
+        outcome in ~w(answered withdrawn unanswered)
+
+      nil ->
+        false
+    end
+  end
+
+  def agent_only_done?(_data, %{origin: :agent, frame: %{"outcome" => outcome}}),
+    do: outcome != "done"
+
+  def agent_only_done?(_data, _payload), do: false
+
+  def can_decline_offer?(_data, %{frame: %{"outcome" => outcome}}),
+    do: outcome in ~w(stopped failed)
+
+  def can_finish?(_data, %{frame: %{"outcome" => "done"}, allowed: allowed, context: context}) do
+    match?(%{unmerged_commits?: false, open_pull_request?: false}, context) and :end in allowed
+  end
+
+  def can_finish?(_data, _payload), do: true
+
+  def allowed_stage?(_data, %{frame: %{"stage" => path}, allowed: allowed}), do: path in allowed
+
+  def declined?(_data, %{decline: %{}}), do: true
+  def declined?(_data, _payload), do: false
+end

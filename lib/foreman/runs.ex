@@ -1,0 +1,165 @@
+defmodule Foreman.Runs do
+  @moduledoc "Single-writer, file-backed snapshots of the records returned by `Foreman.Connect`."
+
+  alias Foreman.Connect.Wire
+
+  @doc "Opens or creates a folder, returning records and named read problems. No handle stays open."
+  def open(folder) do
+    with :ok <- File.mkdir_p(folder),
+         {:ok, names} <- File.ls(folder) do
+      schemas = Wire.build()
+
+      {records, problems} =
+        names
+        |> Enum.filter(&String.ends_with?(&1, ".json"))
+        |> Enum.sort()
+        |> Enum.reduce({%{}, []}, fn name, {records, problems} ->
+          case read(folder, name, schemas) do
+            {:ok, record} -> {Map.put(records, record["run"], record), problems}
+            {:error, reason} -> {records, [%{file: name, reason: reason} | problems]}
+          end
+        end)
+
+      {:ok, records, Enum.reverse(problems)}
+    end
+  end
+
+  @doc "Replaces a run's snapshot. An error means the caller must not acknowledge the change."
+  def put(folder, record) do
+    if valid_record?(record, Wire.build()) do
+      destination = Path.join(folder, name(record["run"]))
+
+      temporary =
+        Path.join(
+          folder,
+          ".#{Base.url_encode64(:crypto.strong_rand_bytes(16), padding: false)}.tmp"
+        )
+
+      atomic_write(temporary, destination, JSON.encode!(record))
+    else
+      {:error, :invalid_record}
+    end
+  end
+
+  defp atomic_write(temporary, destination, bytes) do
+    written =
+      File.open(temporary, [:write, :exclusive, :binary, :raw], fn file ->
+        with :ok <- File.chmod(temporary, 0o600),
+             :ok <- :file.write(file, bytes) do
+          :file.sync(file)
+        end
+      end)
+
+    case written do
+      {:ok, :ok} ->
+        case File.rename(temporary, destination) do
+          :ok -> :ok
+          {:error, _} = error -> discard(temporary, error)
+        end
+
+      {:ok, {:error, _} = error} ->
+        discard(temporary, error)
+
+      {:error, _} = error ->
+        error
+    end
+  end
+
+  defp discard(temporary, error) do
+    File.rm(temporary)
+    error
+  end
+
+  defp read(folder, name, schemas) do
+    path = Path.join(folder, name)
+
+    with {:ok, %{type: :regular}} <- File.lstat(path),
+         {:ok, bytes} <- File.read(path),
+         true <- String.valid?(bytes),
+         {:ok, record} <- JSON.decode(bytes),
+         true <- valid_record?(record, schemas),
+         true <- name(record["run"]) == name do
+      {:ok, record}
+    else
+      {:ok, %File.Stat{}} -> {:error, :not_a_regular_file}
+      {:error, reason} when is_atom(reason) -> {:error, reason}
+      _ -> {:error, :invalid_record}
+    end
+  end
+
+  # Run IDs come from the wire, not from the filesystem's filename alphabet.
+  defp name(run), do: Base.encode16(:crypto.hash(:sha256, run), case: :lower) <> ".json"
+
+  defp valid_record?(
+         %{
+           "run" => run,
+           "ticket" => ticket,
+           "stage" => stage,
+           "status" => status,
+           "asks" => asks,
+           "handled" => handled,
+           "outbox" => outbox,
+           "last_outcome" => outcome,
+           "refusals" => refusals
+         } = record,
+         schemas
+       )
+       when map_size(record) == 9 and is_binary(run) and is_binary(ticket) do
+    String.valid?(run) and String.valid?(ticket) and strings?(stage) and strings?(handled) and
+      status in ~w(offered working waiting stopping finished) and valid_asks?(status, asks) and
+      valid_outbox?(outbox, run, schemas) and valid_outcome?(outcome) and
+      valid_refusals?(refusals)
+  end
+
+  defp valid_record?(_record, _schemas), do: false
+
+  defp strings?(list),
+    do: is_list(list) and Enum.all?(list, &(is_binary(&1) and String.valid?(&1)))
+
+  defp valid_asks?("waiting", asks) when is_map(asks) and map_size(asks) == 1 do
+    [{id, ask}] = Map.to_list(asks)
+
+    is_binary(id) and String.valid?(id) and
+      case ask do
+        %{"kind" => "merge", "commit" => pin} -> is_binary(pin) and String.valid?(pin)
+        %{"kind" => kind, "commit" => nil} -> kind in ~w(question pictures)
+        _ -> false
+      end
+  end
+
+  defp valid_asks?(status, asks), do: status != "waiting" and asks == %{}
+
+  defp valid_outbox?(outbox, run, schemas) do
+    is_list(outbox) and
+      Enum.all?(outbox, fn
+        %{"type" => type, "run" => ^run} = frame when type in ~w(progress ask finish) ->
+          match?({:ok, _}, Wire.encode(frame, schemas))
+
+        _ ->
+          false
+      end)
+  end
+
+  defp valid_refusals?(refusals) do
+    is_list(refusals) and
+      Enum.all?(refusals, fn
+        %{"code" => code, "id" => id, "type" => type} ->
+          code in ~w(unknown_run not_allowed out_of_date invalid) and is_binary(id) and
+            String.valid?(id) and type in ~w(progress ask finish)
+
+        _ ->
+          false
+      end)
+  end
+
+  defp valid_outcome?(nil), do: true
+
+  defp valid_outcome?(%{"type" => "answer", "ask" => ask, "outcome" => outcome}) do
+    is_binary(ask) and outcome in ~w(answered approved withdrawn out_of_date merged unanswered)
+  end
+
+  defp valid_outcome?(%{"type" => "finish", "outcome" => outcome}),
+    do: outcome in ~w(merged done stopped failed)
+
+  defp valid_outcome?(_), do: false
+end

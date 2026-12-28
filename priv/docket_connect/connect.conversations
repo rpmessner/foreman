@@ -1,0 +1,38 @@
+# Each frame is prefixed by its sender. Blank lines separate connections.
+# Question, duplicate progress, reconnect before acknowledging the answer.
+foreman {"type":"hello","version":1,"runs":[]}
+docket {"type":"hello","version":1,"runs":[]}
+docket {"type":"start","id":"d-1","run":"run-1","ticket":"demo-1","title":"Research","body":"Find a source.","project":"demo","checkout":"/projects/demo","base_commit":"1111111111111111111111111111111111111111"}
+foreman {"type":"ack","id":"d-1"}
+foreman {"type":"progress","id":"f-1","run":"run-1","stage":["research","sources"],"note":"Reading"}
+docket {"type":"ack","id":"f-1"}
+foreman {"type":"progress","id":"f-1","run":"run-1","stage":["research","sources"],"note":"Reading"}
+docket {"type":"ack","id":"f-1"}
+foreman {"type":"ask","id":"f-2","run":"run-1","ask":"source","kind":"question","content":{"title":"Source","text":"Which source should I use?","options":["Handbook","Manual"]}}
+docket {"type":"ack","id":"f-2"}
+docket {"type":"answer","id":"d-2","run":"run-1","ask":"source","outcome":"answered","text":null,"option":"Handbook","commit":null}
+
+foreman {"type":"hello","version":1,"runs":["run-1"]}
+docket {"type":"hello","version":1,"runs":[{"run":"run-1","ticket":"demo-1","state":"waiting"}]}
+docket {"type":"answer","id":"d-2","run":"run-1","ask":"source","outcome":"answered","text":null,"option":"Handbook","commit":null}
+foreman {"type":"ack","id":"d-2"}
+foreman {"type":"finish","id":"f-3","run":"run-1","outcome":"done","summary":"Read the handbook.","commit":null}
+docket {"type":"ack","id":"f-3"}
+
+# A changed PR head requires a new ask and a new exact-head answer.
+foreman {"type":"ask","id":"f-4","run":"run-2","ask":"merge-1","kind":"merge","content":{"pull":"https://github.com/example/demo/pull/4","commit":"2222222222222222222222222222222222222222"}}
+docket {"type":"ack","id":"f-4"}
+docket {"type":"answer","id":"d-3","run":"run-2","ask":"merge-1","outcome":"out_of_date","text":null,"option":null,"commit":"2222222222222222222222222222222222222222"}
+foreman {"type":"ack","id":"d-3"}
+foreman {"type":"ask","id":"f-5","run":"run-2","ask":"merge-2","kind":"merge","content":{"pull":"https://github.com/example/demo/pull/4","commit":"3333333333333333333333333333333333333333"}}
+docket {"type":"ack","id":"f-5"}
+docket {"type":"answer","id":"d-4","run":"run-2","ask":"merge-2","outcome":"approved","text":null,"option":null,"commit":"3333333333333333333333333333333333333333"}
+foreman {"type":"ack","id":"d-4"}
+
+# Owner stops a run. Unknown runs receive structured refusals.
+docket {"type":"stop","id":"d-5","run":"run-3","reason":"The owner stopped this ticket."}
+foreman {"type":"ack","id":"d-5"}
+foreman {"type":"finish","id":"f-6","run":"run-3","outcome":"stopped","summary":"Stopped by the owner.","commit":null}
+docket {"type":"ack","id":"f-6"}
+foreman {"type":"progress","id":"f-7","run":"missing","stage":["build"],"note":"Starting"}
+docket {"type":"refusal","id":"f-7","code":"unknown_run","message":"No such run."}
