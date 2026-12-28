@@ -1,0 +1,14 @@
+schemaVersion: "0.2.0"
+name: missing-stage
+repositories: [{owner: acme, name: app}]
+workerDefaults: {}
+blueprint:
+  worker: lead
+  start: {to: build}
+  stages:
+    build:
+      worker: lead
+      prompt: Build it.
+      to:
+        - {stage: handoff, when: When someone needs to take over.}
+        - {stage: end, when: When complete.}

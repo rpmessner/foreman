@@ -1,0 +1,7 @@
+schemaVersion: "0.2.0"
+name: invalid-schema
+repositories:
+  - owner: acme
+    name: app
+workerDefaults:
+  model: 12

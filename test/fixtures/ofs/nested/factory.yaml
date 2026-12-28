@@ -1,0 +1,18 @@
+schemaVersion: "0.2.0"
+name: nested
+repositories: [{owner: acme, name: app}]
+workerDefaults: {}
+blueprint:
+  worker: lead
+  start: {to: work}
+  stages:
+    work:
+      worker: builder
+      start: {to: finish}
+      stages:
+        wrap:
+          worker: lead
+          prompt: Report from inside the nested scope.
+          to: finish
+      to: finish
+    finish: {worker: lead, prompt: Done., to: end}
