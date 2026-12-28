@@ -1,7 +1,10 @@
 defmodule Foreman.FactorySpecTest do
   use ExUnit.Case, async: true
 
+  import ExUnit.CaptureIO, only: [with_io: 1, with_io: 2]
+
   alias Foreman.FactorySpec
+  alias Foreman.FactorySpec.Check
 
   @fixtures Path.expand("../fixtures/ofs", __DIR__)
 
@@ -32,7 +35,8 @@ defmodule Foreman.FactorySpecTest do
     assert factory.manifest["blueprint"]["stages"]["spec"]["gates"]["signoff"]["prompt"] ==
              "Review the spec."
 
-    assert {"Factory is valid.\n", 0} = check("gated")
+    assert {0, "Factory is valid.\n"} =
+             with_io(fn -> Check.run([Path.join(@fixtures, "gated")]) end)
   end
 
   test "reports a worker that has no definition" do
@@ -99,8 +103,7 @@ defmodule Foreman.FactorySpecTest do
 
   test "the check command prints every schema and reference problem and exits nonzero" do
     assert {:error, problems} = load("combined")
-    {output, status} = check("combined")
-    assert status == 1
+    assert {1, output} = with_io(:stderr, fn -> Check.run([Path.join(@fixtures, "combined")]) end)
 
     for {file, location} <- [
           {"factory.yaml", "#/extends"},
@@ -263,13 +266,6 @@ defmodule Foreman.FactorySpecTest do
     File.cp_r!(Path.join(@fixtures, name), folder)
     on_exit(fn -> File.rm_rf!(folder) end)
     folder
-  end
-
-  defp check(name) do
-    System.cmd("mix", ["foreman.check", Path.join(@fixtures, name)],
-      stderr_to_stdout: true,
-      env: [{"ERL_FLAGS", "+S 2:2"}, {"MIX_ENV", "test"}]
-    )
   end
 
   defp locations(problems), do: Enum.map(problems, &Map.take(&1, [:file, :location]))

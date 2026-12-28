@@ -3,23 +3,31 @@ defmodule Foreman.FactorySpec.Check do
 
   alias Foreman.FactorySpec
 
-  def main([folder]) do
+  def main(args) do
+    case run(args) do
+      0 -> :ok
+      status -> System.halt(status)
+    end
+  end
+
+  def run([folder]) do
     case FactorySpec.load(folder) do
       {:ok, _factory} ->
         IO.puts("Factory is valid.")
+        0
 
       {:error, problems} ->
         Enum.each(problems, fn %{file: file, location: location, message: message} ->
           IO.puts(:stderr, one_line("#{file}:#{location}: #{message}"))
         end)
 
-        System.halt(1)
+        1
     end
   end
 
-  def main(_args) do
+  def run(_args) do
     IO.puts(:stderr, "Usage: foreman check <factory folder>")
-    System.halt(2)
+    2
   end
 
   defp one_line(text) do
