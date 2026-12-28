@@ -15,12 +15,15 @@ defmodule Foreman.Connect do
   alias Foreman.Connect.{Blueprint, RunLife, Wire}
 
   @doc "Uses one caller-selected default factory and the records read from the run store."
-  def new(factory, runs \\ %{}), do: %{factory: factory, runs: runs, schemas: Wire.build()}
+  def new(factory, runs \\ %{}),
+    do: %{factory: factory, runs: runs, schemas: Wire.build(), peer_version: nil}
 
   @doc """
-  Steps an incoming JSON line, `:hello` to begin a connection, `{:retry, id}`,
-  or `{:send, :agent | :foreman, frame}` for a local progress, ask or finish.
+  Steps an incoming JSON line, `{:overlong, limit}` for a line discarded by the reader,
+  `:hello` to begin a connection, `{:retry, id}`, or
+  `{:send, :agent | :foreman, frame}` for a local progress, ask or finish.
 
+  Incoming lines can carry `:line_number` in context for refusals without an ID.
   Context may supply `%{decline: %{id: id, outcome: outcome, summary: summary}}`
   for a start that cannot be accepted. A `done` request needs both context
   facts `unmerged_commits?: false` and `open_pull_request?: false`.
@@ -34,17 +37,36 @@ defmodule Foreman.Connect do
       "runs" => Enum.sort(Map.keys(state.runs))
     }
 
-    emit(state, [hello], [])
+    emit(%{state | peer_version: nil}, [hello], [])
   end
 
   def step(state, line, context) when is_binary(line) do
     case Wire.decode(line, state.schemas) do
       {:ok, frame} ->
-        receive_frame(state, frame, line, context)
+        receive_frame(state, frame, context)
 
-      :invalid ->
-        problem(state, :invalid, "The docket line is not a valid connection frame.", line: line)
+      {:invalid, reason, id} ->
+        invalid_line(
+          state,
+          context,
+          reason,
+          id,
+          "The docket line is not a valid connection frame.",
+          line: line
+        )
+
+      {:unsupported_version, version} ->
+        emit(state, refusal(version, "unsupported_version", nil, nil), [
+          problem_effect(:out_of_date, "Docket sent an unsupported connection version.",
+            line: line
+          ),
+          :close_connection
+        ])
     end
+  end
+
+  def step(state, {:overlong, limit}, context) do
+    invalid_line(state, context, "unparseable", nil, "A Docket line exceeded #{limit} bytes.", [])
   end
 
   def step(state, {:retry, id}, _context) do
@@ -162,25 +184,14 @@ defmodule Foreman.Connect do
     %{record | "last_outcome" => Map.take(frame, ~w(type outcome summary commit)), "asks" => %{}}
   end
 
-  defp receive_frame(state, %{"type" => "hello", "version" => version}, line, _context) do
-    if version == Wire.version() do
-      frames = state.runs |> Enum.sort() |> Enum.flat_map(fn {_, record} -> record["outbox"] end)
-      emit(state, frames, [])
-    else
-      {state, [],
-       [
-         problem_effect(:out_of_date, "Docket sent an unsupported connection version.",
-           line: line
-         ),
-         :close_connection
-       ]}
-    end
+  defp receive_frame(state, %{"type" => "hello", "version" => version}, _context) do
+    frames = state.runs |> Enum.sort() |> Enum.flat_map(fn {_, record} -> record["outbox"] end)
+    emit(%{state | peer_version: version}, frames, [])
   end
 
   defp receive_frame(
          state,
          %{"type" => "start", "id" => id, "run" => run} = offer,
-         _line,
          context
        ) do
     cond do
@@ -190,18 +201,18 @@ defmodule Foreman.Connect do
     end
   end
 
-  defp receive_frame(state, %{"type" => "ack", "id" => id}, _line, _context) do
+  defp receive_frame(state, %{"type" => "ack", "id" => id}, _context) do
     acknowledge_outgoing(state, id, [])
   end
 
-  defp receive_frame(state, %{"type" => "refusal"} = frame, _line, _context) do
+  defp receive_frame(state, %{"type" => "refusal"} = frame, _context) do
     case frame["id"] do
       nil -> {state, [], [{:grant_diagnostic, frame}]}
       id -> refuse_outgoing(state, id, frame)
     end
   end
 
-  defp receive_frame(state, %{"type" => type, "id" => id, "run" => run} = frame, _line, _context)
+  defp receive_frame(state, %{"type" => type, "id" => id, "run" => run} = frame, _context)
        when type in ["answer", "stop"] do
     reply = ack(id)
 
@@ -368,6 +379,17 @@ defmodule Foreman.Connect do
 
     {state, lines, effects}
   end
+
+  defp invalid_line(state, context, reason, id, message, details) do
+    line = if is_nil(id), do: Map.get(context, :line_number)
+    frames = if id || line, do: refusal(state.peer_version, reason, id, line), else: []
+    emit(state, frames, [problem_effect(:invalid, message, details)])
+  end
+
+  defp refusal(version, reason, id, line) when is_integer(version) and version >= 2,
+    do: [%{"type" => "refusal", "id" => id, "line" => line, "reason" => reason}]
+
+  defp refusal(_version, _reason, _id, _line), do: []
 
   defp problem(state, code, message, details) do
     {state, [], [problem_effect(code, message, details)]}

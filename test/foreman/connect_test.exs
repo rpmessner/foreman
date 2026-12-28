@@ -10,12 +10,42 @@ defmodule Foreman.ConnectTest do
     assert RunLife.matrix() == File.read!(Path.join(fixtures, "life.matrix.md"))
   end
 
-  test "an unsupported hello closes the connection without emitting a wire refusal" do
+  test "a version 1 hello closes the connection without emitting a wire refusal" do
     state = Connect.new(%{manifest: %{}})
-    line = ~s({"type":"hello","version":2,"runs":[]})
+    line = ~s({"type":"hello","version":1,"runs":[]})
 
     assert {^state, [], [{:problem, %{code: :out_of_date, line: ^line}}, :close_connection]} =
              Connect.step(state, line)
+  end
+
+  test "a malformed hello does not establish a peer version" do
+    state = Connect.new(%{manifest: %{}})
+
+    for version <- ["2.0", "4294967296"] do
+      line = ~s({"type":"hello","version":#{version},"runs":[]})
+      assert {^state, [], [{:problem, %{code: :invalid}}]} = Connect.step(state, line)
+    end
+  end
+
+  test "a new hello clears refusal support from the previous connection" do
+    state = Connect.new(%{manifest: %{}})
+    {greeted, [], []} = Connect.step(state, ~s({"type":"hello","version":2,"runs":[]}))
+    invalid = ~s({"type":"stop","id":9})
+
+    assert {^greeted, [line], [{:problem, %{code: :invalid}}]} =
+             Connect.step(greeted, invalid, %{line_number: 2})
+
+    assert JSON.decode!(line) == %{
+             "type" => "refusal",
+             "id" => nil,
+             "line" => 2,
+             "reason" => "schema"
+           }
+
+    assert {reopened, [_hello], []} = Connect.step(greeted, :hello)
+
+    assert {^reopened, [], [{:problem, %{code: :invalid}}]} =
+             Connect.step(reopened, invalid, %{line_number: 1})
   end
 
   test "start is recorded before acknowledging, and a repeated id does not start the run twice" do
@@ -30,7 +60,7 @@ defmodule Foreman.ConnectTest do
     assert {^held, [^ack], []} = Connect.step(held, line)
 
     assert {^held, [hello], []} = Connect.step(held, :hello)
-    assert JSON.decode!(hello) == %{"type" => "hello", "version" => 1, "runs" => ["run-1"]}
+    assert JSON.decode!(hello) == %{"type" => "hello", "version" => 2, "runs" => ["run-1"]}
   end
 
   test "malformed lines become local invalid problems without being acknowledged" do
@@ -207,7 +237,7 @@ defmodule Foreman.ConnectTest do
   test "grant diagnostics with a null id are recorded separately from answers" do
     state = working()
     {state, [], _} = Connect.step(state, ~s({"type":"ack","id":"f-1"}))
-    {^state, [], []} = Connect.step(state, ~s({"type":"hello","version":1,"runs":[]}))
+    {state, [], []} = Connect.step(state, ~s({"type":"hello","version":2,"runs":[]}))
 
     frame = %{
       "type" => "refusal",
@@ -243,9 +273,9 @@ defmodule Foreman.ConnectTest do
   end
 
   test "reconnect resends unacknowledged frames in order without repeating their effects" do
-    hello = ~s({"type":"hello","version":1,"runs":[]})
+    hello = ~s({"type":"hello","version":2,"runs":[]})
     state = waiting(:agent, "question", %{"title" => "Scope", "text" => "Which?"})
-    assert {^state, lines, []} = Connect.step(state, hello)
+    assert {state, lines, []} = Connect.step(state, hello)
     assert Enum.map(lines, &JSON.decode!(&1)["id"]) == ["f-1", "f-2"]
     assert {next, [], [{:persist, _}]} = Connect.step(state, ~s({"type":"ack","id":"f-1"}))
     assert {^next, [ask], []} = Connect.step(next, hello)

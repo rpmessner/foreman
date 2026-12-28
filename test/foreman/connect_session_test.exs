@@ -34,7 +34,7 @@ defmodule Foreman.ConnectSessionTest do
   @tag :tmp_dir
   test "hello is the first line on a new connection", %{tmp_dir: folder} do
     {_, connection} = start_session(folder)
-    expect_frame(connection, %{"type" => "hello", "version" => 1, "runs" => []})
+    expect_frame(connection, %{"type" => "hello", "version" => 2, "runs" => []})
   end
 
   defmodule Handler do
@@ -212,12 +212,19 @@ defmodule Foreman.ConnectSessionTest do
   test "over-long and malformed lines count once each; numbering resets on reconnect",
        %{tmp_dir: folder} do
     {session, child} = start_session_with_hello(folder, handler: {Handler, {self(), :accept}})
+    receive_frame(session, child, %{"type" => "ack", "id" => "unused"})
+    bytes(session, child, "\n")
+    expect_refusal(child, 3)
+    assert_received {:effect, {:problem, %{code: :invalid, line_number: 3, line: ""}}}
+
     bytes(session, child, String.duplicate("x", 1_048_576))
     bytes(session, child, "x")
     refute_received {:effect, _}
     bytes(session, child, "\n{\n")
-    assert_received {:effect, {:problem, %{code: :invalid, line_number: 2}}}
-    assert_received {:effect, {:problem, %{code: :invalid, line_number: 3, line: "{"}}}
+    expect_refusal(child, 4)
+    expect_refusal(child, 5)
+    assert_received {:effect, {:problem, %{code: :invalid, line_number: 4}}}
+    assert_received {:effect, {:problem, %{code: :invalid, line_number: 5, line: "{"}}}
     refute_received {:written, _, _}
 
     exit_child(session, child)
@@ -226,19 +233,34 @@ defmodule Foreman.ConnectSessionTest do
     expect_frame(child, hello([]))
     bytes(session, child, "\n")
     assert_received {:effect, {:problem, %{code: :invalid, line_number: 1, line: ""}}}
+    refute_received {:written, _, _}
+    receive_frame(session, child, hello([]))
+    bytes(session, child, "{\n")
+    expect_refusal(child, 3)
   end
+
+  defp expect_refusal(child, line),
+    do:
+      expect_frame(child, %{
+        "type" => "refusal",
+        "id" => nil,
+        "line" => line,
+        "reason" => "unparseable"
+      })
 
   @tag :tmp_dir
   test "a bad hello closes with backoff and a good hello resets the delay", %{tmp_dir: folder} do
     {session, child} = start_session(folder, reconnect_delay: 5, reconnect_ceiling: 20)
     expect_frame(child, hello([]))
-    receive_frame(session, child, %{hello([]) | "version" => 2})
+    receive_frame(session, child, %{hello([]) | "version" => 1})
     assert_closed(child)
+    refute_received {:written, _, _}
     fire(session, take_timer(:reconnect, 5))
     child = opened()
     expect_frame(child, hello([]))
-    receive_frame(session, child, %{hello([]) | "version" => 2})
+    receive_frame(session, child, %{hello([]) | "version" => 1})
     assert_closed(child)
+    refute_received {:written, _, _}
     fire(session, take_timer(:reconnect, 10))
     child = opened()
     expect_frame(child, hello([]))
@@ -404,6 +426,63 @@ defmodule Foreman.ConnectSessionTest do
   end
 
   @tag :tmp_dir
+  test "replays the recorded refusals without consuming a rejected answer", %{tmp_dir: folder} do
+    {session, child} = start_session_with_hello(folder, handler: {Handler, {self(), :accept}})
+    bytes(session, child, "{\n")
+    expect_frame(child, recorded(41))
+    assert_received {:effect, {:problem, %{code: :invalid, line_number: 2}}}
+
+    receive_frame(session, child, recorded(5))
+    expect_frame(child, recorded(6))
+    progress = %{"type" => "progress", "run" => "run-1", "stage" => [], "note" => "Setup"}
+    assert {:ok, progress_id} = Session.request(session, {:send, :agent, progress})
+    expect_frame(child, Map.put(progress, "id", progress_id))
+    receive_frame(session, child, %{recorded(8) | "id" => progress_id})
+    ask = request_recorded(session, child, :agent, 11)
+    receive_frame(session, child, %{recorded(12) | "id" => ask})
+    assert {:ok, %{"run-1" => %{"status" => "waiting"}} = waiting, []} = Runs.open(folder)
+
+    answer = recorded(13)
+    receive_frame(session, child, %{answer | "outcome" => "future_answer"})
+    expect_frame(child, recorded(42))
+    assert_received {:effect, {:problem, %{code: :invalid}}}
+    refute_received {:effect, {:answer, _}}
+    refute_received {:written, _, _}
+    assert {:ok, ^waiting, []} = Runs.open(folder)
+
+    exit_child(session, child)
+    fire(session, take_timer(:reconnect, 250))
+    child = opened()
+    expect_frame(child, recorded(15))
+    receive_frame(session, child, %{"type" => "hello", "version" => 3})
+    {_observer, connection} = child
+
+    assert_received event
+                    when elem(event, 0) in [:written, :closed] and elem(event, 1) == connection
+
+    assert {:written, ^connection, line} = event
+    assert JSON.decode!(line) == recorded(43)
+    assert_closed(child)
+    assert_received {:effect, {:problem, %{code: :out_of_date}}}
+    assert {:ok, ^waiting, []} = Runs.open(folder)
+
+    fire(session, take_timer(:reconnect, 500))
+    child = opened()
+    expect_frame(child, recorded(15))
+    receive_frame(session, child, recorded(16))
+    receive_frame(session, child, recorded(17))
+    expect_frame(child, recorded(18))
+    assert_received {:effect, {:answer, ^answer}}
+    assert {:ok, %{"run-1" => %{"status" => "working", "asks" => asks}}, []} = Runs.open(folder)
+    assert asks == %{}
+
+    receive_frame(session, child, recorded(17))
+    expect_frame(child, recorded(18))
+    refute_received {:effect, {:answer, _}}
+    refute_received {:written, _, _}
+  end
+
+  @tag :tmp_dir
   test "the port writes newline-terminated UTF-8 and notices the child exit", %{tmp_dir: folder} do
     # head echoes exactly one line and exits. Foreman's hello with known run IDs
     # is intentionally invalid as Docket's echo: its runs must be objects.
@@ -496,7 +575,7 @@ defmodule Foreman.ConnectSessionTest do
     factory
   end
 
-  defp hello(runs), do: %{"type" => "hello", "version" => 1, "runs" => runs}
+  defp hello(runs), do: %{"type" => "hello", "version" => 2, "runs" => runs}
 
   defp seed_run(folder, run) do
     state = Foreman.Connect.new(%{manifest: %{}})
