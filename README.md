@@ -20,14 +20,21 @@ Press Ctrl-C or send `SIGTERM` to stop Foreman. Agents stay open in Herdr. Run t
 
 No file is required. The factory defaults to `~/dev/utils/skills/factory`. Foreman saves runs under `$XDG_STATE_HOME/foreman-run/runs`, or `~/.local/state/foreman-run/runs` if `XDG_STATE_HOME` is unset.
 
-To change either path, create `$XDG_CONFIG_HOME/foreman-run/settings.json`. If `XDG_CONFIG_HOME` is unset, use `~/.config/foreman-run/settings.json`. Set only the paths you want to change, using absolute paths:
+To change settings, create `$XDG_CONFIG_HOME/foreman-run/settings.json`. If `XDG_CONFIG_HOME` is unset, use `~/.config/foreman-run/settings.json`. Set only the keys you want to change. Use absolute paths for `factory` and `runs`:
 
 ```json
 {
   "factory": "/path/to/factory",
-  "runs": "/path/to/runs"
+  "runs": "/path/to/runs",
+  "agent_args": {
+    "claude": ["--permission-mode", "auto"]
+  }
 }
 ```
+
+Use `agent_args` to set extra arguments for `claude`, `pi`, or both. Foreman passes each string as a separate argument before the prompt, without a shell. Omit `agent_args` to leave both commands and permission modes unchanged. Foreman rejects `--model` and Pi's `--provider`, including their `=value` forms, so the factory keeps choosing the model.
+
+Foreman reads settings when `foreman run` starts. A restart leaves existing agents alone. New agents, including children of existing agents, use the new settings.
 
 Keep the whole runs folder, including `.frame-id`, across restarts. Workers with no model or harness configured use Pi on Sol.
 
@@ -41,4 +48,4 @@ Use the release path in the agent's launch prompt. Agent commands work only from
 - `foreman ask question '<question>'` or `foreman ask pictures <choices.json>` sends a question or picture choices to Docket. Wait for the answer in Herdr.
 - `foreman done '<summary>'` completes a child stage or asks Foreman to finish the run. If the root worker needs a merge, it opens the pull request into `main` first. Foreman checks the branch and asks for approval.
 
-Foreman does not detect dead agent terminals, time out stalled tools, remove worktrees after a merge, or set agent permission modes. Run it where you can see and respond to problems.
+Foreman does not detect dead agent terminals, time out stalled tools, or remove worktrees after a merge. Run it where you can see and respond to problems.
