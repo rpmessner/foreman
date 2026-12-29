@@ -38,7 +38,7 @@ defmodule Foreman.Connect.MergeGate do
   end
 
   def answered(%{"merge" => %{"ask" => ask}} = record, %{"ask" => ask}),
-    do: record |> drop_ask_frame() |> move(:answer)
+    do: record |> remember_approval() |> drop_ask_frame() |> move(:answer)
 
   def answered(record, _frame), do: record
 
@@ -78,8 +78,37 @@ defmodule Foreman.Connect.MergeGate do
 
   def clear(record), do: record |> drop_ask_frame() |> Map.delete("merge")
 
+  def approval_target(record), do: record["merge_approval"]["target"]
+
+  def valid_approval?(%{"target" => target, "answer" => answer} = approval) do
+    map_size(approval) == 2 and Foreman.Connect.PullRequest.valid_target?(target) and
+      covers?(answer, target["commit"])
+  end
+
+  def valid_approval?(_), do: false
+
+  def approved_finish?(record, pin),
+    do: covers?(record["last_outcome"], pin) or covers?(record["merge_approval"]["answer"], pin)
+
+  defp covers?(%{"type" => "answer", "outcome" => outcome, "commit" => pin, "ask" => ask}, pin)
+       when is_binary(pin) and outcome in ~w(approved merged), do: valid_text?(ask)
+
+  defp covers?(_answer, _pin), do: false
+
+  defp remember_approval(%{"merge" => %{"target" => target, "ask" => ask}} = record) do
+    answer = Map.take(record["last_outcome"] || %{}, ~w(type ask outcome commit))
+
+    if match?(%{"ask" => ^ask}, answer) and covers?(answer, target["commit"]) do
+      Map.put(record, "merge_approval", %{"target" => target, "answer" => answer})
+    else
+      record
+    end
+  end
+
+  defp remember_approval(record), do: record
+
   def fail(record, message) do
-    {gate, record} = Map.pop(record, "merge")
+    {gate, record} = record |> remember_approval() |> Map.pop("merge")
     message = String.replace(message, ~r/[[:cntrl:]]+/, " ")
 
     Execution.notice(

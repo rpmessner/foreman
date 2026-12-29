@@ -305,7 +305,7 @@ defmodule Foreman.Connect do
   end
 
   defp finish_record(record, frame) do
-    record = MergeGate.clear(record)
+    record = record |> MergeGate.clear() |> Map.delete("merge_approval")
     %{record | "last_outcome" => Map.take(frame, ~w(type outcome summary commit)), "asks" => %{}}
   end
 

@@ -185,7 +185,7 @@ defmodule Foreman.Connect.RunJobs do
     case record(state, run) do
       %{"merge" => gate, "status" => "stopping"} ->
         case result do
-          :merged -> merge_finish(state, run, gate, "merged")
+          {:merged, pin} -> merge_finish(state, run, gate, pin)
           {:verify_later, reason} -> retry_later(state, run, nil, reason)
           _ -> update_execution(state, run, &MergeGate.clear/1)
         end
@@ -193,8 +193,8 @@ defmodule Foreman.Connect.RunJobs do
       %{"merge" => gate, "status" => "working"} ->
         case result do
           {:ask, target} -> ask_merge(state, run, target)
-          :done -> merge_finish(state, run, gate, "done")
-          :merged -> merge_finish(state, run, gate, "merged")
+          :done -> merge_finish(state, run, gate, nil)
+          {:merged, pin} -> merge_finish(state, run, gate, pin)
           :defer -> reconcile(state, run)
           {:verify_later, reason} -> retry_later(state, run, nil, reason)
           {:error, reason} -> update_execution(state, run, &MergeGate.fail(&1, reason))
@@ -216,21 +216,19 @@ defmodule Foreman.Connect.RunJobs do
     merge_request(state, run, frame, %{merge_target: target})
   end
 
-  defp merge_finish(state, run, gate, outcome) do
+  defp merge_finish(state, run, gate, pin) do
     frame = %{
       "type" => "finish",
       "run" => run,
-      "outcome" => outcome,
+      "outcome" => if(pin, do: "merged", else: "done"),
       "summary" => gate["summary"]
     }
 
-    {frame, context} =
-      case outcome do
-        "merged" -> {Map.put(frame, "commit", gate["target"]["commit"]), %{}}
-        "done" -> {frame, %{unmerged_commits?: false, open_pull_request?: false}}
-      end
-
-    merge_request(state, run, frame, context)
+    if pin do
+      merge_request(state, run, Map.put(frame, "commit", pin), %{})
+    else
+      merge_request(state, run, frame, %{unmerged_commits?: false, open_pull_request?: false})
+    end
   end
 
   defp merge_request(state, run, frame, context) do
@@ -289,20 +287,24 @@ defmodule Foreman.Connect.RunJobs do
     session = self()
     workspace = record["workspace"]
     target = record["merge"]["target"]
+    delay = state.retry_interval
     cmd = &Runner.run(state.runner, workspace["worktree"], &1, &2)
 
     job(state, run, :merge_gate, fn ->
       case action do
         :discover_pull ->
-          PullRequest.discover(cmd, workspace)
+          case MergeGate.approval_target(record) do
+            nil -> PullRequest.discover(cmd, workspace)
+            previous -> PullRequest.resume(cmd, workspace, previous, delay)
+          end
 
         :check_answer ->
-          PullRequest.check(cmd, workspace["branch"], target, record["last_outcome"], fn ->
+          PullRequest.check(cmd, workspace["branch"], target, record["last_outcome"], delay, fn ->
             GenServer.call(session, {:permit_merge, run}, :infinity)
           end)
 
         :verify_dispatch ->
-          PullRequest.verify(cmd, workspace["branch"], target)
+          PullRequest.verify(cmd, workspace["branch"], target, delay)
       end
     end)
   end

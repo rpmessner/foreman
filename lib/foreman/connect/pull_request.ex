@@ -6,8 +6,12 @@ defmodule Foreman.Connect.PullRequest do
   @slug ~r/\A[A-Za-z0-9][A-Za-z0-9-]*\/(?!\.{1,2}\z)[A-Za-z0-9_.-]+\z/
   @repository ~r/\A(?:https:\/\/github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)([^\s]+)\z/
   @fields "number,url,state,baseRefName,headRefName,headRefOid,isCrossRepository,mergeCommit"
+  @readback_attempts 3
+  @pending_readback "GitHub did not yet confirm a merge of the approved head. Check the pull request and run `foreman done` again."
 
-  def discover(run, workspace) do
+  def discover(run, workspace), do: discover(run, workspace, false)
+
+  defp discover(run, workspace, previously_approved?) do
     %{"branch" => branch, "base_commit" => base} = workspace
 
     with {:ok, remote} <- run.("git", ["config", "--local", "--get-all", "remote.origin.url"]),
@@ -27,17 +31,51 @@ defmodule Foreman.Connect.PullRequest do
            ]),
          {:ok, target} <- select(pulls, repo, branch) do
       case target do
-        nil -> no_pull(run, branch, base)
-        target -> ready(run, branch, target)
+        nil when not previously_approved? ->
+          no_pull(run, branch, base)
+
+        nil ->
+          {:error,
+           "The approved pull request closed without a merge. Open a new pull request for this branch."}
+
+        target ->
+          ready(run, branch, target)
       end
     end
   end
 
-  def check(run, branch, target, answer, permit) do
+  def resume(run, workspace, target, delay) do
+    branch = workspace["branch"]
+
+    case view(run, branch, target) do
+      {:ok, ^target, "MERGED"} ->
+        {:merged, target["commit"]}
+
+      {:ok, ^target, :unconfirmed} ->
+        retry_pending(run, branch, target, delay, @readback_attempts)
+
+      {:ok, current, "OPEN"} ->
+        ready(run, branch, current)
+
+      {:ok, _, "CLOSED"} ->
+        discover(run, workspace, true)
+
+      {:ok, _, _} ->
+        {:error, "GitHub did not confirm a merge of the approved head."}
+
+      {:error, _} = error ->
+        error
+    end
+  end
+
+  def check(run, branch, target, answer, delay, permit) do
     case answer["outcome"] do
-      outcome when outcome in ~w(approved out_of_date merged) ->
+      "merged" ->
+        verify(run, branch, target, delay)
+
+      outcome when outcome in ~w(approved out_of_date) ->
         with {:ok, current, state} <- view(run, branch, target) do
-          check_head(run, branch, target, current, state, outcome, permit)
+          check_head(run, branch, target, current, state, outcome, delay, permit)
         end
 
       outcome ->
@@ -45,28 +83,54 @@ defmodule Foreman.Connect.PullRequest do
     end
   end
 
-  def verify(run, branch, target) do
+  # A successful write, or a crash after granting permission to write, can
+  # be followed by a stale read. Retry reads only. An unknown write might
+  # never have happened, so return control after two delayed reads.
+  def verify(run, branch, target, delay),
+    do: verify(run, branch, target, delay, @readback_attempts)
+
+  defp verify(run, branch, target, delay, attempts) do
     case view(run, branch, target) do
-      {:ok, ^target, "MERGED"} -> :merged
-      {:ok, _, _} -> {:error, "GitHub did not confirm a merge of the approved head."}
-      {:error, reason} -> {:verify_later, reason}
+      {:ok, ^target, "MERGED"} ->
+        {:merged, target["commit"]}
+
+      {:ok, ^target, state} when state in ["OPEN", :unconfirmed] ->
+        retry_pending(run, branch, target, delay, attempts)
+
+      {:error, reason} ->
+        retry_readback(run, branch, target, delay, attempts, reason)
+
+      {:ok, _, _} ->
+        {:error, "GitHub did not confirm a merge of the approved head."}
     end
   end
 
-  defp check_head(_run, _branch, target, target, "MERGED", outcome, _permit)
-       when outcome in ~w(approved merged), do: :merged
+  defp retry_pending(run, branch, target, delay, attempts),
+    do: retry_readback(run, branch, target, delay, attempts, @pending_readback)
 
-  defp check_head(run, branch, target, current, "OPEN", outcome, permit) do
+  defp retry_readback(_run, _branch, _target, _delay, 1, reason), do: {:error, reason}
+
+  defp retry_readback(run, branch, target, delay, attempts, _reason) do
+    receive do
+    after
+      delay -> verify(run, branch, target, delay, attempts - 1)
+    end
+  end
+
+  defp check_head(_run, _branch, target, target, "MERGED", "approved", _delay, _permit),
+    do: {:merged, target["commit"]}
+
+  defp check_head(run, branch, target, target, :unconfirmed, "approved", delay, _permit),
+    do: retry_pending(run, branch, target, delay, @readback_attempts)
+
+  defp check_head(run, branch, target, current, "OPEN", outcome, delay, permit) do
     cond do
-      outcome == "merged" ->
-        {:error, "Docket reported a merge, but GitHub did not confirm it."}
-
       current != target ->
         ready(run, branch, current)
 
       outcome == "approved" ->
         with {:ask, ^target} <- ready(run, branch, target), :ok <- permit.() do
-          merge(run, branch, target)
+          merge(run, branch, target, delay)
         end
 
       true ->
@@ -74,10 +138,10 @@ defmodule Foreman.Connect.PullRequest do
     end
   end
 
-  defp check_head(_run, _branch, _target, _current, _state, _outcome, _permit),
+  defp check_head(_run, _branch, _target, _current, _state, _outcome, _delay, _permit),
     do: {:error, "GitHub did not confirm an open pull request or a merge of the approved head."}
 
-  defp merge(run, branch, target) do
+  defp merge(run, branch, target, delay) do
     # `gh pr merge` can enqueue even without --auto: in cli/cli's
     # shouldAddToMergeQueue branch, `payload.auto = true`. The direct merge
     # endpoint checks sha at the write and cannot enable auto-merge.
@@ -94,7 +158,7 @@ defmodule Foreman.Connect.PullRequest do
              "-f",
              "merge_method=merge"
            ]) do
-      verify(run, branch, target)
+      verify(run, branch, target, delay)
     end
   end
 
