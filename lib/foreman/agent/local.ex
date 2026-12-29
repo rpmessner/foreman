@@ -12,7 +12,7 @@ defmodule Foreman.Agent.Local do
     packet_size: 1_048_576,
     send_timeout: 2_000
   ]
-  @filename ~r/\Aagent-[0-9a-f]{16}\.sock\z/
+  @filename ~r/\Aagent-(?:run|[0-9a-f]{16})\.sock\z/
   @unavailable "Foreman is not running."
   @no_reply "Foreman did not confirm the request."
 
@@ -43,9 +43,9 @@ defmodule Foreman.Agent.Local do
     Process.flag(:trap_exit, true)
     session = Keyword.fetch!(opts, :session)
     facts = Keyword.get(opts, :branch_facts, BranchFacts.GitHub)
-    name = "agent-#{Base.encode16(:crypto.strong_rand_bytes(8), case: :lower)}.sock"
 
     with {:ok, directory} <- private_directory(Keyword.get(opts, :namespace, namespace()), true),
+         {:ok, name} <- socket_name(directory, opts[:singleton]),
          {:ok, listener} <-
            :gen_tcp.listen(0, [{:ifaddr, address(directory, name)} | @socket_opts]) do
       monitor = Process.monitor(session)
@@ -71,6 +71,21 @@ defmodule Foreman.Agent.Local do
     File.rm(path)
     :ok
   end
+
+  # `foreman run` holds the machine lock before binding this path, so any
+  # file left here by a process that did not shut down is stale.
+  defp socket_name(directory, true) do
+    name = "agent-run.sock"
+
+    case File.rm(Path.join(directory, name)) do
+      :ok -> {:ok, name}
+      {:error, :enoent} -> {:ok, name}
+      {:error, _} = error -> error
+    end
+  end
+
+  defp socket_name(_directory, _),
+    do: {:ok, "agent-#{Base.encode16(:crypto.strong_rand_bytes(8), case: :lower)}.sock"}
 
   defp private_directory(namespace, create?) do
     with {:ok, suffix} <- directory_suffix(namespace),

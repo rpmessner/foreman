@@ -40,8 +40,16 @@ defmodule Foreman.Connect.Runner do
 
         {:ok, launch,
          {command,
-          prompt(factory, offer, checkout, workspace, stage, worker, root_role(factory, stage)),
-          stage}}
+          prompt(
+            opts,
+            factory,
+            offer,
+            checkout,
+            workspace,
+            stage,
+            worker,
+            root_role(factory, stage)
+          ), stage}}
       else
         {:error, "Git did not return a commit for origin/main."}
       end
@@ -101,7 +109,7 @@ defmodule Foreman.Connect.Runner do
         offer["ticket"],
         parent["terminal"],
         invocation,
-        prompt(factory, offer, checkout, workspace, child["path"], worker, :child)
+        prompt(opts, factory, offer, checkout, workspace, child["path"], worker, :child)
       )
     else
       nil -> {:error, "The child worker is not in the loaded factory."}
@@ -293,25 +301,32 @@ defmodule Foreman.Connect.Runner do
     end
   end
 
-  defp role_instructions(:waiting_root),
+  defp role_instructions(:waiting_root, cli),
     do:
       "Foreman starts the initial child for you. Wait for its result before moving on.\n" <>
-        role_instructions(:root)
+        role_instructions(:root, cli)
 
-  defp role_instructions(:root),
+  defp role_instructions(:root, cli),
     do: """
-    Use `foreman done '<summary>'` at a blueprint exit. If the work needs merging,
+    Use `#{cli} done '<summary>'` at a blueprint exit. If the work needs merging,
     push this run's branch and open a pull request into main in its origin repo first.
     Make sure the pull request head matches this worktree's HEAD. Foreman checks the
     branch, asks for approval of that exact commit in Docket, and handles the merge.
     Wait for Foreman; it will finish the run or tell you what needs attention.
     """
 
-  defp role_instructions(:child),
+  defp role_instructions(:child, cli),
     do:
-      "Work only within your initial stage. At its exit, use `foreman done '<summary>'`; Foreman ends this terminal and gives your result to the parent, not Docket."
+      "Work only within your initial stage. At its exit, use `#{cli} done '<summary>'`; Foreman ends this terminal and gives your result to the parent, not Docket."
 
-  defp prompt(factory, offer, checkout, workspace, stage, worker, role) do
+  defp prompt(opts, factory, offer, checkout, workspace, stage, worker, role) do
+    cli = opts |> Keyword.get(:agent_cli, "foreman") |> shell_word()
+
+    path_note =
+      if opts[:agent_cli],
+        do: "Use the full path shown here, not a bare `foreman` command.\n",
+        else: ""
+
     """
     Foreman run #{offer["run"]}: #{offer["ticket"]} — #{offer["title"]}
     Project: #{offer["project"]}
@@ -329,15 +344,21 @@ defmodule Foreman.Connect.Runner do
     Ticket:
     #{offer["body"]}
 
-    Manage this run from this terminal with `foreman stage <stage/path>`,
-    `foreman ask question '<question>'` or `foreman ask pictures <choices.json>`.
-    #{role_instructions(role)}
+    Manage this run from this terminal with `#{cli} stage <stage/path>`,
+    `#{cli} ask question '<question>'` or `#{cli} ask pictures <choices.json>`.
+    #{path_note}#{role_instructions(role, cli)}
     Foreman starts a child when you enter a stage owned by a different worker.
     Wait for its result, then choose the outgoing route from that stage.
     Wait for Foreman's owner answer after asking; act only once per notice ID.
     Do not use Docket directly, start child agents yourself, bypass a gate,
     or merge from this terminal.
     """
+  end
+
+  defp shell_word(path) do
+    if Regex.match?(~r{\A[a-zA-Z0-9/._-]+\z}, path),
+      do: path,
+      else: "'" <> String.replace(path, "'", "'\"'\"'") <> "'"
   end
 
   def run(opts, cwd, program, args) do

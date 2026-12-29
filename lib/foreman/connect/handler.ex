@@ -8,4 +8,8 @@ defmodule Foreman.Connect.Handler do
   effects are notifications and their return values are ignored.
   """
   @callback handle(effect :: term(), argument :: term()) :: term()
+
+  @doc "Like `handle/2`, with the ticket ID when the session knows it."
+  @callback handle(effect :: term(), argument :: term(), ticket :: String.t() | nil) :: term()
+  @optional_callbacks handle: 2, handle: 3
 end

@@ -120,3 +120,5 @@ Conclusion: `--children-of <runner>` selects direct children, and `--label ticke
 Names are at most 32 characters (`hc run --help`). In the slice 8 release check, `--parent <root>` and the root's `herdr.space` label put the child beside the root, and `hc ls --json` reported the expected parent address.
 
 `hc ls --json --label foreman.launch=<token>` returned matching live terminals with their names and launch directories, but without their labels. Do not use `--all` here: it also returned finished terminals that did not match the label. `hc kill --json <address>` returned `state: "finished"` and `reason: "killed"`.
+
+`PATH=/scratch/bin:$PATH hc run -- /bin/sh -c 'printf "%s\n" "$PATH"'` printed the daemon's `PATH`, without `/scratch/bin`. `hc run --help` lists no environment override. Run prompts use the release's absolute `bin/foreman` path so the worker does not call another `foreman` on the daemon's `PATH`.

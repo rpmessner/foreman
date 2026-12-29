@@ -28,7 +28,10 @@ defmodule Foreman.Connect.Session do
 
   @line_limit 1_048_576
 
-  def start_link(opts), do: GenServer.start_link(__MODULE__, opts)
+  def start_link(opts), do: GenServer.start_link(__MODULE__, opts, Keyword.take(opts, [:name]))
+
+  @doc "Opens a session started with `defer_connection: true`."
+  def connect(session), do: GenServer.cast(session, :connect)
 
   @doc """
   Sends `{:send, :agent | :foreman, frame}` on a greeted connection. Omit the
@@ -83,8 +86,14 @@ defmodule Foreman.Connect.Session do
       line_number: 0
     }
 
-    {:ok, open(state)}
+    if opts[:defer_connection], do: {:ok, state}, else: {:ok, open(state)}
   end
+
+  @impl true
+  def handle_cast(:connect, %{conversation: nil, reconnect: nil} = state),
+    do: {:noreply, open(state)}
+
+  def handle_cast(:connect, state), do: {:noreply, state}
 
   @impl true
   def handle_call({:run_for_terminal, terminal}, _from, state) do
@@ -155,8 +164,9 @@ defmodule Foreman.Connect.Session do
               is_map(context) do
     with :ok <- check_terminal(state, frame["run"], context),
          {:ok, id} <- allocate_id(state),
-         {:ok, result} <- step(state, {:send, origin, Map.put(frame, "id", id)}, context) do
-      case commit(state, result) do
+         frame = Map.put(frame, "id", id),
+         {:ok, result} <- step(state, {:send, origin, frame}, context) do
+      case commit(state, result, nil, {frame, nil}) do
         {state, :ok} ->
           {state, {:ok, id}}
 
@@ -360,9 +370,13 @@ defmodule Foreman.Connect.Session do
     |> track_retries()
   end
 
-  defp connection_effect(:reset_delay, state, _payload), do: %{state | delay: state.initial_delay}
+  defp connection_effect(:reset_delay, state, _payload) do
+    observe(state, :connected)
+    %{state | delay: state.initial_delay}
+  end
 
   defp connection_effect(:reconnect, state, _payload) do
+    observe(state, :disconnected)
     close(state)
     cancel(state.retry)
     ref = state.timer.(state.delay, self(), :reconnect)
@@ -477,11 +491,19 @@ defmodule Foreman.Connect.Session do
     {:ok, Connect.step(state.conversation, event, context)}
   rescue
     error ->
-      Logger.error("Docket conversation step raised #{inspect(error.__struct__)}")
+      problem =
+        problem(:unavailable, "Could not process the Docket event.",
+          reason: Exception.message(error)
+        )
+
+      if observe(state, problem) == {:ok, nil} do
+        Logger.error("Docket conversation step raised #{inspect(error.__struct__)}")
+      end
+
       {:error, issue(:unavailable, "Could not process the Docket event.")}
   end
 
-  defp commit(state, {next, lines, effects}, event \\ nil) do
+  defp commit(state, {next, lines, effects}, event, outgoing \\ nil) do
     effects = if incoming_line?(event), do: Enum.map(effects, &numbered(state, &1)), else: effects
     {writes, remaining} = Enum.split_with(effects, &match?({:persist, _}, &1))
 
@@ -489,12 +511,18 @@ defmodule Foreman.Connect.Session do
       :ok ->
         state = %{state | conversation: next}
 
-        written =
-          if event == :workspace and state.phase != :ready, do: :ok, else: write(state, lines)
+        send_now? = event != :workspace or state.phase == :ready
+        written = if send_now?, do: write(state, lines), else: :ok
+        run = if outgoing, do: elem(outgoing, 0)["run"]
 
         Enum.each(remaining, fn effect ->
-          if effect != :close_connection, do: notify(state, effect)
+          if effect != :close_connection, do: notify(state, effect, run)
         end)
+
+        if outgoing && lines != [] && not List.keymember?(remaining, :problem, 0) do
+          {frame, workspace} = outgoing
+          observe(state, {:outgoing, frame, workspace, send_now? and written == :ok}, run)
+        end
 
         state =
           if :close_connection in remaining or written != :ok,
@@ -527,7 +555,7 @@ defmodule Foreman.Connect.Session do
     with {:ok, id} <- allocate_id(state),
          frame <- workspace_frame(frame, id, context),
          {:ok, result} <- step(state, {:send, :foreman, frame}, context) do
-      commit(state, result, :workspace)
+      commit(state, result, :workspace, {frame, context[:started_workspace]})
     else
       {:error, _} = failure -> {state, failure}
     end
@@ -577,15 +605,35 @@ defmodule Foreman.Connect.Session do
 
   defp numbered(_state, effect), do: effect
 
-  defp notify(%{handler: nil}, _effect), do: {:ok, nil}
+  defp notify(state, effect, run \\ nil),
+    do: dispatch_effect(state, effect, run || effect_run(effect), false)
 
-  defp notify(%{handler: {handler, argument}}, effect) do
-    {:ok, handler.handle(effect, argument)}
+  @doc false
+  def observe(state, effect, run \\ nil), do: dispatch_effect(state, effect, run, true)
+
+  defp dispatch_effect(%{handler: nil}, _effect, _run, _observation), do: {:ok, nil}
+
+  defp dispatch_effect(%{handler: {handler, argument}} = state, effect, run, observation) do
+    cond do
+      Code.ensure_loaded?(handler) and function_exported?(handler, :handle, 3) ->
+        {:ok, handler.handle(effect, argument, runs(state)[run]["ticket"])}
+
+      observation ->
+        {:ok, nil}
+
+      true ->
+        {:ok, handler.handle(effect, argument)}
+    end
   rescue
     error ->
       Logger.error("Docket effect handler raised #{inspect(error.__struct__)}")
       :error
   end
+
+  defp effect_run({:refusal, _, sent}), do: sent["run"]
+  defp effect_run({:problem, issue}), do: issue[:run] || issue[:frame]["run"]
+  defp effect_run({_, %{"run" => run}}), do: run
+  defp effect_run(_), do: nil
 
   defp close(%{child: nil}), do: :ok
   defp close(state), do: state.transport.close(state.child)
