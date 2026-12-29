@@ -17,10 +17,7 @@ defmodule Foreman.FactorySpec.Check do
         0
 
       {:error, problems} ->
-        Enum.each(problems, fn %{file: file, location: location, message: message} ->
-          IO.puts(:stderr, one_line("#{file}:#{location}: #{message}"))
-        end)
-
+        print_problems(problems)
         1
     end
   end
@@ -30,7 +27,13 @@ defmodule Foreman.FactorySpec.Check do
     2
   end
 
-  defp one_line(text) do
+  def print_problems(problems) do
+    Enum.each(problems, fn %{file: file, location: location, message: message} ->
+      IO.puts(:stderr, one_line("#{file}:#{location}: #{message}"))
+    end)
+  end
+
+  def one_line(text) do
     String.replace(text, ~r/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u, fn character ->
       character |> String.to_charlist() |> hd() |> Integer.to_string(16) |> then(&"\\u{#{&1}}")
     end)

@@ -154,7 +154,8 @@ defmodule Foreman.Connect.RunJobs do
     do: reconcile(state, run, {reason, false})
 
   defp settle(state, run, kind, {:ok, terminal}) when kind in [:launch_child, :attach_child],
-    do: update_execution(state, run, &Execution.attached(&1, terminal))
+    do:
+      update_execution(state, run, &Execution.attached(&1, terminal), {:child_started, terminal})
 
   defp settle(state, run, :find_child, {:ok, [terminal]}),
     do: settle(state, run, :attach_child, {:ok, terminal})
@@ -192,12 +193,23 @@ defmodule Foreman.Connect.RunJobs do
 
       %{"merge" => gate, "status" => "working"} ->
         case result do
-          {:ask, target} -> ask_merge(state, run, target)
-          :done -> merge_finish(state, run, gate, nil)
-          {:merged, pin} -> merge_finish(state, run, gate, pin)
-          :defer -> reconcile(state, run)
-          {:verify_later, reason} -> retry_later(state, run, nil, reason)
-          {:error, reason} -> update_execution(state, run, &MergeGate.fail(&1, reason))
+          {:ask, target} ->
+            ask_merge(state, run, target)
+
+          :done ->
+            merge_finish(state, run, gate, nil)
+
+          {:merged, pin} ->
+            merge_finish(state, run, gate, pin)
+
+          :defer ->
+            reconcile(state, run)
+
+          {:verify_later, reason} ->
+            retry_later(state, run, nil, reason)
+
+          {:error, reason} ->
+            update_execution(state, run, &MergeGate.fail(&1, reason), {:merge_problem, reason})
         end
 
       _ ->
@@ -363,10 +375,14 @@ defmodule Foreman.Connect.RunJobs do
     end
   end
 
-  defp update_execution(state, run, change) do
+  defp update_execution(state, run, change, observation \\ nil) do
     case save(state, run, change.(record(state, run))) do
-      {:ok, state} -> reconcile(state, run)
-      {:error, reason} -> retry_later(state, run, nil, reason)
+      {:ok, state} ->
+        if observation, do: Session.observe(state, observation, run)
+        reconcile(state, run)
+
+      {:error, reason} ->
+        retry_later(state, run, nil, reason)
     end
   end
 
@@ -450,9 +466,11 @@ defmodule Foreman.Connect.RunJobs do
   end
 
   defp retry_later(state, run, summary, reason) do
-    Logger.warning(
-      "Foreman could not reconcile run #{inspect(run)}: #{inspect(reason)}; will retry"
-    )
+    if Session.observe(state, {:workspace_retry, reason}, run) != {:ok, :ok} do
+      Logger.warning(
+        "Foreman could not reconcile run #{inspect(run)}: #{inspect(reason)}; will retry"
+      )
+    end
 
     Process.send_after(self(), {:retry_workspace, run, summary}, state.retry_interval)
     put_in(state.jobs[run], :retry)

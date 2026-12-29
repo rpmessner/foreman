@@ -1,26 +1,44 @@
 # Foreman
 
-Foreman is the Open Factory Spec runner between docket and Herdr. Docket holds tickets, questions, and approvals. Herdr hosts the agent sessions.
+Foreman runs an Open Factory Spec 0.2.0 factory. Docket offers approved tickets and records stages, questions, and merge approvals. Foreman makes the worktrees and runs the workers in Herdr. It asks Docket to approve an exact pull request commit before merging it.
 
-Today `foreman check` validates an Open Factory Spec 0.2.0 factory folder without running it. The docket connection code is present but not switched on. Foreman does not yet start agents, pause for gates, or show the current stage in docket.
+## Start and stop
 
-The old runner was removed.
-
-## Run the checks
-
-Use Elixir 1.19 and Erlang/OTP 28. From this checkout, run:
+On Linux, put `docket`, `hc`, `git`, and `gh` on `PATH`. Start Herdr and make sure GitHub and your factory's agent tools are signed in. Build with Elixir 1.19 and Erlang/OTP 28:
 
 ```sh
 mix deps.get
-mix precommit
-mix foreman.check test/fixtures/ofs/gated
-```
-
-The last command prints `Factory is valid.` To check your own factory, pass its folder instead.
-
-## Check a factory with the release
-
-```sh
 MIX_ENV=prod mix release foreman
-_build/prod/rel/foreman/bin/foreman check test/fixtures/ofs/gated
+"$PWD/_build/prod/rel/foreman/bin/foreman" run
 ```
+
+Expect `Connecting to docket.` and then `Connected to docket.` Docket can offer approved tickets from any project on this machine. Foreman allows only one running instance and installs no service. Use the full release path if `foreman` on `PATH` is the old ticket tool.
+
+Press Ctrl-C or send `SIGTERM` to stop Foreman. Agents stay open in Herdr. Run the same command with the same runs folder to pick them up. When Docket tells Foreman to stop a run, Foreman ends its agent terminals.
+
+## Change settings
+
+No file is required. The factory defaults to `~/dev/utils/skills/factory`. Foreman saves runs under `$XDG_STATE_HOME/foreman-run/runs`, or `~/.local/state/foreman-run/runs` if `XDG_STATE_HOME` is unset.
+
+To change either path, create `$XDG_CONFIG_HOME/foreman-run/settings.json`. If `XDG_CONFIG_HOME` is unset, use `~/.config/foreman-run/settings.json`. Set only the paths you want to change, using absolute paths:
+
+```json
+{
+  "factory": "/path/to/factory",
+  "runs": "/path/to/runs"
+}
+```
+
+Keep the whole runs folder, including `.frame-id`, across restarts. Workers with no model or harness configured use Pi on Sol.
+
+## Check the factory and work a run
+
+Run `<release>/bin/foreman check <factory-folder>` to validate a factory without starting Foreman or connecting to Docket.
+
+Use the release path in the agent's launch prompt. Agent commands work only from a Herdr terminal that belongs to the run:
+
+- `foreman stage <stage/path>` records the next stage and starts a child when another worker owns that stage.
+- `foreman ask question '<question>'` or `foreman ask pictures <choices.json>` sends a question or picture choices to Docket. Wait for the answer in Herdr.
+- `foreman done '<summary>'` completes a child stage or asks Foreman to finish the run. If the root worker needs a merge, it opens the pull request into `main` first. Foreman checks the branch and asks for approval.
+
+Foreman does not detect dead agent terminals, time out stalled tools, remove worktrees after a merge, or set agent permission modes. Run it where you can see and respond to problems.
