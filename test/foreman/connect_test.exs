@@ -2,12 +2,15 @@ defmodule Foreman.ConnectTest do
   use ExUnit.Case, async: true
 
   alias Foreman.Connect
-  alias Foreman.Connect.RunLife
+  alias Foreman.Connect.{ChildLife, RunLife}
 
   test "the generated lifecycle diagram and exhaustive matrix match the reviewed table" do
     fixtures = Path.expand("../fixtures/docket_connect", __DIR__)
-    assert RunLife.to_mermaid() == File.read!(Path.join(fixtures, "life.mmd"))
-    assert RunLife.matrix() == File.read!(Path.join(fixtures, "life.matrix.md"))
+
+    for {machine, name} <- [{RunLife, "life"}, {ChildLife, "child_life"}] do
+      assert machine.to_mermaid() == File.read!(Path.join(fixtures, "#{name}.mmd"))
+      assert machine.matrix() == File.read!(Path.join(fixtures, "#{name}.matrix.md"))
+    end
   end
 
   test "a version 1 hello closes the connection without emitting a wire refusal" do

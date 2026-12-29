@@ -25,7 +25,9 @@
 | working | ask | stay | blocked_ask() |
 | working | answer | invalid |  |
 | working | stop | -> stopping | stop_run() |
+| working | finish [child_at_exit?] | stay | return_child() |
 | working | finish [agent_only_done?] | stay | foreman_only_finish() |
+| working | finish [agent_child?] | stay | blocked_child_exit() |
 | working | finish [unapproved_merge?] | stay | blocked_merge() |
 | working | finish [can_finish?] | -> finished | record_finish() |
 | working | finish | stay | blocked_finish() |
@@ -37,6 +39,7 @@
 | waiting | answer | stay | stale_answer() |
 | waiting | stop | -> stopping | stop_run() |
 | waiting | finish [agent_only_done?] | stay | foreman_only_finish() |
+| waiting | finish [agent_child?] | stay | blocked_child_exit() |
 | waiting | finish [unapproved_merge?] | stay | blocked_merge() |
 | waiting | finish [can_finish?] | -> finished | record_finish() |
 | waiting | finish | stay | blocked_finish() |
@@ -47,6 +50,7 @@
 | stopping | answer | invalid |  |
 | stopping | stop | invalid |  |
 | stopping | finish [agent_only_done?] | stay | foreman_only_finish() |
+| stopping | finish [agent_child?] | stay | blocked_child_exit() |
 | stopping | finish [unapproved_merge?] | stay | blocked_merge() |
 | stopping | finish [can_finish?] | -> finished | record_finish() |
 | stopping | finish | stay | blocked_finish() |

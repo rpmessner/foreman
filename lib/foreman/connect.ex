@@ -12,7 +12,7 @@ defmodule Foreman.Connect do
   repeat an outstanding frame, not a new local request with the same id.
   """
 
-  alias Foreman.Connect.{Blueprint, RunLife, Wire}
+  alias Foreman.Connect.{Execution, RunLife, Wire}
 
   @doc "Uses one caller-selected default factory and the records read from the run store."
   def new(factory, runs \\ %{}),
@@ -87,18 +87,29 @@ defmodule Foreman.Connect do
     with {:ok, _line} <- Wire.encode(frame, state.schemas),
          {:ok, event} <- request_event(frame),
          nil <- pending(state, frame["id"]),
-         {:ok, record} <- Map.fetch(state.runs, frame["run"]) do
+         {:ok, record} <- Map.fetch(state.runs, frame["run"]),
+         :ok <- authorize(record, origin, context) do
       payload = %{
         frame: frame,
         origin: origin,
         context: context,
-        allowed: Blueprint.next(state.factory, record["stage"])
+        allowed: Execution.allowed(record, state.factory)
       }
 
       send_event(state, record, event, payload)
     else
       :invalid ->
         problem(state, :invalid, "The requested frame is not valid.", frame: frame)
+
+      :pending_notice ->
+        problem(state, :unavailable, "Wait for Foreman to deliver your pending notice.",
+          frame: frame
+        )
+
+      :inactive_terminal ->
+        problem(state, :not_allowed, "Only the active worker can act. Wait for the child result.",
+          frame: frame
+        )
 
       :error ->
         problem(state, :unknown_run, "Foreman does not hold this run.", frame: frame)
@@ -113,6 +124,17 @@ defmodule Foreman.Connect do
     end
   end
 
+  defp authorize(%{"execution" => _} = record, :agent, %{terminal_workspace: {terminal, _}}) do
+    cond do
+      not Execution.active?(record, terminal) -> :inactive_terminal
+      Execution.pending_notice(record) -> :pending_notice
+      true -> :ok
+    end
+  end
+
+  defp authorize(%{"execution" => _}, :agent, _context), do: :inactive_terminal
+  defp authorize(_record, _origin, _context), do: :ok
+
   defp request_event(%{"type" => "progress"}), do: {:ok, :progress}
   defp request_event(%{"type" => "ask"}), do: {:ok, :ask}
   defp request_event(%{"type" => "finish"}), do: {:ok, :finish}
@@ -125,6 +147,19 @@ defmodule Foreman.Connect do
 
         record =
           case payload.context do
+            %{started_workspace: workspace, offer: offer} ->
+              record
+              |> Map.delete("launch")
+              |> Map.put("claim", payload.frame["id"])
+              |> Map.put("workspace", workspace)
+              |> Execution.start(
+                state.factory,
+                offer,
+                workspace,
+                payload.frame["stage"],
+                payload.frame["id"]
+              )
+
             %{started_workspace: workspace} ->
               record
               |> Map.delete("launch")
@@ -132,7 +167,7 @@ defmodule Foreman.Connect do
               |> Map.put("workspace", workspace)
 
             _ ->
-              record
+              Execution.enter(record, state.factory, payload.frame["stage"], payload.frame["id"])
           end
 
         send_record(state, record, next, payload.frame)
@@ -150,10 +185,33 @@ defmodule Foreman.Connect do
         frame = payload.frame
         pin = if frame["kind"] == "merge", do: frame["content"]["commit"]
         ask = %{"kind" => frame["kind"], "commit" => pin}
+
+        ask =
+          case {frame["kind"], payload.context} do
+            {kind, %{terminal_workspace: {terminal, _}}} when kind in ~w(question pictures) ->
+              Map.put(ask, "terminal", terminal)
+
+            _ ->
+              ask
+          end
+
         send_record(state, put_in(record["asks"][frame["ask"]], ask), next, frame)
 
       {_, [blocked_ask: nil]} ->
         problem(state, :not_allowed, "Only foreman can ask for merge approval.",
+          frame: payload.frame
+        )
+
+      {_, [return_child: nil]} ->
+        save(
+          state,
+          Execution.retiring(record, payload.frame["id"], payload.frame["summary"]),
+          [],
+          []
+        )
+
+      {_, [blocked_child_exit: nil]} ->
+        problem(state, :not_allowed, "This worker has not reached an exit of its child stage.",
           frame: payload.frame
         )
 
@@ -207,7 +265,7 @@ defmodule Foreman.Connect do
 
   @doc false
   def clear_terminals(record) do
-    record = Map.drop(record, ["launch", "claim"])
+    record = Map.drop(record, ["launch", "claim", "execution"])
 
     case record do
       %{"workspace" => _} -> put_in(record["workspace"]["terminals"], [])
@@ -290,7 +348,7 @@ defmodule Foreman.Connect do
   defp receive_event(state, record, event, frame, reply) do
     case transition(record, event, %{frame: frame}) do
       {next, [deliver_answer: nil]} ->
-        {_, asks} = Map.pop(record["asks"], frame["ask"])
+        {ask, asks} = Map.pop(record["asks"], frame["ask"])
         outcome = Map.take(frame, ~w(type ask outcome commit text option))
 
         updated = %{
@@ -300,7 +358,7 @@ defmodule Foreman.Connect do
             "last_outcome" => outcome
         }
 
-        save(state, updated, [reply], [{:answer, frame}])
+        save(state, Execution.answer(updated, ask, frame), [reply], [{:answer, frame}])
 
       {next, [stop_run: nil]} ->
         save(state, stopped(record, next), [reply], [{:stop, frame}])

@@ -26,6 +26,8 @@ defmodule Foreman.Connect.RunLife do
   guard(:can_decline_offer?)
   guard(:unapproved_merge?)
   guard(:can_finish?)
+  guard(:child_at_exit?)
+  guard(:agent_child?)
 
   effects([
     :decline,
@@ -38,6 +40,8 @@ defmodule Foreman.Connect.RunLife do
     :stale_answer,
     :stop_run,
     :record_finish,
+    :return_child,
+    :blocked_child_exit,
     :blocked_merge,
     :blocked_finish,
     :foreman_only_finish,
@@ -100,6 +104,15 @@ defmodule Foreman.Connect.RunLife do
     to: :finished,
     guard: :can_decline_offer?,
     do: [record_finish: nil]
+  )
+
+  transition(:finish, from: :working, to: :stay, guard: :child_at_exit?, do: [return_child: nil])
+
+  transition(:finish,
+    from: :finishable,
+    to: :stay,
+    guard: :agent_child?,
+    do: [blocked_child_exit: nil]
   )
 
   transition(:finish,
@@ -170,6 +183,14 @@ defmodule Foreman.Connect.RunLife do
   end
 
   def unapproved_merge?(_record, _payload), do: false
+
+  def agent_child?(record, %{origin: :agent}), do: Foreman.Connect.Execution.child?(record)
+  def agent_child?(_record, _payload), do: false
+
+  def child_at_exit?(record, %{frame: %{"outcome" => "done"}} = payload),
+    do: agent_child?(record, payload) and :end in payload.allowed
+
+  def child_at_exit?(_record, _payload), do: false
 
   def can_finish?(_data, %{frame: %{"outcome" => "done"}, allowed: allowed, context: context}) do
     match?(%{unmerged_commits?: false, open_pull_request?: false}, context) and :end in allowed

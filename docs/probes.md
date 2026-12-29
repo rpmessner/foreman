@@ -36,6 +36,8 @@ stdin "rapid-two\n"
 
 Conclusion: Single-line sends arrived one line each and in order. The multiline send arrived as two lines. Keep each message to one line to get clean lines. Otherwise, use polling.
 
+In the slice 8 release check, a plain child process received a notice sent with `hc send --json`, and its parent received the child result the same way. The response records the turn and status when Herdr typed the text. It does not say the worker processed it, and `hc send` takes no idempotency key. Foreman saves a notice ID before sending and uses that same ID to mark a retry as a reminder, not a new answer.
+
 ## `hc events` child and ticket filters
 
 `t31v` was a direct child with the target ticket label. The stdin probe terminal `t31w` was a direct child relabelled as a different ticket. `t31y` had the target label but was a grandchild.
@@ -114,5 +116,7 @@ Conclusion: `--children-of <runner>` selects direct children, and `--label ticke
 ## Launch and recovery by label
 
 `hc run --json --bg --no-parent --name <name> --cwd <path> --label scratch=1 -- <program> <args>` returned a JSON object with `address`, `state: "live"`, `name` and `cwd`. Arguments containing spaces and semicolons arrived unchanged. A missing executable returned `spawn_failed` and no terminal address.
+
+Names are at most 32 characters (`hc run --help`). In the slice 8 release check, `--parent <root>` and the root's `herdr.space` label put the child beside the root, and `hc ls --json` reported the expected parent address.
 
 `hc ls --json --label foreman.launch=<token>` returned matching live terminals with their names and launch directories, but without their labels. Do not use `--all` here: it also returned finished terminals that did not match the label. `hc kill --json <address>` returned `state: "finished"` and `reason: "killed"`.

@@ -10,6 +10,7 @@ stateDiagram-v2
     stoppable --> stopping: stop / stop_run()
     offered --> offered: finish [agent_only_done?] / foreman_only_finish()
     offered --> finished: finish [can_decline_offer?] / record_finish()
+    working --> working: finish [child_at_exit?] / return_child()
     finishable --> finished: finish [can_finish?] / record_finish()
     offered --> offered: recover_workspace / interrupt_start()
     state "finishable: working, waiting, stopping" as finishable

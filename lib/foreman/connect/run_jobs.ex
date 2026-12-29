@@ -2,7 +2,7 @@ defmodule Foreman.Connect.RunJobs do
   @moduledoc false
 
   alias Foreman.{Connect, Runs}
-  alias Foreman.Connect.{Runner, Session}
+  alias Foreman.Connect.{Execution, Runner, Session}
   require Logger
 
   def recover(%{runner: nil} = state), do: state
@@ -26,8 +26,7 @@ defmodule Foreman.Connect.RunJobs do
       end)
 
     Enum.reduce(writes, state, fn
-      {:persist, %{"status" => status, "run" => run}}, state
-      when status in ~w(stopping finished) ->
+      {:persist, %{"run" => run}}, state ->
         reconcile(state, run)
 
       _, state ->
@@ -36,7 +35,7 @@ defmodule Foreman.Connect.RunJobs do
   end
 
   def permit_terminal(state, run, pid) do
-    with {^pid, _, :launch} <- state.jobs[run],
+    with {^pid, _, {:launch, _}} <- state.jobs[run],
          %{"status" => "offered", "launch" => launch} = record <- record(state, run) do
       intent = Map.put(launch, "terminal_requested", true)
 
@@ -84,7 +83,7 @@ defmodule Foreman.Connect.RunJobs do
           {:ok, state} ->
             session = self()
 
-            job(state, run, :launch, fn ->
+            job(state, run, {:launch, offer}, fn ->
               Runner.launch(state.runner, launch, offer, invocation, fn ->
                 GenServer.call(session, {:permit_terminal, run}, :infinity)
               end)
@@ -99,7 +98,7 @@ defmodule Foreman.Connect.RunJobs do
     end
   end
 
-  defp settle(state, run, :launch, {:ok, workspace, stage}) do
+  defp settle(state, run, {:launch, offer}, {:ok, workspace, stage}) do
     case record(state, run) do
       %{"status" => "offered"} ->
         frame = %{
@@ -109,7 +108,7 @@ defmodule Foreman.Connect.RunJobs do
           "note" => "Agent started."
         }
 
-        case Session.workspace_request(state, frame, %{started_workspace: workspace}) do
+        case Session.workspace_request(state, frame, %{started_workspace: workspace, offer: offer}) do
           {state, :ok} -> state
           {state, {:error, _}} -> reconcile(state, run, "Could not record the started agent.")
         end
@@ -124,8 +123,32 @@ defmodule Foreman.Connect.RunJobs do
   defp settle(state, run, {:cleanup, summary}, {:error, reason}),
     do: retry_later(state, run, summary, reason)
 
-  defp settle(state, run, :launch, {:error, reason, :no_terminal}),
+  defp settle(state, run, {:launch, _}, {:error, reason, :no_terminal}),
     do: reconcile(state, run, {reason, false})
+
+  defp settle(state, run, kind, {:ok, terminal}) when kind in [:launch_child, :attach_child],
+    do: update_execution(state, run, &Execution.attached(&1, terminal))
+
+  defp settle(state, run, :find_child, {:ok, [terminal]}),
+    do: settle(state, run, :attach_child, {:ok, terminal})
+
+  defp settle(state, run, :find_child, {:ok, _}),
+    do: fail_child(state, run, "No single live terminal for the interrupted child launch.")
+
+  defp settle(state, run, :launch_child, {:error, reason, :no_terminal}),
+    do: fail_child(state, run, reason)
+
+  defp settle(state, run, :launch_child, {:error, reason}), do: fail_child(state, run, reason)
+
+  defp settle(state, run, :end_child, :ok),
+    do: update_execution(state, run, &Execution.returned/1)
+
+  defp settle(state, run, {:notice, id}, :ok),
+    do: update_execution(state, run, &Execution.drop_notice(&1, id))
+
+  defp settle(state, run, kind, {:error, reason})
+       when kind in [:find_child, :end_child] or elem(kind, 0) == :notice,
+       do: retry_later(state, run, nil, reason)
 
   defp settle(state, run, _job, {:error, reason}), do: reconcile(state, run, reason)
 
@@ -140,7 +163,13 @@ defmodule Foreman.Connect.RunJobs do
           case record do
             %{"workspace" => %{"terminals" => [_ | _] = terminals}} ->
               job(state, run, {:cleanup, summary}, fn ->
-                Runner.end_terminals(state.runner, terminals, state.cwd)
+                with {:ok, extra} <- child_attempt_if_launching(state, record) do
+                  Runner.end_terminals(
+                    state.runner,
+                    Enum.uniq(extra ++ Enum.reverse(terminals)),
+                    state.cwd
+                  )
+                end
               end)
 
             %{"launch" => launch} ->
@@ -159,8 +188,87 @@ defmodule Foreman.Connect.RunJobs do
           end
 
         _ ->
-          state
+          reconcile_execution(state, run, record)
       end
+    end
+  end
+
+  defp child_attempt_if_launching(state, record) do
+    if Execution.child_effect(record) == :find_child,
+      do: Runner.child_attempt(state.runner, state.cwd, record),
+      else: {:ok, []}
+  end
+
+  defp reconcile_execution(state, run, record) do
+    case Execution.child_effect(record) do
+      :launch_child ->
+        case save(state, run, Execution.launching(record)) do
+          {:ok, state} ->
+            job(state, run, :launch_child, fn ->
+              Runner.launch_child(state.runner, state.factory, record)
+            end)
+
+          {:error, reason} ->
+            retry_later(state, run, nil, reason)
+        end
+
+      :find_child ->
+        job(state, run, :find_child, fn ->
+          Runner.child_attempt(state.runner, state.cwd, record)
+        end)
+
+      :end_child ->
+        job(state, run, :end_child, fn ->
+          Runner.end_terminals(state.runner, [Execution.top(record)["terminal"]], state.cwd)
+        end)
+
+      nil ->
+        deliver_notice(state, run, record)
+    end
+  end
+
+  defp deliver_notice(state, run, record) do
+    case Execution.pending_notice(record) do
+      nil ->
+        state
+
+      %{"id" => id} = notice ->
+        case save(state, run, Execution.mark_notice(record, id)) do
+          {:ok, state} ->
+            job(state, run, {:notice, id}, fn ->
+              Runner.deliver(state.runner, state.cwd, notice)
+            end)
+
+          {:error, reason} ->
+            retry_later(state, run, nil, reason)
+        end
+    end
+  end
+
+  defp update_execution(state, run, change) do
+    case save(state, run, change.(record(state, run))) do
+      {:ok, state} -> reconcile(state, run)
+      {:error, reason} -> retry_later(state, run, nil, reason)
+    end
+  end
+
+  defp fail_child(state, run, reason) do
+    case record(state, run)["status"] do
+      status when status in ~w(stopping finished) ->
+        reconcile(state, run)
+
+      _ ->
+        frame = %{"type" => "finish", "run" => run, "outcome" => "failed", "summary" => reason}
+
+        case Session.workspace_request(state, frame, %{}) do
+          {state, :ok} ->
+            state
+
+          {state, {:error, issue}} ->
+            if record(state, run)["status"] == "finished",
+              do: state,
+              else: retry_later(state, run, nil, issue)
+        end
     end
   end
 
@@ -225,7 +333,7 @@ defmodule Foreman.Connect.RunJobs do
 
   defp retry_later(state, run, summary, reason) do
     Logger.warning(
-      "Foreman could not clean up run #{inspect(run)}: #{inspect(reason)}; will retry"
+      "Foreman could not reconcile run #{inspect(run)}: #{inspect(reason)}; will retry"
     )
 
     Process.send_after(self(), {:retry_workspace, run, summary}, state.retry_interval)

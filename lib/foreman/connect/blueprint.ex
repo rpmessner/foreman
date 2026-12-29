@@ -36,6 +36,64 @@ defmodule Foreman.Connect.Blueprint do
   def next(_factory, []), do: [[], :end]
   def next(_factory, _path), do: []
 
+  def root_worker(%{manifest: %{"blueprint" => %{"worker" => worker}}}), do: worker
+  def root_worker(%{workers: %{"foreman" => _}}), do: "foreman"
+  def root_worker(%{workers: workers}), do: workers |> Map.keys() |> hd()
+
+  def stage(factory, path), do: scope_at(factory.manifest["blueprint"], path)
+
+  # For a managed terminal, only expand inline groups. A foreign group is an
+  # atomic stage to its caller; only its child terminal can see its entry routes.
+  def scoped_next(factory, boundary, worker, current, returned?) do
+    root = factory.manifest["blueprint"]
+    current = if current == ["start"], do: [], else: current
+    node = scope_at(root, current)
+
+    cond do
+      is_nil(root) ->
+        next(factory, current)
+
+      not returned? and is_map(node["start"]) ->
+        scoped_targets(root, boundary, worker, current, targets(node["start"]["to"]))
+
+      current == boundary ->
+        [:end]
+
+      true ->
+        scoped_exit(root, boundary, worker, current)
+    end
+    |> Enum.uniq()
+  end
+
+  defp scoped_exit(root, boundary, worker, path) do
+    {_, parent} = List.pop_at(path, -1)
+    scoped_targets(root, boundary, worker, parent, targets(scope_at(root, path)["to"]))
+  end
+
+  defp scoped_targets(root, boundary, worker, parent, targets) do
+    Enum.flat_map(targets, fn
+      "end" when parent == boundary ->
+        [:end]
+
+      "end" ->
+        scoped_exit(root, boundary, worker, parent)
+
+      name ->
+        path = parent ++ [name]
+
+        case scope_at(root, path) do
+          %{"worker" => ^worker, "start" => %{"to" => to}} ->
+            [path | scoped_targets(root, boundary, worker, path, targets(to))]
+
+          %{} ->
+            [path]
+
+          _ ->
+            []
+        end
+    end)
+  end
+
   defp routes(root, []), do: expand(root, root, [], targets(get_in(root, ["start", "to"])))
 
   defp routes(root, path) do

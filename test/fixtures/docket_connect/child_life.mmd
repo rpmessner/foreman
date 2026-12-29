@@ -1,0 +1,9 @@
+stateDiagram-v2
+    [*] --> pending
+    pending --> pending: reconcile / launch_child()
+    launching --> launching: reconcile / find_child()
+    retiring --> retiring: reconcile / end_child()
+    pending --> launching: launch
+    launching --> active: attached
+    active --> retiring: done
+    retiring --> returned: ended
