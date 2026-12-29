@@ -119,10 +119,14 @@ defmodule Foreman.Connect.Runner do
 
   defp start_terminal(opts, checkout, path, name, space, ticket, parent, {program, args}, prompt) do
     parent_args = if parent, do: ["--parent", parent], else: ["--no-parent"]
+    extra_args = opts |> Keyword.get(:agent_args, %{}) |> Map.get(program, [])
 
     arguments =
       ["run", "--json", "--bg", "--no-notify", "--name", name, "--cwd", path] ++
-        parent_args ++ labels(name, space, ticket, opts) ++ ["--", program | args] ++ [prompt]
+        parent_args ++
+        labels(name, space, ticket, opts) ++
+        ["--", program | args] ++
+        extra_args ++ [prompt]
 
     with {:ok, output} <- command(opts, checkout, "hc", arguments),
          {:ok, %{"address" => terminal, "state" => "live", "name" => ^name, "cwd" => ^path}} <-
@@ -192,6 +196,7 @@ defmodule Foreman.Connect.Runner do
         {:ok, output} ->
           case JSON.decode(output) do
             {:ok, %{"address" => ^terminal, "state" => "finished"}} -> :ended
+            {:ok, %{"address" => ^terminal, "state" => "live"}} -> :live
             _ -> :unknown
           end
 
@@ -403,6 +408,7 @@ defmodule Foreman.Connect.Runner do
   end
 
   defp failure(command, :timeout, _output), do: {:error, "#{command} timed out."}
+  defp failure(_command, :missing_timeout, _output), do: {:error, "Could not find timeout."}
 
   defp failure(command, status, output) do
     detail =

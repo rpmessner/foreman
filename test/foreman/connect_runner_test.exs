@@ -27,6 +27,11 @@ defmodule Foreman.ConnectRunnerTest do
     def close(_), do: :ok
   end
 
+  defmodule LookupObserver do
+    def handle({:agent_lookup_timeout, _} = event, test, ticket), do: send(test, {event, ticket})
+    def handle(_event, _test, _ticket), do: :ok
+  end
+
   defmodule OpenPull do
     def check(_), do: {:ok, %{unmerged_commits?: false, open_pull_request?: true}}
   end
@@ -85,6 +90,10 @@ defmodule Foreman.ConnectRunnerTest do
     assert option(child_args, "--parent") == "t123"
     assert option(child_args, "--cwd") == path
     assert "herdr.space=#{name}" in child_args
+
+    assert ["--", "pi", "--model", "openai-codex/gpt-6.2-sol", _prompt] =
+             Enum.drop_while(child_args, &(&1 != "--"))
+
     reply(child, live_terminal(child_args, "t124"))
 
     assert {:ok, %{"run" => "run-1", "workspace" => workspace, "child" => true}} =
@@ -232,6 +241,43 @@ defmodule Foreman.ConnectRunnerTest do
     finish_probe(dir, "t123", "live")
     assert saved(dir)["status"] == "working"
     refute_received {:frame, ^peer, %{"type" => "finish"}}
+  end
+
+  @tag :tmp_dir
+  test "a run reports a lookup timeout once until Herdr answers again", %{tmp_dir: dir} do
+    {session, peer} =
+      start_runner(dir,
+        factory: nested_factory(),
+        agent_check_interval: 20,
+        handler: {LookupObserver, self()}
+      )
+
+    start_agent(session, peer, dir)
+    root_probe = terminal_probe(dir, "t123")
+    assert {:ok, _} = agent(session, "t123", ["stage", "build"])
+    start_child(session, "t123", "t124")
+    reply(root_probe, {:ok, ~s({"address":"t123","state":"live"})})
+    timeout = {:error, :timeout, ""}
+
+    reply(terminal_probe(dir, "t124"), timeout)
+    finish_probe(dir, "t123", "live")
+    assert_receive {{:agent_lookup_timeout, "t124"}, "test-1"}
+
+    reply(terminal_probe(dir, "t124"), timeout)
+    finish_probe(dir, "t123", "live")
+
+    for terminal <- ~w(t124 t123),
+        do: reply(terminal_probe(dir, terminal), {:error, 1, "Herdr unavailable"})
+
+    finish_probe(dir, "t124", "live")
+    finish_probe(dir, "t123", "live")
+    worker = terminal_probe(dir, "t124")
+    refute_received {{:agent_lookup_timeout, _}, "test-1"}
+
+    reply(worker, timeout)
+    finish_probe(dir, "t123", "live")
+    assert_receive {{:agent_lookup_timeout, "t124"}, "test-1"}
+    assert saved(dir)["status"] == "working"
   end
 
   @tag :tmp_dir
@@ -1114,6 +1160,57 @@ defmodule Foreman.ConnectRunnerTest do
     assert_receive {:frame, ^peer, %{"type" => "progress"}}
   end
 
+  for {root, child} <- [{"claude", "pi"}, {"pi", "claude"}] do
+    @tag :tmp_dir
+    test "passes each program's extra arguments before the prompt for #{root} root and #{child} child",
+         %{
+           tmp_dir: dir
+         } do
+      root = unquote(root)
+      child = unquote(child)
+
+      extras = %{
+        "claude" => ["--permission-mode", "auto"],
+        "pi" => ["--no-session", "--name", "Pi worker"]
+      }
+
+      types = %{"claude" => "claude-code", "pi" => "pi"}
+      models = %{"claude" => "opus", "pi" => "openai-codex/gpt-6.2-sol"}
+      {:ok, factory} = FactorySpec.load(@factory)
+
+      factory =
+        factory
+        |> put_in([Access.key(:workers), "lead", :frontmatter, "harness"], %{
+          "type" => types[root],
+          "model" => models[root]
+        })
+        |> put_in([Access.key(:workers), "implementer", :frontmatter, "harness"], %{
+          "type" => types[child],
+          "model" => models[child]
+        })
+
+      {session, peer} = start_runner(dir, factory: factory, agent_args: extras)
+      offer(session, peer, dir)
+      reach_launch(dir)
+      {worker, args} = launch_command()
+      root_command = Enum.drop_while(args, &(&1 != "--"))
+      assert Enum.drop(root_command, -1) == ["--", root, "--model", models[root] | extras[root]]
+      assert List.last(root_command) =~ "Coordinate the work."
+      reply(worker, live_terminal(args))
+
+      child_command = session |> start_child("t123", "t124") |> Enum.drop_while(&(&1 != "--"))
+
+      assert Enum.drop(child_command, -1) == [
+               "--",
+               child,
+               "--model",
+               models[child] | extras[child]
+             ]
+
+      assert List.last(child_command) =~ "Write the spec."
+    end
+  end
+
   defp enter_merge(dir, opts \\ []) do
     {session, peer} = start_runner(dir, opts)
     {:frame, ^peer, %{"id" => started}} = start_agent(session, peer, dir)
@@ -1285,7 +1382,8 @@ defmodule Foreman.ConnectRunnerTest do
         command: {"peer", [self()]},
         retry_interval: Keyword.get(opts, :retry_interval, 5_000),
         agent_check_interval: Keyword.get(opts, :agent_check_interval, 5_000),
-        runner: [commands: {Commands, self()}]
+        handler: Keyword.get(opts, :handler),
+        runner: [commands: {Commands, self()}, agent_args: Keyword.get(opts, :agent_args, %{})]
       )
 
     Process.unlink(session)

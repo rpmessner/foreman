@@ -80,6 +80,7 @@ defmodule Foreman.Connect.Session do
       retry_interval: milliseconds(opts, :retry_interval, 5_000),
       agent_check_interval: milliseconds(opts, :agent_check_interval, 5_000),
       agent_probe: nil,
+      agent_lookup_timeouts: MapSet.new(),
       reconnect: nil,
       retry: nil,
       phase: SessionLife.__fsm__(:initial),

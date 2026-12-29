@@ -14,7 +14,7 @@ defmodule Foreman.RunnerCommandsTest do
 
   defp assert_ended(pid, attempts) do
     case File.read("/proc/#{pid}/stat") do
-      {:error, :enoent} ->
+      {:error, reason} when reason in [:enoent, :esrch] ->
         :ok
 
       {:ok, info} ->

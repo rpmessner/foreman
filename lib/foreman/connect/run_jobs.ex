@@ -11,6 +11,14 @@ defmodule Foreman.Connect.RunJobs do
     do: Process.send_after(self(), :check_agents, state.agent_check_interval)
 
   def check_agents(state) do
+    warnings =
+      MapSet.filter(
+        state.agent_lookup_timeouts,
+        &(record(state, &1)["status"] in ~w(working waiting))
+      )
+
+    state = %{state | agent_lookup_timeouts: warnings}
+
     candidates =
       for {run, record} <- (state.conversation && state.conversation.runs) || %{},
           entries = agents_to_check(state, run, record),
@@ -28,19 +36,31 @@ defmodule Foreman.Connect.RunJobs do
         probe =
           spawn_monitor(fn ->
             for {run, terminals} <- candidates, Process.alive?(session) do
-              Enum.find(terminals, fn terminal ->
-                result = Runner.terminal_status(state.runner, state.cwd, terminal)
+              case probe_run(state.runner, state.cwd, terminals) do
+                nil ->
+                  :ok
 
-                if result != :unknown,
-                  do: send(session, {:agent_lookup, self(), run, terminal, result})
-
-                result == :ended
-              end)
+                {result, terminal} ->
+                  send(session, {:agent_lookup, self(), run, terminal, result})
+              end
             end
           end)
 
         %{state | agent_probe: probe}
     end
+  end
+
+  # A live sibling must not reset the warning while another lookup still times out.
+  defp probe_run(runner, cwd, terminals) do
+    Enum.reduce_while(terminals, nil, fn terminal, result ->
+      case {Runner.terminal_status(runner, cwd, terminal), result} do
+        {:ended, _} -> {:halt, {:ended, terminal}}
+        {:timeout, {:timeout, _}} -> {:cont, result}
+        {:timeout, _} -> {:cont, {:timeout, terminal}}
+        {:live, nil} -> {:cont, {:live, terminal}}
+        _ -> {:cont, result}
+      end
+    end)
   end
 
   def agent_lookup(state, run, terminal, result) do
@@ -51,10 +71,15 @@ defmodule Foreman.Connect.RunJobs do
         state
 
       _ when result == :timeout ->
-        Session.observe(state, {:agent_lookup_timeout, terminal}, run)
-        state
+        unless MapSet.member?(state.agent_lookup_timeouts, run),
+          do: Session.observe(state, {:agent_lookup_timeout, terminal}, run)
 
-      entry ->
+        update_in(state.agent_lookup_timeouts, &MapSet.put(&1, run))
+
+      _ when result == :live ->
+        update_in(state.agent_lookup_timeouts, &MapSet.delete(&1, run))
+
+      entry when result == :ended ->
         path = if entry["path"] == [], do: record["stage"], else: entry["path"]
         stage = if path == [], do: "root", else: Enum.join(path, "/")
         reason = "Agent #{entry["worker"]} at #{stage} (#{terminal}) ended without foreman done."

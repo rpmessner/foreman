@@ -14,22 +14,26 @@ defmodule Foreman.Connect.RunnerCommands do
       limit = Keyword.get(opts, :timeout, limit(program))
       env = Keyword.get(opts, :env, env(program))
 
-      case Elixir.System.find_executable(program) do
-        nil -> {:error, :enoent, ""}
-        executable -> timed(executable, argv, cwd, env, limit)
+      with {:program, executable} when is_binary(executable) <-
+             {:program, Elixir.System.find_executable(program)},
+           timeout when is_binary(timeout) <- Elixir.System.find_executable("timeout") do
+        timed(timeout, executable, argv, cwd, env, limit)
+      else
+        {:program, nil} -> {:error, :enoent, ""}
+        nil -> {:error, :missing_timeout, ""}
       end
     rescue
       error in ErlangError -> {:error, error.original, ""}
       ArgumentError -> {:error, :invalid_arguments, ""}
     end
 
-    defp timed(executable, argv, cwd, env, limit) do
+    defp timed(timeout, executable, argv, cwd, env, limit) do
       seconds = :erlang.float_to_binary(limit / 1000, decimals: 3)
       # GNU timeout puts the command in its own process group. Kill the whole
       # group at once so a shell exiting cannot spare a child that ignores TERM.
       args = ["--signal=KILL", seconds, executable | argv]
 
-      case Elixir.System.cmd("timeout", args, cd: cwd, stderr_to_stdout: true, env: env) do
+      case Elixir.System.cmd(timeout, args, cd: cwd, stderr_to_stdout: true, env: env) do
         {output, 0} -> {:ok, output}
         {output, 137} -> {:error, :timeout, output}
         {output, status} -> {:error, status, output}

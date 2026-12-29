@@ -34,7 +34,7 @@ defmodule Foreman.RunCommand do
     with {:ok, settings} <- settings(System.user_home!(), System.get_env()),
          {:ok, factory} <- FactorySpec.load(settings.factory),
          :ok <- require_programs() do
-      run(settings.runs, factory)
+      run(settings, factory)
     else
       {:error, problems} when is_list(problems) ->
         Check.print_problems(problems)
@@ -62,7 +62,13 @@ defmodule Foreman.RunCommand do
 
     with {:ok, overrides} <- read_settings(file) do
       settings = Map.merge(defaults, overrides)
-      {:ok, %{factory: Path.expand(settings["factory"]), runs: Path.expand(settings["runs"])}}
+
+      {:ok,
+       %{
+         factory: Path.expand(settings["factory"]),
+         runs: Path.expand(settings["runs"]),
+         agent_args: Map.get(settings, "agent_args", %{})
+       }}
     end
   end
 
@@ -73,8 +79,11 @@ defmodule Foreman.RunCommand do
     case File.read(file) do
       {:ok, bytes} ->
         with {:ok, settings} when is_map(settings) <- JSON.decode(bytes),
-             true <- Enum.all?(settings, &valid_setting?/1) do
-          {:ok, settings}
+             true <- Enum.all?(Map.delete(settings, "agent_args"), &valid_setting?/1) do
+          case validate_agent_args(Map.get(settings, "agent_args", %{})) do
+            :ok -> {:ok, settings}
+            {:error, sentence} -> {:error, "#{file}: #{sentence}"}
+          end
         else
           _ -> {:error, "#{file}: use a JSON object with absolute paths for factory and runs."}
         end
@@ -91,6 +100,27 @@ defmodule Foreman.RunCommand do
     do: not String.contains?(path, <<0>>)
 
   defp valid_setting?(_), do: false
+
+  defp validate_agent_args(args) do
+    if is_map(args) and
+         Enum.all?(args, fn {program, argv} ->
+           program in ~w(claude pi) and is_list(argv) and
+             Enum.all?(argv, &(is_binary(&1) and not String.contains?(&1, <<0>>)))
+         end) do
+      case Enum.find(args, fn {program, argv} -> Enum.any?(argv, &model_arg?(program, &1)) end) do
+        nil -> :ok
+        {program, _} -> {:error, "agent_args.#{program} cannot set the model; use the factory."}
+      end
+    else
+      {:error, "agent_args must map claude or pi to lists of strings without NUL bytes."}
+    end
+  end
+
+  defp model_arg?(_, "--model"), do: true
+  defp model_arg?(_, <<"--model=", _::binary>>), do: true
+  defp model_arg?("pi", "--provider"), do: true
+  defp model_arg?("pi", <<"--provider=", _::binary>>), do: true
+  defp model_arg?(_, _), do: false
 
   defp require_programs do
     case Enum.reject(@programs, &System.find_executable/1) do
@@ -119,14 +149,16 @@ defmodule Foreman.RunCommand do
     end
   end
 
-  defp runner_options do
+  defp runner_options(agent_args) do
+    opts = [agent_args: agent_args]
+
     case System.get_env("RELEASE_ROOT") do
-      nil -> []
-      root -> [agent_cli: Path.join(root, "bin/foreman")]
+      nil -> opts
+      root -> Keyword.put(opts, :agent_cli, Path.join(root, "bin/foreman"))
     end
   end
 
-  defp run(folder, factory) do
+  defp run(%{runs: folder, agent_args: agent_args}, factory) do
     session = __MODULE__.Session
 
     children = [
@@ -136,7 +168,7 @@ defmodule Foreman.RunCommand do
        runs_folder: folder,
        factory: factory,
        cwd: File.cwd!(),
-       runner: runner_options(),
+       runner: runner_options(agent_args),
        handler: {RunConsole, nil}},
       Supervisor.child_spec({Local, session: session, singleton: true}, restart: :permanent)
     ]
