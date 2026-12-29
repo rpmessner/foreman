@@ -58,7 +58,6 @@ defmodule Foreman.Connect.MergedWorkspace do
                    "status",
                    "--porcelain=v1",
                    "--untracked-files=all",
-                   "--ignored=matching",
                    "--ignore-submodules=none"
                  ]),
                {:ok, _} <- git.(["worktree", "remove", "--", path]) do

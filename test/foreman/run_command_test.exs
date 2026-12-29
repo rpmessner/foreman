@@ -235,8 +235,8 @@ defmodule Foreman.RunCommandTest do
     end)
   end
 
-  for change <- [:clean, :dirty, :new_commit] do
-    test "merged workspace cleanup with a #{change} worktree", %{home: home} do
+  for change <- [:clean, :ignored, :dirty, :tracked, :new_commit] do
+    test "merged workspace cleanup: #{change} worktree", %{home: home} do
       check_merged_workspace(home, unquote(change))
     end
   end
@@ -270,6 +270,8 @@ defmodule Foreman.RunCommandTest do
       assert {:ok, %{"test-run" => %{"workspace" => workspace}}, []} = Foreman.Runs.open(runs)
       %{"branch" => branch, "worktree" => tree} = workspace
       git!(checkout, ["config", "remote.origin.url", "https://github.com/acme/project.git"])
+      File.write!(Path.join(tree, ".gitignore"), "ignored.txt\n_build/\n")
+      git!(tree, ["add", ".gitignore"])
       pin = commit!(tree)
       prepare_merge(home, branch, pin)
       assert CLI.run(["stage", "handoff"], "ttest", namespace) == {0, "Stage handoff set."}
@@ -279,16 +281,29 @@ defmodule Foreman.RunCommandTest do
       expect(port, "test-1: Merged #{String.slice(pin, 0, 7)}.")
 
       case change do
-        :clean -> :ok
-        :dirty -> File.write!(Path.join(tree, "untracked.txt"), "Keep me")
-        :new_commit -> commit!(tree)
+        :clean ->
+          :ok
+
+        :ignored ->
+          File.write!(Path.join(tree, "ignored.txt"), "Generated")
+          File.mkdir!(Path.join(tree, "_build"))
+          File.write!(Path.join(tree, "_build/output"), "Generated")
+
+        :dirty ->
+          File.write!(Path.join(tree, "untracked.txt"), "Keep me")
+
+        :tracked ->
+          File.write!(Path.join(tree, ".gitignore"), "# Keep me\n")
+
+        :new_commit ->
+          commit!(tree)
       end
 
       # The kill stand-in lets us change Git after the finish is saved but before cleanup.
       File.touch!(Path.join(home, "end-agent"))
 
       case change do
-        :clean ->
+        change when change in [:clean, :ignored] ->
           expect(port, "test-1: Removed the merged worktree and local branch.")
           refute File.exists?(tree)
           assert git!(checkout, ["branch", "--list", branch]) == ""
@@ -296,6 +311,11 @@ defmodule Foreman.RunCommandTest do
         :dirty ->
           expect(port, "test-1: Workspace cleanup stopped: The worktree has uncommitted changes.")
           assert File.read!(Path.join(tree, "untracked.txt")) == "Keep me"
+          assert String.trim(git!(checkout, ["rev-parse", "refs/heads/#{branch}"])) == pin
+
+        :tracked ->
+          expect(port, "test-1: Workspace cleanup stopped: The worktree has uncommitted changes.")
+          assert File.read!(Path.join(tree, ".gitignore")) == "# Keep me\n"
           assert String.trim(git!(checkout, ["rev-parse", "refs/heads/#{branch}"])) == pin
 
         :new_commit ->
