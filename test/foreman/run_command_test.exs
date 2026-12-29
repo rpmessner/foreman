@@ -24,7 +24,8 @@ defmodule Foreman.RunCommandTest do
              {:ok,
               %{
                 factory: Path.join(home, "dev/utils/skills/factory"),
-                runs: Path.join(home, ".local/state/foreman-run/runs")
+                runs: Path.join(home, ".local/state/foreman-run/runs"),
+                agent_args: %{}
               }}
   end
 
@@ -39,17 +40,62 @@ defmodule Foreman.RunCommandTest do
     File.write!(file, JSON.encode!(%{"factory" => "/chosen/factory"}))
 
     assert RunCommand.settings(home, env) ==
-             {:ok, %{factory: "/chosen/factory", runs: Path.join(state, "foreman-run/runs")}}
+             {:ok,
+              %{
+                factory: "/chosen/factory",
+                runs: Path.join(state, "foreman-run/runs"),
+                agent_args: %{}
+              }}
 
     File.write!(file, JSON.encode!(%{"runs" => "/chosen/runs"}))
 
     assert RunCommand.settings(home, env) ==
-             {:ok, %{factory: Path.join(home, "dev/utils/skills/factory"), runs: "/chosen/runs"}}
+             {:ok,
+              %{
+                factory: Path.join(home, "dev/utils/skills/factory"),
+                runs: "/chosen/runs",
+                agent_args: %{}
+              }}
 
     File.write!(file, ~s({"runs":"relative"}))
 
     assert {:error, "#{file}: use a JSON object with absolute paths for factory and runs."} ==
              RunCommand.settings(home, env)
+  end
+
+  test "a malformed agent_args setting is refused at startup", %{home: home} do
+    file = Path.join(home, "config/foreman-run/settings.json")
+    configure(home, "/missing-factory", %{"agent_args" => %{"claude" => ["--name", 42]}})
+    {elixir, args, env} = command(home)
+
+    assert System.cmd(elixir, args, env: env, stderr_to_stdout: true) ==
+             {"#{file}: agent_args must map claude or pi to lists of strings without NUL bytes.\n",
+              1}
+  end
+
+  test "agent_args only accepts supported programs with argv-safe string lists", %{home: home} do
+    env = %{"XDG_CONFIG_HOME" => Path.join(home, "config")}
+
+    for invalid <- [nil, [], %{"bash" => []}, %{"pi" => "--no-session"}, %{"pi" => [<<0>>]}] do
+      configure(home, "/unused", %{"agent_args" => invalid})
+      assert {:error, sentence} = RunCommand.settings(home, env)
+      assert sentence =~ ": agent_args must map claude or pi to lists of strings"
+    end
+  end
+
+  test "agent_args cannot override the factory's model selection", %{home: home} do
+    env = %{"XDG_CONFIG_HOME" => Path.join(home, "config")}
+
+    for {program, argv} <- [
+          {"claude", ["--model", "other"]},
+          {"pi", ["--model=other"]},
+          {"pi", ["--provider", "other"]},
+          {"pi", ["--provider=other"]}
+        ] do
+      configure(home, "/unused", %{"agent_args" => %{program => argv}})
+      assert {:error, sentence} = RunCommand.settings(home, env)
+      assert sentence =~ ": agent_args.#{program} cannot set the model"
+    end
   end
 
   test "a factory that cannot load is reported exactly like check", %{home: home} do
@@ -81,6 +127,11 @@ defmodule Foreman.RunCommandTest do
     home: home
   } do
     checkout = fixture(home)
+
+    configure(home, Path.join(home, "factory"), %{
+      "agent_args" => %{"pi" => ["--name", "Worker; $(not-a-command)", "--no-session"]}
+    })
+
     {elixir, args, env} = command(home)
     {_, namespace} = List.keyfind(env, "FOREMAN_AGENT_NAMESPACE", 0)
     runs = Path.join(home, "state/foreman-run/runs")
@@ -91,11 +142,23 @@ defmodule Foreman.RunCommandTest do
       expect(port, "test-1: Agent started in ttest.")
       assert File.read!(Path.join(home, "terminal")) == "live"
 
-      prompt = File.read!(Path.join(home, "prompt"))
+      assert [
+               "pi",
+               "--model",
+               "openai-codex/gpt-6.2-sol",
+               "--name",
+               "Worker; $(not-a-command)",
+               "--no-session",
+               prompt,
+               ""
+             ] = home |> Path.join("argv") |> File.read!() |> String.split(<<0>>)
+
       launcher = Path.join(home, "release with spaces/bin/foreman")
       assert prompt =~ "`'#{launcher}' stage <stage/path>`"
       assert prompt =~ "`'#{launcher}' ask question '<question>'`"
       assert prompt =~ "`'#{launcher}' done '<summary>'`"
+
+      configure(home, Path.join(home, "factory"), %{"agent_args" => %{"pi" => ["--offline"]}})
 
       other_env =
         List.keystore(
@@ -243,12 +306,11 @@ defmodule Foreman.RunCommandTest do
           case "$1" in
             --name) name=$2; shift ;;
             --cwd) dir=$2; shift ;;
-            --) break ;;
+            --) shift; break ;;
           esac
           shift
         done
-        for arg; do prompt=$arg; done
-        printf '%s\n' "$prompt" > "$SCRATCH/prompt"
+        printf '%s\0' "$@" > "$SCRATCH/argv"
         printf 'launch\n' >> "$SCRATCH/launches"
         printf live > "$SCRATCH/terminal"
         printf '{"address":"ttest","state":"live","name":"%s","cwd":"%s"}\n' "$name" "$dir"
@@ -263,10 +325,14 @@ defmodule Foreman.RunCommandTest do
     checkout
   end
 
-  defp configure(home, factory) do
+  defp configure(home, factory, overrides \\ %{}) do
     dir = Path.join(home, "config/foreman-run")
     File.mkdir_p!(dir)
-    File.write!(Path.join(dir, "settings.json"), JSON.encode!(%{"factory" => factory}))
+
+    File.write!(
+      Path.join(dir, "settings.json"),
+      JSON.encode!(Map.put(overrides, "factory", factory))
+    )
   end
 
   defp program(home, name, text) do
