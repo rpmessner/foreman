@@ -190,6 +190,33 @@ defmodule Foreman.Connect.Runner do
     end
   end
 
+  def terminal_status(opts, cwd, terminal) do
+    if local_terminal?(terminal) do
+      case command(opts, cwd, "hc", ["get", "--json", terminal]) do
+        {:ok, output} ->
+          case JSON.decode(output) do
+            {:ok, %{"address" => ^terminal, "state" => "finished"}} -> :ended
+            {:ok, %{"address" => ^terminal, "state" => "live"}} -> :live
+            _ -> :unknown
+          end
+
+        {:error, 3, output} ->
+          case JSON.decode(output) do
+            {:ok, %{"error" => %{"kind" => "not_found"}}} -> :ended
+            _ -> :unknown
+          end
+
+        {:error, :timeout, _} ->
+          :timeout
+
+        _ ->
+          :unknown
+      end
+    else
+      :unknown
+    end
+  end
+
   def end_terminals(opts, terminals, cwd) do
     Enum.reduce_while(terminals, :ok, fn terminal, :ok ->
       case end_terminal(opts, terminal, cwd) do
@@ -365,10 +392,13 @@ defmodule Foreman.Connect.Runner do
       else: "'" <> String.replace(path, "'", "'\"'\"'") <> "'"
   end
 
-  def run(opts, cwd, program, args) do
+  def run(opts, cwd, program, args, on_timeout \\ &{:error, &1}) do
+    action = "#{program} #{List.first(Enum.drop_while(args, &String.starts_with?(&1, "--")))}"
+
     case command(opts, cwd, program, args) do
       {:ok, _} = ok -> ok
-      {:error, status, output} -> failure("#{program} #{hd(args)}", status, output)
+      {:error, :timeout, _} -> on_timeout.("#{action} timed out.")
+      {:error, status, output} -> failure(action, status, output)
     end
   end
 
@@ -376,6 +406,9 @@ defmodule Foreman.Connect.Runner do
     {module, arg} = Keyword.get(opts, :commands, {RunnerCommands.System, nil})
     module.run(arg, program, args, cwd)
   end
+
+  defp failure(command, :timeout, _output), do: {:error, "#{command} timed out."}
+  defp failure(_command, :missing_timeout, _output), do: {:error, "Could not find timeout."}
 
   defp failure(command, status, output) do
     detail =

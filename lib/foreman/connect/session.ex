@@ -16,7 +16,8 @@ defmodule Foreman.Connect.Session do
   without a harness (Pi on Sol by default).
 
   Timing options are positive milliseconds: `:reconnect_delay` (250),
-  `:reconnect_ceiling` (30,000), and `:retry_interval` (5,000). The optional
+  `:reconnect_ceiling` (30,000), `:retry_interval` (5,000), and
+  `:agent_check_interval` (5,000). The optional
   `:timer` follows `:erlang.start_timer/3`'s reference and message contract.
   Incoming lines are limited to 1 MiB, excluding the newline.
   """
@@ -77,6 +78,9 @@ defmodule Foreman.Connect.Session do
       delay: delay,
       ceiling: ceiling,
       retry_interval: milliseconds(opts, :retry_interval, 5_000),
+      agent_check_interval: milliseconds(opts, :agent_check_interval, 5_000),
+      agent_probe: nil,
+      agent_lookup_timeouts: MapSet.new(),
       reconnect: nil,
       retry: nil,
       phase: SessionLife.__fsm__(:initial),
@@ -86,6 +90,7 @@ defmodule Foreman.Connect.Session do
       line_number: 0
     }
 
+    RunJobs.schedule_agent_check(state)
     if opts[:defer_connection], do: {:ok, state}, else: {:ok, open(state)}
   end
 
@@ -244,6 +249,16 @@ defmodule Foreman.Connect.Session do
 
   def handle_info({:run_job, run, pid, result}, state),
     do: {:noreply, state |> RunJobs.result(run, pid, result) |> track_retries()}
+
+  def handle_info(:check_agents, state), do: {:noreply, RunJobs.check_agents(state)}
+
+  def handle_info({:agent_lookup, pid, run, terminal, result}, %{agent_probe: {pid, _}} = state),
+    do: {:noreply, state |> RunJobs.agent_lookup(run, terminal, result) |> track_retries()}
+
+  def handle_info({:DOWN, ref, :process, pid, _reason}, %{agent_probe: {pid, ref}} = state) do
+    RunJobs.schedule_agent_check(state)
+    {:noreply, %{state | agent_probe: nil}}
+  end
 
   def handle_info({:DOWN, ref, :process, _pid, reason}, state),
     do: {:noreply, state |> RunJobs.down(ref, reason) |> track_retries()}

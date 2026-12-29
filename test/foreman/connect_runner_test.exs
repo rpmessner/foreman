@@ -27,6 +27,11 @@ defmodule Foreman.ConnectRunnerTest do
     def close(_), do: :ok
   end
 
+  defmodule LookupObserver do
+    def handle({:agent_lookup_timeout, _} = event, test, ticket), do: send(test, {event, ticket})
+    def handle(_event, _test, _ticket), do: :ok
+  end
+
   defmodule OpenPull do
     def check(_), do: {:ok, %{unmerged_commits?: false, open_pull_request?: true}}
   end
@@ -35,10 +40,16 @@ defmodule Foreman.ConnectRunnerTest do
     @behaviour Foreman.Connect.RunnerCommands
 
     def run(test, program, args, cwd) do
+      ref = Process.monitor(test)
       send(test, {:command, self(), program, args, cwd})
 
       receive do
-        {:reply, result} -> result
+        {:reply, result} ->
+          Process.demonitor(ref, [:flush])
+          result
+
+        {:DOWN, ^ref, :process, ^test, _} ->
+          exit(:normal)
       end
     end
   end
@@ -152,6 +163,137 @@ defmodule Foreman.ConnectRunnerTest do
   end
 
   @tag :tmp_dir
+  test "a root terminal confirmed finished fails the run and keeps its workspace", %{tmp_dir: dir} do
+    {session, peer} = start_runner(dir, agent_check_interval: 20)
+    start_agent(session, peer, dir)
+    finish_probe(dir, "t123", "finished")
+
+    assert_receive {:frame, ^peer,
+                    %{"type" => "finish", "outcome" => "failed", "summary" => summary}},
+                   1_000
+
+    assert summary =~ "t123"
+    assert summary =~ "without foreman done"
+    kill(dir, "t123")
+    await(fn -> saved(dir)["workspace"]["terminals"] == [] end)
+    refute_received {:command, _, "git", _, _}
+  end
+
+  @tag :tmp_dir
+  test "a missing child names its worker and stage and fails the whole run", %{tmp_dir: dir} do
+    {session, peer} = start_runner(dir, factory: nested_factory(), agent_check_interval: 20)
+    start_agent(session, peer, dir)
+    root_probe = terminal_probe(dir, "t123")
+    assert {:ok, _} = agent(session, "t123", ["stage", "build"])
+    start_child(session, "t123", "t124")
+    reply(root_probe, {:ok, ~s({"address":"t123","state":"live"})})
+    reply(terminal_probe(dir, "t124"), {:error, 3, ~s({"error":{"kind":"not_found"}})})
+
+    assert_receive {:frame, ^peer,
+                    %{"type" => "finish", "outcome" => "failed", "summary" => summary}},
+                   1_000
+
+    assert summary == "Agent implementer at build (t124) ended without foreman done."
+    kill(dir, "t124")
+    kill(dir, "t123")
+    await(fn -> saved(dir)["workspace"]["terminals"] == [] end)
+  end
+
+  @tag :tmp_dir
+  test "a liveness check cannot fail a child Foreman is ending", %{tmp_dir: dir} do
+    factory =
+      put_in(
+        nested_factory().manifest["blueprint"]["stages"]["build"]["stages"]["work"]["to"],
+        "end"
+      )
+
+    {session, peer} = start_runner(dir, factory: factory, agent_check_interval: 20)
+    start_agent(session, peer, dir)
+    root_probe = terminal_probe(dir, "t123")
+    assert {:ok, _} = agent(session, "t123", ["stage", "build"])
+    start_child(session, "t123", "t124")
+    reply(root_probe, {:ok, ~s({"address":"t123","state":"live"})})
+    in_flight = terminal_probe(dir, "t124")
+    assert {:ok, _} = agent(session, "t124", ["stage", "build/work"])
+    assert {:ok, _} = agent(session, "t124", ["done", "Child work done"])
+    reply(in_flight, {:ok, ~s({"address":"t124","state":"finished"})})
+    kill(dir, "t124")
+    deliver(dir, "t123", "Child build finished: \"Child work done\"")
+    finish_probe(dir, "t123", "live")
+    assert saved(dir)["status"] == "working"
+    refute_received {:frame, ^peer, %{"type" => "finish"}}
+  end
+
+  @tag :tmp_dir
+  test "errors or ambiguous replies from Herdr leave the run working", %{tmp_dir: dir} do
+    {session, peer} = start_runner(dir, agent_check_interval: 20)
+    start_agent(session, peer, dir)
+
+    for reply <- [
+          {:error, 1, ~s({"error":{"kind":"unreachable"}})},
+          {:error, :timeout, ""},
+          {:ok, ~s({"terminals":[]})},
+          {:ok, ~s({"address":"t999","state":"finished"})}
+        ] do
+      reply(terminal_probe(dir, "t123"), reply)
+    end
+
+    finish_probe(dir, "t123", "live")
+    assert saved(dir)["status"] == "working"
+    refute_received {:frame, ^peer, %{"type" => "finish"}}
+  end
+
+  @tag :tmp_dir
+  test "a run reports a lookup timeout once until Herdr answers again", %{tmp_dir: dir} do
+    {session, peer} =
+      start_runner(dir,
+        factory: nested_factory(),
+        agent_check_interval: 20,
+        handler: {LookupObserver, self()}
+      )
+
+    start_agent(session, peer, dir)
+    root_probe = terminal_probe(dir, "t123")
+    assert {:ok, _} = agent(session, "t123", ["stage", "build"])
+    start_child(session, "t123", "t124")
+    reply(root_probe, {:ok, ~s({"address":"t123","state":"live"})})
+    timeout = {:error, :timeout, ""}
+
+    reply(terminal_probe(dir, "t124"), timeout)
+    finish_probe(dir, "t123", "live")
+    assert_receive {{:agent_lookup_timeout, "t124"}, "test-1"}
+
+    reply(terminal_probe(dir, "t124"), timeout)
+    finish_probe(dir, "t123", "live")
+
+    for terminal <- ~w(t124 t123),
+        do: reply(terminal_probe(dir, terminal), {:error, 1, "Herdr unavailable"})
+
+    finish_probe(dir, "t124", "live")
+    finish_probe(dir, "t123", "live")
+    worker = terminal_probe(dir, "t124")
+    refute_received {{:agent_lookup_timeout, _}, "test-1"}
+
+    reply(worker, timeout)
+    finish_probe(dir, "t123", "live")
+    assert_receive {{:agent_lookup_timeout, "t124"}, "test-1"}
+    assert saved(dir)["status"] == "working"
+  end
+
+  @tag :tmp_dir
+  test "restart checks the saved root for a death while Foreman was down", %{tmp_dir: dir} do
+    {session, peer} = start_runner(dir)
+    start_agent(session, peer, dir)
+    crash(session)
+
+    {_session, peer} = start_runner(dir, agent_check_interval: 20)
+    finish_probe(dir, "t123", "finished")
+    assert_receive {:frame, ^peer, %{"type" => "finish", "outcome" => "failed"}}, 1_000
+    kill(dir, "t123")
+    await(fn -> saved(dir)["workspace"]["terminals"] == [] end)
+  end
+
+  @tag :tmp_dir
   test "root done asks Docket about the PR and commit read from the run's branch", %{tmp_dir: dir} do
     {session, peer, path, branch} = enter_merge(dir)
     assert {:ok, _} = agent(session, "t123", ["done", "Ready to land"])
@@ -172,8 +314,21 @@ defmodule Foreman.ConnectRunnerTest do
     merge_command(path, {:ok, ""})
     refute_received {:frame, ^peer, %{"type" => "finish"}}
     view_pull(path, pull(branch, @pin, "MERGED"))
-    merged_finish(peer)
-    kill(dir, "t123")
+    merged_finish(peer, dir)
+  end
+
+  @tag :tmp_dir
+  @tag capture_log: true
+  test "a timed-out PUT uses read-back only", %{tmp_dir: dir} do
+    {session, peer, path, branch, ask} = waiting_merge(dir, retry_interval: 25)
+    answer_merge(session, peer, ask, "approved")
+    view_pull(path, pull(branch))
+    local_head(path, branch, @pin)
+    merge_command(path, {:error, :timeout, ""})
+    view_pull(path, pull(branch))
+    view_pull(path, pull(branch, @pin, "MERGED"))
+    merged_finish(peer, dir)
+    refute_received {:command, _, "gh", ["api" | _], _}
   end
 
   for outcome <- ~w(answered withdrawn unanswered) do
@@ -219,8 +374,7 @@ defmodule Foreman.ConnectRunnerTest do
     {session, peer, path, branch, ask} = waiting_merge(dir)
     answer_merge(session, peer, ask, "merged")
     view_pull(path, pull(branch, @pin, "MERGED"))
-    merged_finish(peer)
-    kill(dir, "t123")
+    merged_finish(peer, dir)
     refute_received {:command, _, "gh", ["api" | _], _}
   end
 
@@ -268,8 +422,7 @@ defmodule Foreman.ConnectRunnerTest do
       view_pull(path, lagging_pull(branch, unquote(lag)))
       refute_received {:frame, ^peer, %{"type" => "finish"}}
       view_pull(path, pull(branch, @pin, "MERGED"))
-      merged_finish(peer)
-      kill(dir, "t123")
+      merged_finish(peer, dir)
       refute_received {:command, _, "gh", ["api" | _], _}
     end
   end
@@ -297,8 +450,7 @@ defmodule Foreman.ConnectRunnerTest do
     local_head(path, branch, @pin)
     merge_command(path, {:ok, ~s({"merged":true})})
     view_pull(path, pull(branch, @pin, "MERGED"))
-    merged_finish(peer)
-    kill(dir, "t123")
+    merged_finish(peer, dir)
   end
 
   @tag :tmp_dir
@@ -328,8 +480,7 @@ defmodule Foreman.ConnectRunnerTest do
     {session, peer} = start_runner(dir)
     assert {:ok, _} = agent(session, "t123", ["done", "Ready to land"])
     view_pull(path, pull(branch, @pin, "MERGED"))
-    merged_finish(peer)
-    kill(dir, "t123")
+    merged_finish(peer, dir)
     refute_received {:command, _, "gh", ["api" | _], _}
     refute_received {:command, _, "git", _, _}
   end
@@ -396,8 +547,7 @@ defmodule Foreman.ConnectRunnerTest do
     local_head(path, branch, @pin)
     merge_command(path, {:ok, ""})
     view_pull(path, pull(branch, @pin, "MERGED"))
-    merged_finish(peer)
-    kill(dir, "t123")
+    merged_finish(peer, dir)
   end
 
   @tag :tmp_dir
@@ -411,8 +561,7 @@ defmodule Foreman.ConnectRunnerTest do
     local_head(path, branch, @pin)
     merge_command(path, {:ok, ""})
     view_pull(path, pull(branch, @pin, "MERGED"))
-    merged_finish(peer)
-    kill(dir, "t123")
+    merged_finish(peer, dir)
     refute_received {:frame, ^peer, %{"type" => "ask"}}
   end
 
@@ -434,8 +583,7 @@ defmodule Foreman.ConnectRunnerTest do
     view_pull(path, pull(branch))
     refute_received {:frame, ^peer, %{"type" => "finish"}}
     view_pull(path, merged)
-    merged_finish(peer)
-    kill(dir, "t123")
+    merged_finish(peer, dir)
     refute_received {:command, _, "gh", ["api" | _], _}
   end
 
@@ -506,8 +654,7 @@ defmodule Foreman.ConnectRunnerTest do
     stop(session, peer)
     reply(worker, {:ok, ""})
     view_pull(path, pull(branch, @pin, "MERGED"))
-    merged_finish(peer)
-    kill(dir, "t123")
+    merged_finish(peer, dir)
   end
 
   @tag :tmp_dir
@@ -1183,7 +1330,7 @@ defmodule Foreman.ConnectRunnerTest do
     worker
   end
 
-  defp merged_finish(peer) do
+  defp merged_finish(peer, dir) do
     assert_receive {:frame, ^peer,
                     %{
                       "type" => "finish",
@@ -1191,6 +1338,16 @@ defmodule Foreman.ConnectRunnerTest do
                       "commit" => @pin,
                       "summary" => "Ready to land"
                     }}
+
+    kill(dir, "t123")
+
+    assert_receive {:command, worker, "git",
+                    ["for-each-ref", "--format=%(refname) %(objectname)", _], ^dir}
+
+    reply(worker, {:ok, ""})
+    assert_receive {:command, worker, "git", ["worktree", "list", "--porcelain", "-z"], ^dir}
+    reply(worker, {:ok, ""})
+    await(fn -> saved(dir)["workspace"]["terminals"] == [] end)
   end
 
   defp lagging_pull(branch, :open), do: pull(branch)
@@ -1224,6 +1381,8 @@ defmodule Foreman.ConnectRunnerTest do
         transport: Peer,
         command: {"peer", [self()]},
         retry_interval: Keyword.get(opts, :retry_interval, 5_000),
+        agent_check_interval: Keyword.get(opts, :agent_check_interval, 5_000),
+        handler: Keyword.get(opts, :handler),
         runner: [commands: {Commands, self()}, agent_args: Keyword.get(opts, :agent_args, %{})]
       )
 
@@ -1388,6 +1547,18 @@ defmodule Foreman.ConnectRunnerTest do
     })
 
     assert_receive {:frame, ^peer, %{"type" => "ack", "id" => "d-stop"}}
+  end
+
+  defp terminal_probe(dir, terminal) do
+    assert_receive {:command, worker, "hc", ["get", "--json", ^terminal], ^dir}, 1_000
+    worker
+  end
+
+  defp finish_probe(dir, terminal, state) do
+    reply(
+      terminal_probe(dir, terminal),
+      {:ok, JSON.encode!(%{"address" => terminal, "state" => state})}
+    )
   end
 
   defp kill(dir, terminal) do

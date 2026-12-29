@@ -181,9 +181,9 @@ defmodule Foreman.Connect.PullRequest do
       {:ok, _} ->
         :done
 
-      {:error, _} ->
+      {:error, reason} ->
         {:error,
-         "No open pull request was found and Foreman could not confirm the branch has no unmerged commits."}
+         "No open pull request was found and Foreman could not confirm the branch has no unmerged commits. #{reason}"}
     end
   end
 
