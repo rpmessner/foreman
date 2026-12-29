@@ -4,6 +4,8 @@ Foreman runs an Open Factory Spec 0.2.0 factory. Docket offers approved tickets 
 
 ## Start and stop
 
+While Foreman is connected, Docket sends it every new build start in every project. Docket skips tickets that already have a build running. To limit what Foreman receives, use Docket's approvals, holds, pauses, and build limit.
+
 On Linux, put `docket`, `hc`, `git`, `gh`, and GNU `timeout` on `PATH`. Start Herdr and make sure GitHub and your factory's agent tools are signed in. Build with Elixir 1.19 and Erlang/OTP 28:
 
 ```sh
@@ -12,7 +14,7 @@ MIX_ENV=prod mix release foreman
 "$PWD/_build/prod/rel/foreman/bin/foreman" run
 ```
 
-Expect `Connecting to docket.` and then `Connected to docket.` Docket can offer approved tickets from any project on this machine. Foreman allows only one running instance and installs no service. Use the full release path if `foreman` on `PATH` is the old ticket tool.
+Expect `Connecting to docket.` and then `Connected to docket.` Foreman allows only one running instance and installs no service. Use the full release path if `foreman` on `PATH` is the old ticket tool.
 
 Press Ctrl-C or send `SIGTERM` to stop Foreman. Agents stay open in Herdr. Run the same command with the same runs folder to pick them up. When Docket tells Foreman to stop a run, Foreman ends its agent terminals.
 
