@@ -161,7 +161,7 @@ defmodule Foreman.RunCommandTest do
     with_command(elixir, args, env, fn port ->
       expect(port, "Connected to docket.")
       expect(port, "test-1: Run offered.")
-      expect(port, "test-1: Agent started in ttest.")
+      expect(port, "test-1: Worker root started in ttest.")
       assert File.read!(Path.join(home, "terminal")) == "live"
 
       assert [
@@ -235,6 +235,22 @@ defmodule Foreman.RunCommandTest do
     end)
   end
 
+  test "the run console reports one start per root and child worker", %{home: home} do
+    fixture(home)
+    {elixir, args, env} = command(home)
+    {_, namespace} = List.keyfind(env, "FOREMAN_AGENT_NAMESPACE", 0)
+
+    with_command(elixir, args, env, fn port ->
+      expect(port, "Connected to docket.")
+      expect(port, "test-1: Run offered.", :next)
+      expect(port, "test-1: Worker root started in ttest.", :next)
+      assert CLI.run(["stage", "build"], "ttest", namespace) == {0, "Stage build set."}
+      expect(port, "test-1: Worker builder started in tchild.", :next)
+      stop(port)
+      refute_received {^port, {:data, {:eol, <<_::binary-size(9), "test-1: ", _::binary>>}}}
+    end)
+  end
+
   for change <- [:clean, :ignored, :dirty, :tracked, :new_commit] do
     test "merged workspace cleanup: #{change} worktree", %{home: home} do
       check_merged_workspace(home, unquote(change))
@@ -266,7 +282,7 @@ defmodule Foreman.RunCommandTest do
     runs = Path.join(home, "state/foreman-run/runs")
 
     with_command(elixir, args, env, fn port ->
-      expect(port, "test-1: Agent started in ttest.")
+      expect(port, "test-1: Worker root started in ttest.")
       assert {:ok, %{"test-run" => %{"workspace" => workspace}}, []} = Foreman.Runs.open(runs)
       %{"branch" => branch, "worktree" => tree} = workspace
       git!(checkout, ["config", "remote.origin.url", "https://github.com/acme/project.git"])
@@ -380,6 +396,13 @@ defmodule Foreman.RunCommandTest do
       "---\nworkerRole: foreman\n---\nTest worker.\n"
     )
 
+    File.mkdir_p!(Path.join(factory, "workers/builder"))
+
+    File.write!(
+      Path.join(factory, "workers/builder/worker.md"),
+      "---\nworkerRole: implement\n---\nTest worker.\n"
+    )
+
     File.write!(Path.join(factory, "factory.yaml"), """
     schemaVersion: "0.2.0"
     name: test
@@ -389,7 +412,13 @@ defmodule Foreman.RunCommandTest do
       worker: root
       start: {to: work}
       stages:
-        work: {worker: root, prompt: Work., to: handoff}
+        work:
+          worker: root
+          prompt: Work.
+          to:
+            - {stage: build, when: Work needs a builder.}
+            - {stage: handoff, when: Work is complete.}
+        build: {worker: builder, prompt: Build., to: handoff}
         handoff: {worker: root, prompt: Report., to: end}
     """)
 
@@ -468,10 +497,12 @@ defmodule Foreman.RunCommandTest do
     program(home, "hc", ~S'''
     case "$1" in
       run)
+        terminal=ttest
         while [ "$#" -gt 0 ]; do
           case "$1" in
             --name) name=$2; shift ;;
             --cwd) dir=$2; shift ;;
+            --parent) terminal=tchild; shift ;;
             --) shift; break ;;
           esac
           shift
@@ -479,7 +510,7 @@ defmodule Foreman.RunCommandTest do
         printf '%s\0' "$@" > "$SCRATCH/argv"
         printf 'launch\n' >> "$SCRATCH/launches"
         printf live > "$SCRATCH/terminal"
-        printf '{"address":"ttest","state":"live","name":"%s","cwd":"%s"}\n' "$name" "$dir"
+        printf '{"address":"%s","state":"live","name":"%s","cwd":"%s"}\n' "$terminal" "$name" "$dir"
         ;;
       send) printf '{}\n' ;;
       kill)
@@ -566,13 +597,14 @@ defmodule Foreman.RunCommandTest do
     end
   end
 
-  defp expect(port, message) do
+  defp expect(port, message, mode \\ :search) do
     receive do
       {^port, {:data, {:eol, <<stamp::binary-size(8), " ", ^message::binary>>}}} ->
         assert {:ok, _} = Time.from_iso8601(stamp)
 
-      {^port, {:data, {:eol, _line}}} ->
-        expect(port, message)
+      {^port, {:data, {:eol, line}}} ->
+        if mode == :next, do: flunk("Expected #{inspect(message)}, got #{inspect(line)}")
+        expect(port, message, mode)
 
       {^port, {:exit_status, status}} ->
         flunk("Foreman exited with #{status} before: #{message}")

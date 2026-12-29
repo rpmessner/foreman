@@ -17,11 +17,8 @@ defmodule Foreman.RunConsole do
   def handle({:start, _}, _, ticket), do: line("Run offered.", ticket)
   def handle({:answer, _}, _, ticket), do: line("Answer received.", ticket)
 
-  def handle({:child_started, terminal}, _, ticket),
-    do: line("Agent started in #{terminal}.", ticket)
-
-  def handle({:outgoing, %{"type" => "progress"}, %{"terminals" => [terminal]}, _}, _, ticket),
-    do: line("Agent started in #{terminal}.", ticket)
+  def handle({:agent_started, worker, terminal}, _, ticket),
+    do: line("Worker #{worker} started in #{terminal}.", ticket)
 
   def handle({:outgoing, %{"type" => "ask", "kind" => "question"}, _, sent}, _, ticket),
     do: line(if(sent, do: "Question sent.", else: "Question queued for docket."), ticket)
