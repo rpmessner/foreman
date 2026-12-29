@@ -4,7 +4,7 @@ Foreman runs an Open Factory Spec 0.2.0 factory. Docket offers approved tickets 
 
 ## Start and stop
 
-On Linux, put `docket`, `hc`, `git`, and `gh` on `PATH`. Start Herdr and make sure GitHub and your factory's agent tools are signed in. Build with Elixir 1.19 and Erlang/OTP 28:
+On Linux, put `docket`, `hc`, `git`, `gh`, and GNU `timeout` on `PATH`. Start Herdr and make sure GitHub and your factory's agent tools are signed in. Build with Elixir 1.19 and Erlang/OTP 28:
 
 ```sh
 mix deps.get
@@ -41,4 +41,6 @@ Use the release path in the agent's launch prompt. Agent commands work only from
 - `foreman ask question '<question>'` or `foreman ask pictures <choices.json>` sends a question or picture choices to Docket. Wait for the answer in Herdr.
 - `foreman done '<summary>'` completes a child stage or asks Foreman to finish the run. If the root worker needs a merge, it opens the pull request into `main` first. Foreman checks the branch and asks for approval.
 
-Foreman does not detect dead agent terminals, time out stalled tools, remove worktrees after a merge, or set agent permission modes. Run it where you can see and respond to problems.
+If a root or child terminal ends before `foreman done`, Foreman fails the run once Herdr confirms the terminal ended or is gone. If Herdr is unreachable, the run stays as it is. Calls time out after 60 seconds for Git, 15 for `gh`, and 5 for `hc`. If the merge request times out, Foreman checks GitHub for the result rather than sending the same request again.
+
+After a confirmed merge, Foreman removes the clean run worktree and its local branch if the branch has no commits beyond the merged head. It reports why it stopped if cleanup is unsafe. It leaves remote branches alone and keeps started worktrees for stopped or failed runs. Foreman does not set agent permission modes or handle sign-in prompts.

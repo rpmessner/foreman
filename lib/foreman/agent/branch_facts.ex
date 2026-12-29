@@ -10,6 +10,8 @@ defmodule Foreman.Agent.BranchFacts.GitHub do
   @moduledoc "Checks the recorded branch against its pinned base and queries GitHub from its worktree."
   @behaviour Foreman.Agent.BranchFacts
 
+  alias Foreman.Connect.RunnerCommands.System, as: Commands
+
   @impl true
   def check(%{"worktree" => dir, "branch" => branch, "base_commit" => base}) do
     with {:ok, unmerged?} <- unmerged(dir, branch, base),
@@ -23,26 +25,22 @@ defmodule Foreman.Agent.BranchFacts.GitHub do
     tip = "refs/heads/" <> branch
     args = ["--no-replace-objects", "merge-base", "--is-ancestor", tip, base]
 
-    case System.cmd("git", args, cd: dir, stderr_to_stdout: true) do
-      {_, 0} -> {:ok, false}
-      {_, 1} -> {:ok, true}
+    case Commands.run(nil, "git", args, dir) do
+      {:ok, _} -> {:ok, false}
+      {:error, 1, _} -> {:ok, true}
       _ -> {:error, :git}
     end
-  rescue
-    ErlangError -> {:error, :git}
   end
 
   defp open_pull_request(dir, branch) do
     args = ["pr", "list", "--state", "open", "--head", branch, "--json", "number", "--limit", "1"]
     env = [{"GH_PROMPT_DISABLED", "1"}, {"GH_NO_UPDATE_NOTIFIER", "1"}, {"GH_REPO", nil}]
 
-    with {output, 0} <- System.cmd("gh", args, cd: dir, env: env, stderr_to_stdout: true),
+    with {:ok, output} <- Commands.run([env: env], "gh", args, dir),
          {:ok, pulls} when is_list(pulls) <- JSON.decode(output) do
       {:ok, pulls != []}
     else
       _ -> {:error, :github}
     end
-  rescue
-    ErlangError -> {:error, :github}
   end
 end

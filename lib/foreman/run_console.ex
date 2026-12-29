@@ -64,6 +64,15 @@ defmodule Foreman.RunConsole do
   def handle({:workspace_retry, reason}, _, ticket),
     do: line("Could not update the run; trying again: #{reason_text(reason)}", ticket)
 
+  def handle({:agent_lookup_timeout, terminal}, _, ticket),
+    do: line("Could not check agent #{terminal}: hc get timed out.", ticket)
+
+  def handle({:merged_workspace, :ok}, _, ticket),
+    do: line("Removed the merged worktree and local branch.", ticket)
+
+  def handle({:merged_workspace, {:error, reason}}, _, ticket),
+    do: line("Workspace cleanup stopped: #{reason_text(reason)}", ticket)
+
   def handle({:merge_problem, reason}, _, ticket),
     do: line("Could not finish the run: #{reason_text(reason)}", ticket)
 

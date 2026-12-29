@@ -2,8 +2,80 @@ defmodule Foreman.Connect.RunJobs do
   @moduledoc false
 
   alias Foreman.{Connect, Runs}
-  alias Foreman.Connect.{Execution, MergeGate, PullRequest, Runner, Session}
+  alias Foreman.Connect.{Execution, MergeGate, MergedWorkspace, PullRequest, Runner, Session}
   require Logger
+
+  def schedule_agent_check(%{runner: nil}), do: :ok
+
+  def schedule_agent_check(state),
+    do: Process.send_after(self(), :check_agents, state.agent_check_interval)
+
+  def check_agents(state) do
+    candidates =
+      for {run, record} <- (state.conversation && state.conversation.runs) || %{},
+          entries = agents_to_check(state, run, record),
+          entries != [],
+          do: {run, Enum.map(entries, & &1["terminal"])}
+
+    case candidates do
+      [] ->
+        schedule_agent_check(state)
+        state
+
+      _ ->
+        session = self()
+
+        probe =
+          spawn_monitor(fn ->
+            for {run, terminals} <- candidates, Process.alive?(session) do
+              Enum.find(terminals, fn terminal ->
+                result = Runner.terminal_status(state.runner, state.cwd, terminal)
+
+                if result != :unknown,
+                  do: send(session, {:agent_lookup, self(), run, terminal, result})
+
+                result == :ended
+              end)
+            end
+          end)
+
+        %{state | agent_probe: probe}
+    end
+  end
+
+  def agent_lookup(state, run, terminal, result) do
+    record = record(state, run)
+
+    case Enum.find(agents_to_check(state, run, record), &(&1["terminal"] == terminal)) do
+      nil ->
+        state
+
+      _ when result == :timeout ->
+        Session.observe(state, {:agent_lookup_timeout, terminal}, run)
+        state
+
+      entry ->
+        path = if entry["path"] == [], do: record["stage"], else: entry["path"]
+        stage = if path == [], do: "root", else: Enum.join(path, "/")
+        reason = "Agent #{entry["worker"]} at #{stage} (#{terminal}) ended without foreman done."
+        fail_agent(state, run, reason)
+    end
+  end
+
+  # A root that called done has handed off to the merge gate. A retiring
+  # child has handed off its result and is being ended by Foreman itself.
+  defp agents_to_check(
+         state,
+         run,
+         %{"status" => status, "execution" => %{"stack" => stack}} = record
+       )
+       when status in ~w(working waiting) and not is_map_key(record, "merge") do
+    if state.jobs[run] in [nil, :retry],
+      do: Enum.filter(stack, &(&1["state"] == "active")),
+      else: []
+  end
+
+  defp agents_to_check(_state, _run, _record), do: []
 
   def recover(%{runner: nil} = state), do: state
 
@@ -147,6 +219,9 @@ defmodule Foreman.Connect.RunJobs do
 
   defp settle(state, run, {:cleanup, summary}, :ok), do: complete(state, run, summary)
 
+  defp settle(state, run, {:cleanup, summary}, {:merged_workspace, result}),
+    do: complete(state, run, summary, {:merged_workspace, result})
+
   defp settle(state, run, {:cleanup, summary}, {:error, reason}),
     do: retry_later(state, run, summary, reason)
 
@@ -161,12 +236,12 @@ defmodule Foreman.Connect.RunJobs do
     do: settle(state, run, :attach_child, {:ok, terminal})
 
   defp settle(state, run, :find_child, {:ok, _}),
-    do: fail_child(state, run, "No single live terminal for the interrupted child launch.")
+    do: fail_agent(state, run, "No single live terminal for the interrupted child launch.")
 
   defp settle(state, run, :launch_child, {:error, reason, :no_terminal}),
-    do: fail_child(state, run, reason)
+    do: fail_agent(state, run, reason)
 
-  defp settle(state, run, :launch_child, {:error, reason}), do: fail_child(state, run, reason)
+  defp settle(state, run, :launch_child, {:error, reason}), do: fail_agent(state, run, reason)
 
   defp settle(state, run, :end_child, :ok),
     do: update_execution(state, run, &Execution.returned/1)
@@ -265,12 +340,14 @@ defmodule Foreman.Connect.RunJobs do
           case record do
             %{"workspace" => %{"terminals" => [_ | _] = terminals}} ->
               job(state, run, {:cleanup, summary}, fn ->
-                with {:ok, extra} <- child_attempt_if_launching(state, record) do
-                  Runner.end_terminals(
-                    state.runner,
-                    Enum.uniq(extra ++ Enum.reverse(terminals)),
-                    state.cwd
-                  )
+                with {:ok, extra} <- child_attempt_if_launching(state, record),
+                     :ok <-
+                       Runner.end_terminals(
+                         state.runner,
+                         Enum.uniq(extra ++ Enum.reverse(terminals)),
+                         state.cwd
+                       ) do
+                  cleanup_merged_workspace(state.runner, record)
                 end
               end)
 
@@ -300,7 +377,17 @@ defmodule Foreman.Connect.RunJobs do
     workspace = record["workspace"]
     target = record["merge"]["target"]
     delay = state.retry_interval
-    cmd = &Runner.run(state.runner, workspace["worktree"], &1, &2)
+
+    cmd = fn
+      "gh", ["api" | _] = args ->
+        Runner.run(state.runner, workspace["worktree"], "gh", args, fn timeout ->
+          {:verify_later,
+           "#{timeout} The merge result is unknown; checking GitHub without another write."}
+        end)
+
+      program, args ->
+        Runner.run(state.runner, workspace["worktree"], program, args)
+    end
 
     job(state, run, :merge_gate, fn ->
       case action do
@@ -322,6 +409,18 @@ defmodule Foreman.Connect.RunJobs do
   end
 
   defp reconcile_merge(state, _run, _record, _action), do: state
+
+  defp cleanup_merged_workspace(
+         opts,
+         %{
+           "status" => "finished",
+           "last_outcome" => %{"outcome" => "merged"},
+           "execution" => _
+         } = record
+       ),
+       do: {:merged_workspace, MergedWorkspace.remove(opts, record)}
+
+  defp cleanup_merged_workspace(_opts, _record), do: :ok
 
   defp child_attempt_if_launching(state, record) do
     if Execution.child_effect(record) == :find_child,
@@ -386,7 +485,7 @@ defmodule Foreman.Connect.RunJobs do
     end
   end
 
-  defp fail_child(state, run, reason) do
+  defp fail_agent(state, run, reason) do
     case record(state, run)["status"] do
       status when status in ~w(stopping finished) ->
         reconcile(state, run)
@@ -406,12 +505,16 @@ defmodule Foreman.Connect.RunJobs do
     end
   end
 
-  defp complete(state, run, summary) do
+  defp complete(state, run, summary, observation \\ nil) do
     case record(state, run) do
       %{"status" => "finished"} = record ->
         case save(state, run, Connect.clear_terminals(record)) do
-          {:ok, state} -> state
-          {:error, reason} -> retry_later(state, run, summary, reason)
+          {:ok, state} ->
+            if observation, do: Session.observe(state, observation, run)
+            state
+
+          {:error, reason} ->
+            retry_later(state, run, summary, reason)
         end
 
       %{"status" => status} = record when status in ~w(offered stopping) ->

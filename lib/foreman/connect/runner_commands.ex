@@ -9,15 +9,36 @@ defmodule Foreman.Connect.RunnerCommands do
     @behaviour Foreman.Connect.RunnerCommands
 
     @impl true
-    def run(_arg, program, argv, cwd) do
-      case Elixir.System.cmd(program, argv, cd: cwd, stderr_to_stdout: true, env: env(program)) do
-        {output, 0} -> {:ok, output}
-        {output, status} -> {:error, status, output}
+    def run(opts, program, argv, cwd) do
+      opts = opts || []
+      limit = Keyword.get(opts, :timeout, limit(program))
+      env = Keyword.get(opts, :env, env(program))
+
+      case Elixir.System.find_executable(program) do
+        nil -> {:error, :enoent, ""}
+        executable -> timed(executable, argv, cwd, env, limit)
       end
     rescue
       error in ErlangError -> {:error, error.original, ""}
       ArgumentError -> {:error, :invalid_arguments, ""}
     end
+
+    defp timed(executable, argv, cwd, env, limit) do
+      seconds = :erlang.float_to_binary(limit / 1000, decimals: 3)
+      # GNU timeout puts the command in its own process group. Kill the whole
+      # group at once so a shell exiting cannot spare a child that ignores TERM.
+      args = ["--signal=KILL", seconds, executable | argv]
+
+      case Elixir.System.cmd("timeout", args, cd: cwd, stderr_to_stdout: true, env: env) do
+        {output, 0} -> {:ok, output}
+        {output, 137} -> {:error, :timeout, output}
+        {output, status} -> {:error, status, output}
+      end
+    end
+
+    defp limit("hc"), do: 5_000
+    defp limit("gh"), do: 15_000
+    defp limit(_), do: 60_000
 
     defp env("gh"), do: [{"GH_PROMPT_DISABLED", "1"}, {"GH_HOST", nil}, {"GH_REPO", nil}]
     defp env(_), do: []

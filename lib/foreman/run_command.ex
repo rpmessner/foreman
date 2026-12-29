@@ -6,7 +6,7 @@ defmodule Foreman.RunCommand do
   alias Foreman.Connect.Session
   alias Foreman.FactorySpec.Check
 
-  @programs ~w(docket hc git gh)
+  @programs ~w(docket hc git gh timeout)
   @lock_address %{family: :local, path: <<0, "foreman.run">>}
 
   def main(args, lock_address \\ @lock_address)

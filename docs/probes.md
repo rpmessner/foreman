@@ -121,4 +121,6 @@ Names are at most 32 characters (`hc run --help`). In the slice 8 release check,
 
 `hc ls --json --label foreman.launch=<token>` returned matching live terminals with their names and launch directories, but without their labels. Do not use `--all` here: it also returned finished terminals that did not match the label. `hc kill --json <address>` returned `state: "finished"` and `reason: "killed"`.
 
+`hc get --json <address>` on scratch terminal `t10dd` exited 0 and reported `address: "t10dd", state: "live"`. After `hc kill --json t10dd`, the same lookup returned the same address with `state: "finished", reason: "killed"`. After `hc rm t10dd`, it exited 3 with JSON `error.kind: "not_found"`. Foreman checks the recorded address directly; an omitted listing entry or any other error cannot establish that a terminal ended.
+
 `PATH=/scratch/bin:$PATH hc run -- /bin/sh -c 'printf "%s\n" "$PATH"'` printed the daemon's `PATH`, without `/scratch/bin`. `hc run --help` lists no environment override. Run prompts use the release's absolute `bin/foreman` path so the worker does not call another `foreman` on the daemon's `PATH`.

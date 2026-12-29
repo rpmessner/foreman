@@ -74,7 +74,7 @@ defmodule Foreman.RunCommandTest do
     {elixir, args, env} = command(home, ~s|System.put_env("PATH", "/no/such/bin"); |)
 
     assert System.cmd(elixir, args, env: env, stderr_to_stdout: true) ==
-             {"Required programs not found on PATH: docket, hc, git, gh.\n", 1}
+             {"Required programs not found on PATH: docket, hc, git, gh, timeout.\n", 1}
   end
 
   test "one foreman accepts an offer, serves agents and resumes their run after a stop", %{
@@ -142,8 +142,109 @@ defmodule Foreman.RunCommandTest do
                 }
               }, []} = Foreman.Runs.open(runs)
 
+      assert {:ok, %{"test-run" => %{"workspace" => workspace}}, []} = Foreman.Runs.open(runs)
+      assert File.dir?(workspace["worktree"])
+      assert git!(checkout, ["rev-parse", "refs/heads/#{workspace["branch"]}"]) != ""
       stop(port)
     end)
+  end
+
+  for change <- [:clean, :dirty, :new_commit] do
+    test "merged workspace cleanup with a #{change} worktree", %{home: home} do
+      check_merged_workspace(home, unquote(change))
+    end
+  end
+
+  defp check_merged_workspace(home, change) do
+    checkout = fixture(home)
+    File.touch!(Path.join(home, "merge-case"))
+    {elixir, args, env} = command(home)
+    {_, namespace} = List.keyfind(env, "FOREMAN_AGENT_NAMESPACE", 0)
+    runs = Path.join(home, "state/foreman-run/runs")
+
+    with_command(elixir, args, env, fn port ->
+      expect(port, "test-1: Agent started in ttest.")
+      assert {:ok, %{"test-run" => %{"workspace" => workspace}}, []} = Foreman.Runs.open(runs)
+      %{"branch" => branch, "worktree" => tree} = workspace
+      git!(checkout, ["config", "remote.origin.url", "https://github.com/acme/project.git"])
+      pin = commit!(tree)
+      prepare_merge(home, branch, pin)
+      assert CLI.run(["stage", "handoff"], "ttest", namespace) == {0, "Stage handoff set."}
+      assert {0, _} = CLI.run(["done", "Release"], "ttest", namespace)
+      expect(port, "test-1: Merge approval asked for https://github.com/acme/project/pull/1.")
+      File.touch!(Path.join(home, "approve"))
+      expect(port, "test-1: Merged #{String.slice(pin, 0, 7)}.")
+
+      case change do
+        :clean -> :ok
+        :dirty -> File.write!(Path.join(tree, "untracked.txt"), "Keep me")
+        :new_commit -> commit!(tree)
+      end
+
+      # The kill stand-in lets us change Git after the finish is saved but before cleanup.
+      File.touch!(Path.join(home, "end-agent"))
+
+      case change do
+        :clean ->
+          expect(port, "test-1: Removed the merged worktree and local branch.")
+          refute File.exists?(tree)
+          assert git!(checkout, ["branch", "--list", branch]) == ""
+
+        :dirty ->
+          expect(port, "test-1: Workspace cleanup stopped: The worktree has uncommitted changes.")
+          assert File.read!(Path.join(tree, "untracked.txt")) == "Keep me"
+          assert String.trim(git!(checkout, ["rev-parse", "refs/heads/#{branch}"])) == pin
+
+        :new_commit ->
+          expect(
+            port,
+            "test-1: Workspace cleanup stopped: The local branch has commits outside the merged head."
+          )
+
+          assert File.dir?(tree)
+          refute String.trim(git!(checkout, ["rev-parse", "refs/heads/#{branch}"])) == pin
+      end
+
+      assert {:ok, %{"test-run" => %{"last_outcome" => %{"outcome" => "merged"}}}, []} =
+               Foreman.Runs.open(runs)
+    end)
+  end
+
+  defp commit!(tree) do
+    git!(tree, [
+      "-c",
+      "user.email=test@example.org",
+      "-c",
+      "user.name=Test",
+      "commit",
+      "--allow-empty",
+      "-m",
+      "Scratch"
+    ])
+
+    String.trim(git!(tree, ["rev-parse", "HEAD"]))
+  end
+
+  defp prepare_merge(home, branch, pin) do
+    open = %{
+      "number" => 1,
+      "url" => "https://github.com/acme/project/pull/1",
+      "state" => "OPEN",
+      "baseRefName" => "main",
+      "headRefName" => branch,
+      "headRefOid" => pin,
+      "isCrossRepository" => false,
+      "mergeCommit" => nil
+    }
+
+    File.write!(Path.join(home, "pin"), pin)
+    File.write!(Path.join(home, "open"), JSON.encode!(open))
+    File.write!(Path.join(home, "listing"), JSON.encode!([open]))
+
+    File.write!(
+      Path.join(home, "merged"),
+      JSON.encode!(%{open | "state" => "MERGED", "mergeCommit" => %{"oid" => pin}})
+    )
   end
 
   defp fixture(home) do
@@ -230,8 +331,13 @@ defmodule Foreman.RunCommandTest do
       case "$frame" in
         *'"type":"ask"'*)
           ask=${frame#*'"ask":"'}; ask=${ask%%'"'*}
-          printf '{"type":"answer","id":"d-2","run":"test-run","ask":"%s","outcome":"answered","text":"Yes"}\n' "$ask" ;;
-        *'"stage":["handoff"]'*) cat "$SCRATCH/stop" ;;
+          if [ -f "$SCRATCH/merge-case" ]; then
+            while [ ! -f "$SCRATCH/approve" ]; do sleep 0.02; done
+            printf '{"type":"answer","id":"d-2","run":"test-run","ask":"%s","outcome":"approved","commit":"%s"}\n' "$ask" "$(cat "$SCRATCH/pin")"
+          else
+            printf '{"type":"answer","id":"d-2","run":"test-run","ask":"%s","outcome":"answered","text":"Yes"}\n' "$ask"
+          fi ;;
+        *'"stage":["handoff"]'*) if [ ! -f "$SCRATCH/merge-case" ]; then cat "$SCRATCH/stop"; fi ;;
       esac
     done
     ''')
@@ -254,12 +360,24 @@ defmodule Foreman.RunCommandTest do
         printf '{"address":"ttest","state":"live","name":"%s","cwd":"%s"}\n' "$name" "$dir"
         ;;
       send) printf '{}\n' ;;
-      kill) printf finished > "$SCRATCH/terminal" ;;
+      kill)
+        if [ -f "$SCRATCH/merge-case" ]; then
+          while [ ! -f "$SCRATCH/end-agent" ]; do sleep 0.02; done
+        fi
+        printf finished > "$SCRATCH/terminal" ;;
       *) exit 2 ;;
     esac
     ''')
 
-    program(home, "gh", "exit 2\n")
+    program(home, "gh", ~S'''
+    case "$1 $2" in
+      'pr list') cat "$SCRATCH/listing" ;;
+      'pr view') if [ -f "$SCRATCH/put" ]; then cat "$SCRATCH/merged"; else cat "$SCRATCH/open"; fi ;;
+      'api --hostname') touch "$SCRATCH/put" ;;
+      *) exit 2 ;;
+    esac
+    ''')
+
     checkout
   end
 
