@@ -1,8 +1,34 @@
 defmodule Foreman.Connect.Blueprint do
   @moduledoc false
 
+  # The blueprint worker owns the run, even when the initial stage names a
+  # different worker. Conditional entries are for that agent to choose.
+  def entry(%{manifest: %{"blueprint" => root}, workers: workers}) when is_map(root) do
+    path =
+      case get_in(root, ["start", "to"]) do
+        stage when is_binary(stage) and stage != "end" -> [stage]
+        _ -> ["start"]
+      end
+
+    worker_entry(path, workers[root["worker"]])
+  end
+
+  def entry(%{workers: %{"foreman" => worker}}), do: worker_entry(["start"], worker)
+
+  def entry(%{workers: workers}) when map_size(workers) == 1,
+    do: worker_entry(["start"], workers |> Map.values() |> hd())
+
+  def entry(_), do: worker_entry([], nil)
+
+  defp worker_entry(_path, nil), do: {:error, "The factory has no unambiguous first worker."}
+  defp worker_entry(path, worker), do: {:ok, path, worker}
+
   # `end` is an exit, not a stage to report. At a nested exit, follow the
   # containing group's routes; at the root it makes a no-merge finish possible.
+  # OFS reserves `start`; Docket needs a nonempty path even before the agent
+  # chooses a conditional entry or when no blueprint was supplied.
+  def next(factory, ["start"]), do: next(factory, [])
+
   def next(%{manifest: %{"blueprint" => root}}, path) when is_map(root) do
     root |> routes(path) |> Enum.uniq()
   end

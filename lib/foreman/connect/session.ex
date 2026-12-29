@@ -10,6 +10,10 @@ defmodule Foreman.Connect.Session do
   `:command` defaults to `{"docket", ["connect"]}` and `:transport` to the port
   adapter. `:handler` is `{module, argument}`; without one, new offers are
   declined. The handler runs in this process and must not call it synchronously.
+  Pass `:runner` (a keyword list) to accept offers and run them through Git and
+  Herdr instead of asking the handler for a decision. `runner: []` uses real
+  commands; `:agent_command` is the fallback `{program, argv}` for workers
+  without a harness (Pi on Sol by default).
 
   Timing options are positive milliseconds: `:reconnect_delay` (250),
   `:reconnect_ceiling` (30,000), and `:retry_interval` (5,000). The optional
@@ -19,7 +23,7 @@ defmodule Foreman.Connect.Session do
   use GenServer
 
   alias Foreman.{Connect, Runs}
-  alias Foreman.Connect.{FrameIds, PortTransport, SessionLife}
+  alias Foreman.Connect.{FrameIds, PortTransport, RunJobs, SessionLife}
   require Logger
 
   @line_limit 1_048_576
@@ -60,6 +64,8 @@ defmodule Foreman.Connect.Session do
       cwd: opts |> Keyword.fetch!(:cwd) |> Path.expand(),
       timer: Keyword.get(opts, :timer, &:erlang.start_timer/3),
       handler: Keyword.get(opts, :handler),
+      runner: Keyword.get(opts, :runner),
+      jobs: %{},
       initial_delay: delay,
       delay: delay,
       ceiling: ceiling,
@@ -80,6 +86,9 @@ defmodule Foreman.Connect.Session do
   def handle_call({:run_for_terminal, terminal}, _from, state) do
     {:reply, terminal_run(state, terminal), state}
   end
+
+  def handle_call({:permit_terminal, run}, {pid, _}, state),
+    do: RunJobs.permit_terminal(state, run, pid)
 
   def handle_call({:record_workspace, run, workspace}, _from, state) do
     records = runs(state)
@@ -179,6 +188,15 @@ defmodule Foreman.Connect.Session do
   def handle_info({:EXIT, child, _reason}, %{child: child} = state) when not is_nil(child),
     do: {:noreply, transition(state, :lost)}
 
+  def handle_info({:run_job, run, pid, result}, state),
+    do: {:noreply, state |> RunJobs.result(run, pid, result) |> track_retries()}
+
+  def handle_info({:DOWN, ref, :process, _pid, reason}, state),
+    do: {:noreply, state |> RunJobs.down(ref, reason) |> track_retries()}
+
+  def handle_info({:retry_workspace, run, summary}, state),
+    do: {:noreply, state |> RunJobs.retry(run, summary) |> track_retries()}
+
   def handle_info(_message, state), do: {:noreply, state}
 
   @impl true
@@ -196,10 +214,13 @@ defmodule Foreman.Connect.Session do
       {:ok, runs, problems} ->
         Enum.each(problems, &notify(state, {:unreadable_run, &1}))
 
+        reconnecting? = not is_nil(state.conversation)
+        state = %{state | conversation: Connect.new(state.factory, runs)}
+        state = if reconnecting?, do: state, else: RunJobs.recover(state)
+
         case state.transport.open(state.command, state.cwd) do
           {:ok, child} ->
-            state = %{state | conversation: Connect.new(state.factory, runs), child: child}
-            transition(state, :opened)
+            transition(%{state | child: child}, :opened)
 
           {:error, reason} ->
             notify(
@@ -254,10 +275,13 @@ defmodule Foreman.Connect.Session do
 
       {:ok, {_, _, []} = result} ->
         case JSON.decode(line) do
-          {:ok, %{"type" => "hello"}} ->
+          {:ok, %{"type" => "hello", "runs" => peer_runs}} ->
             case commit(state, result, line) do
-              {state, :ok} -> state |> transition(:greeted) |> track_retries()
-              {state, {:error, _}} -> state
+              {state, :ok} ->
+                state |> transition(:greeted) |> peer_stops(peer_runs) |> track_retries()
+
+              {state, {:error, _}} ->
+                state
             end
 
           _ ->
@@ -306,13 +330,22 @@ defmodule Foreman.Connect.Session do
     }
   end
 
+  defp peer_stops(%{runner: nil} = state, _peer_runs), do: state
+
+  defp peer_stops(state, peer_runs) do
+    Enum.reduce(peer_runs, state, fn
+      %{"state" => "stopping", "run" => run}, acc -> run_event(acc, {:peer_stopping, run})
+      _, acc -> acc
+    end)
+  end
+
   defp unexpected_greeting(state, line) do
     effect = problem(:invalid, "Docket must send hello before run frames.", line: line)
     notify(state, numbered(state, effect))
     state
   end
 
-  defp track_retries(%{child: nil} = state), do: state
+  defp track_retries(%{phase: phase} = state) when phase != :ready, do: state
 
   defp track_retries(state) do
     pending? = Enum.any?(state.conversation.runs, fn {_, run} -> run["outbox"] != [] end)
@@ -346,6 +379,8 @@ defmodule Foreman.Connect.Session do
 
   # Preview the pure result to consult the handler only for a genuinely new,
   # valid offer. :offer is a decision; :start is the saved, committed effect.
+  defp decide_offer(%{runner: runner}, _line, result) when is_list(runner), do: {:ok, result}
+
   defp decide_offer(state, line, {_, _, effects} = result) do
     case List.keyfind(effects, :start, 0) do
       {:start, offer} ->
@@ -405,7 +440,9 @@ defmodule Foreman.Connect.Session do
     case persist(state.folder, writes) do
       :ok ->
         state = %{state | conversation: next}
-        written = write(state, lines)
+
+        written =
+          if event == :workspace and state.phase != :ready, do: :ok, else: write(state, lines)
 
         Enum.each(remaining, fn effect ->
           if effect != :close_connection, do: notify(state, effect)
@@ -415,6 +452,8 @@ defmodule Foreman.Connect.Session do
           if :close_connection in remaining or written != :ok,
             do: transition(state, :lost),
             else: state
+
+        state = RunJobs.committed(state, writes, remaining)
 
         case {written, List.keyfind(remaining, :problem, 0)} do
           {{:error, _} = failure, _} -> {state, failure}
@@ -432,6 +471,16 @@ defmodule Foreman.Connect.Session do
 
         notify(state, {:problem, issue})
         {state, {:error, issue}}
+    end
+  end
+
+  @doc false
+  def workspace_request(state, frame, context) do
+    with {:ok, id} <- allocate_id(state),
+         {:ok, result} <- step(state, {:send, :foreman, Map.put(frame, "id", id)}, context) do
+      commit(state, result, :workspace)
+    else
+      {:error, _} = failure -> {state, failure}
     end
   end
 

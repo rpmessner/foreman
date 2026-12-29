@@ -69,6 +69,13 @@ defmodule Foreman.Connect do
     invalid_line(state, context, "unparseable", nil, "A Docket line exceeded #{limit} bytes.", [])
   end
 
+  def step(state, {:peer_stopping, run}, _context) do
+    case Map.fetch(state.runs, run) do
+      {:ok, record} -> stop_record(state, record, %{"run" => run}, [])
+      :error -> {state, [], []}
+    end
+  end
+
   def step(state, {:retry, id}, _context) do
     case pending(state, id) do
       {_, frame} -> emit(state, [frame], [])
@@ -114,7 +121,21 @@ defmodule Foreman.Connect do
   defp send_event(state, record, event, payload) do
     case transition(record, event, payload) do
       {next, [record_stage: nil]} ->
-        send_record(state, %{record | "stage" => payload.frame["stage"]}, next, payload.frame)
+        record = %{record | "stage" => payload.frame["stage"]}
+
+        record =
+          case payload.context do
+            %{started_workspace: workspace} ->
+              record
+              |> Map.delete("launch")
+              |> Map.put("claim", payload.frame["id"])
+              |> Map.put("workspace", workspace)
+
+            _ ->
+              record
+          end
+
+        send_record(state, record, next, payload.frame)
 
       {_, [name_allowed_stages: nil]} ->
         allowed = Enum.reject(payload.allowed, &(&1 == :end))
@@ -137,7 +158,9 @@ defmodule Foreman.Connect do
         )
 
       {next, [record_finish: nil]} ->
-        send_record(state, finish_record(record, payload.frame), next, payload.frame)
+        record = finish_record(record, payload.frame)
+        record = if payload.context[:workspace_ended?], do: clear_terminals(record), else: record
+        send_record(state, record, next, payload.frame)
 
       {_, [foreman_only_finish: nil]} ->
         problem(state, :not_allowed, "An agent may only send a done finish.",
@@ -173,6 +196,30 @@ defmodule Foreman.Connect do
         )
     end
   end
+
+  @doc false
+  def workspace_recovery(record) do
+    case transition(record, :recover_workspace, nil) do
+      {_, [{effect, nil}]} -> effect
+      _ -> nil
+    end
+  end
+
+  @doc false
+  def clear_terminals(record) do
+    record = Map.drop(record, ["launch", "claim"])
+
+    case record do
+      %{"workspace" => _} -> put_in(record["workspace"]["terminals"], [])
+      _ -> record
+    end
+  end
+
+  @doc false
+  def claim_refused?(%{"claim" => id, "refusals" => refusals}),
+    do: Enum.any?(refusals, &(&1["id"] == id))
+
+  def claim_refused?(_), do: false
 
   defp transition(record, event, payload) do
     status = Enum.find(RunLife.__fsm__(:states), &(Atom.to_string(&1) == record["status"]))
@@ -256,8 +303,7 @@ defmodule Foreman.Connect do
         save(state, updated, [reply], [{:answer, frame}])
 
       {next, [stop_run: nil]} ->
-        updated = %{record | "status" => Atom.to_string(next), "asks" => %{}}
-        save(state, updated, [reply], [{:stop, frame}])
+        save(state, stopped(record, next), [reply], [{:stop, frame}])
 
       {_, [stale_answer: nil]} ->
         discard(state, record, frame, reply, "The answer does not match an open ask and its pin.")
@@ -266,6 +312,18 @@ defmodule Foreman.Connect do
         discard(state, record, frame, reply, "The run is not waiting for this event.")
     end
   end
+
+  defp stop_record(state, record, frame, effects) do
+    case transition(record, :stop, %{frame: frame}) do
+      {next, [stop_run: nil]} ->
+        save(state, stopped(record, next), [], [{:stop, frame} | effects])
+
+      {:error, _} ->
+        save(state, record, [], effects)
+    end
+  end
+
+  defp stopped(record, next), do: %{record | "status" => Atom.to_string(next), "asks" => %{}}
 
   defp discard(state, record, frame, reply, message) do
     save(state, record, [reply], [problem_effect(:out_of_date, message, frame: frame)])
@@ -279,7 +337,14 @@ defmodule Foreman.Connect do
       {_, {record, sent}} ->
         refusal = %{"code" => frame["code"], "id" => id, "type" => sent["type"]}
         recorded = %{record | "refusals" => [refusal | record["refusals"]]}
-        remove_pending(state, recorded, id, [{:refusal, frame, sent}])
+        effects = [{:refusal, frame, sent}]
+
+        if claim_refused?(recorded) do
+          stopped_frame = %{"run" => record["run"], "reason" => frame["message"]}
+          stop_record(state, without_pending(recorded, id), stopped_frame, effects)
+        else
+          remove_pending(state, recorded, id, effects)
+        end
 
       {_, nil} ->
         if recorded_refusal?(state, id) do
@@ -296,8 +361,12 @@ defmodule Foreman.Connect do
 
   defp acknowledge_outgoing(state, id, effects) do
     case pending(state, id) do
-      {record, _} -> remove_pending(state, record, id, effects)
-      nil -> {state, [], effects}
+      {record, _} ->
+        record = if record["claim"] == id, do: Map.delete(record, "claim"), else: record
+        remove_pending(state, record, id, effects)
+
+      nil ->
+        {state, [], effects}
     end
   end
 
@@ -311,9 +380,11 @@ defmodule Foreman.Connect do
   end
 
   defp remove_pending(state, record, id, effects) do
-    updated = %{record | "outbox" => Enum.reject(record["outbox"], &(&1["id"] == id))}
-    save(state, updated, [], effects)
+    save(state, without_pending(record, id), [], effects)
   end
+
+  defp without_pending(record, id),
+    do: %{record | "outbox" => Enum.reject(record["outbox"], &(&1["id"] == id))}
 
   defp start(state, offer, decision) do
     record = %{
