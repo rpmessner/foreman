@@ -7,12 +7,18 @@ defmodule Foreman.Agent.Commands do
            Session.run_for_terminal(session, terminal) do
       context = %{terminal_workspace: {terminal, workspace}}
 
-      case {action, identity["child"]} do
-        {["done", summary], true} when is_binary(summary) and summary != "" ->
-          submit(session, finish_frame(run, summary), context, "Child result recorded.")
+      case action do
+        ["done", summary] when is_binary(summary) and summary != "" ->
+          cond do
+            identity["child"] ->
+              submit(session, finish_frame(run, summary), context, "Child result recorded.")
 
-        {["done", summary], _} when is_binary(summary) and summary != "" ->
-          finish(session, run, summary, context, facts, workspace)
+            identity["runner_root"] ->
+              Session.root_done(session, terminal, summary)
+
+            true ->
+              finish(session, run, summary, context, facts, workspace)
+          end
 
         _ ->
           perform(session, run, action, context)

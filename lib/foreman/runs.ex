@@ -1,7 +1,7 @@
 defmodule Foreman.Runs do
   @moduledoc "Single-writer, file-backed snapshots of the records returned by `Foreman.Connect`."
 
-  alias Foreman.Connect.Wire
+  alias Foreman.Connect.{MergeGate, Wire}
 
   @doc "Opens or creates a folder, returning records and named read problems. No handle stays open."
   def open(folder) do
@@ -110,6 +110,16 @@ defmodule Foreman.Runs do
   end
 
   def valid_workspace?(_), do: false
+
+  defp valid_record?(%{"merge_approval" => approval, "execution" => _} = record, schemas),
+    do:
+      MergeGate.valid_approval?(approval) and
+        valid_record?(Map.delete(record, "merge_approval"), schemas)
+
+  defp valid_record?(%{"merge" => gate} = record, schemas),
+    do:
+      is_map(gate) and valid_record?(Map.delete(record, "merge"), schemas) and
+        MergeGate.valid?(record)
 
   defp valid_record?(
          %{"execution" => execution, "workspace" => %{"terminals" => terminals}} = record,

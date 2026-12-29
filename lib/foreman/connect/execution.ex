@@ -144,12 +144,12 @@ defmodule Foreman.Connect.Execution do
   def drop_notice(record, id),
     do: update_in(record["execution"]["notices"], &Enum.reject(&1, fn n -> n["id"] == id end))
 
-  defp notice(%{"execution" => _} = record, id, terminal, message) do
+  def notice(%{"execution" => _} = record, id, terminal, message) do
     entry = %{"id" => id, "terminal" => terminal, "message" => message, "attempted" => false}
     update_in(record["execution"]["notices"], &(&1 ++ [entry]))
   end
 
-  defp notice(record, _id, _terminal, _message), do: record
+  def notice(record, _id, _terminal, _message), do: record
 
   defp update_top(record, event, change) do
     [current | rest] = record["execution"]["stack"]

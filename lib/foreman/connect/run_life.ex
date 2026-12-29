@@ -170,16 +170,7 @@ defmodule Foreman.Connect.RunLife do
     do: outcome in ~w(stopped failed)
 
   def unapproved_merge?(record, %{frame: %{"outcome" => "merged"} = frame}) do
-    pin = frame["commit"]
-
-    case record["last_outcome"] do
-      %{"type" => "answer", "outcome" => outcome, "commit" => ^pin}
-      when is_binary(pin) and outcome in ~w(approved merged) ->
-        false
-
-      _ ->
-        true
-    end
+    not Foreman.Connect.MergeGate.approved_finish?(record, frame["commit"])
   end
 
   def unapproved_merge?(_record, _payload), do: false

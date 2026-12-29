@@ -23,7 +23,7 @@ defmodule Foreman.Connect.Session do
   use GenServer
 
   alias Foreman.{Connect, Runs}
-  alias Foreman.Connect.{Execution, FrameIds, PortTransport, RunJobs, SessionLife}
+  alias Foreman.Connect.{Execution, FrameIds, MergeGate, PortTransport, RunJobs, SessionLife}
   require Logger
 
   @line_limit 1_048_576
@@ -49,6 +49,10 @@ defmodule Foreman.Connect.Session do
   @doc "Finds the live run that explicitly owns this Herdr address."
   def run_for_terminal(session, terminal),
     do: GenServer.call(session, {:run_for_terminal, terminal})
+
+  @doc false
+  def root_done(session, terminal, summary),
+    do: GenServer.call(session, {:root_done, terminal, summary}, :infinity)
 
   @impl true
   def init(opts) do
@@ -89,6 +93,33 @@ defmodule Foreman.Connect.Session do
 
   def handle_call({:permit_terminal, run}, {pid, _}, state),
     do: RunJobs.permit_terminal(state, run, pid)
+
+  def handle_call({:permit_merge, run}, {pid, _}, state),
+    do: RunJobs.permit_merge(state, run, pid)
+
+  def handle_call({:root_done, terminal, summary}, _from, %{phase: :ready} = state)
+      when is_binary(summary) and summary != "" do
+    with {:ok, %{"runner_root" => true, "run" => run}} <- terminal_run(state, terminal),
+         {:ok, id} <- allocate_id(state),
+         {:ok, record} <-
+           MergeGate.begin(runs(state)[run], state.factory, terminal, id, summary),
+         :ok <- Runs.put(state.folder, record) do
+      state = put_in(state.conversation.runs[run], record)
+      state = RunJobs.committed(state, [{:persist, record}], [])
+
+      {:reply,
+       {:ok, "Foreman is checking the branch. Wait for its notice or for the run to finish."},
+       state}
+    else
+      {:error, message} when is_binary(message) -> {:reply, {:error, message}, state}
+      {:error, %{message: message}} -> {:reply, {:error, message}, state}
+      {:error, _} -> {:reply, {:error, "Foreman could not save the request to finish."}, state}
+      _ -> {:reply, {:error, "Only the active root worker can finish the run."}, state}
+    end
+  end
+
+  def handle_call({:root_done, _, _}, _from, state),
+    do: {:reply, {:error, "Foreman cannot finish until Docket completes hello."}, state}
 
   def handle_call({:record_workspace, run, workspace}, _from, state) do
     records = runs(state)
@@ -161,9 +192,11 @@ defmodule Foreman.Connect.Session do
         identity = Map.take(record, ["run", "workspace"])
 
         identity =
-          if Execution.child_terminal?(record, terminal),
-            do: Map.put(identity, "child", true),
-            else: identity
+          cond do
+            Execution.child_terminal?(record, terminal) -> Map.put(identity, "child", true)
+            state.runner && record["execution"] -> Map.put(identity, "runner_root", true)
+            true -> identity
+          end
 
         {:ok, identity}
 
@@ -289,7 +322,11 @@ defmodule Foreman.Connect.Session do
           {:ok, %{"type" => "hello", "runs" => peer_runs}} ->
             case commit(state, result, line) do
               {state, :ok} ->
-                state |> transition(:greeted) |> peer_stops(peer_runs) |> track_retries()
+                state
+                |> transition(:greeted)
+                |> peer_stops(peer_runs)
+                |> RunJobs.greeted()
+                |> track_retries()
 
               {state, {:error, _}} ->
                 state
@@ -488,12 +525,18 @@ defmodule Foreman.Connect.Session do
   @doc false
   def workspace_request(state, frame, context) do
     with {:ok, id} <- allocate_id(state),
-         {:ok, result} <- step(state, {:send, :foreman, Map.put(frame, "id", id)}, context) do
+         frame <- workspace_frame(frame, id, context),
+         {:ok, result} <- step(state, {:send, :foreman, frame}, context) do
       commit(state, result, :workspace)
     else
       {:error, _} = failure -> {state, failure}
     end
   end
+
+  defp workspace_frame(frame, id, %{merge_target: _}),
+    do: Map.merge(frame, %{"id" => id, "ask" => id})
+
+  defp workspace_frame(frame, id, _context), do: Map.put(frame, "id", id)
 
   defp persist(folder, writes) do
     Enum.reduce_while(writes, :ok, fn {:persist, record}, :ok ->

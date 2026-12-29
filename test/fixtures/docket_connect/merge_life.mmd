@@ -1,0 +1,10 @@
+stateDiagram-v2
+    [*] --> discovering
+    discovering --> discovering: reconcile / discover_pull()
+    checking --> checking: reconcile / check_answer()
+    dispatched --> dispatched: reconcile / verify_dispatch()
+    fsm_set_4 --> waiting: ask
+    waiting --> checking: answer
+    checking --> dispatched: dispatch
+    checking --> checking: stop [already_merged?]
+    state "discovering, checking" as fsm_set_4

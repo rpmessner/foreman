@@ -294,10 +294,18 @@ defmodule Foreman.Connect.Runner do
   end
 
   defp role_instructions(:waiting_root),
-    do: "Foreman starts the initial child for you. Wait for its result before moving on."
+    do:
+      "Foreman starts the initial child for you. Wait for its result before moving on.\n" <>
+        role_instructions(:root)
 
   defp role_instructions(:root),
-    do: "Use `foreman done '<summary>'` at a blueprint exit for work that needs no merge."
+    do: """
+    Use `foreman done '<summary>'` at a blueprint exit. If the work needs merging,
+    push this run's branch and open a pull request into main in its origin repo first.
+    Make sure the pull request head matches this worktree's HEAD. Foreman checks the
+    branch, asks for approval of that exact commit in Docket, and handles the merge.
+    Wait for Foreman; it will finish the run or tell you what needs attention.
+    """
 
   defp role_instructions(:child),
     do:
@@ -327,12 +335,12 @@ defmodule Foreman.Connect.Runner do
     Foreman starts a child when you enter a stage owned by a different worker.
     Wait for its result, then choose the outgoing route from that stage.
     Wait for Foreman's owner answer after asking; act only once per notice ID.
-    Do not use docket directly or start child agents yourself. Merge approval
-    is not wired up yet; do not bypass a missing gate or merge from this terminal.
+    Do not use Docket directly, start child agents yourself, bypass a gate,
+    or merge from this terminal.
     """
   end
 
-  defp run(opts, cwd, program, args) do
+  def run(opts, cwd, program, args) do
     case command(opts, cwd, program, args) do
       {:ok, _} = ok -> ok
       {:error, status, output} -> failure("#{program} #{hd(args)}", status, output)
