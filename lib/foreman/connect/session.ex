@@ -23,7 +23,7 @@ defmodule Foreman.Connect.Session do
   use GenServer
 
   alias Foreman.{Connect, Runs}
-  alias Foreman.Connect.{FrameIds, PortTransport, RunJobs, SessionLife}
+  alias Foreman.Connect.{Execution, FrameIds, PortTransport, RunJobs, SessionLife}
   require Logger
 
   @line_limit 1_048_576
@@ -93,7 +93,8 @@ defmodule Foreman.Connect.Session do
   def handle_call({:record_workspace, run, workspace}, _from, state) do
     records = runs(state)
 
-    with %{"status" => status} = record when status != "finished" <- records[run],
+    with %{"status" => status} = record
+         when status != "finished" and not is_map_key(record, "execution") <- records[run],
          true <- Runs.valid_workspace?(workspace),
          false <- Enum.any?(workspace["terminals"], &(owners(Map.delete(records, run), &1) != [])) do
       next = Map.put(record, "workspace", workspace)
@@ -156,8 +157,18 @@ defmodule Foreman.Connect.Session do
 
   defp terminal_run(state, terminal) do
     case owners(runs(state), terminal) do
-      [record] -> {:ok, Map.take(record, ["run", "workspace"])}
-      _ -> {:error, issue(:unknown_run, "This terminal does not belong to a run.")}
+      [record] ->
+        identity = Map.take(record, ["run", "workspace"])
+
+        identity =
+          if Execution.child_terminal?(record, terminal),
+            do: Map.put(identity, "child", true),
+            else: identity
+
+        {:ok, identity}
+
+      _ ->
+        {:error, issue(:unknown_run, "This terminal does not belong to a run.")}
     end
   end
 

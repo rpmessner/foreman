@@ -39,41 +39,34 @@ defmodule Foreman.Connect.Runner do
         launch = %{"checkout" => checkout, "name" => name, "workspace" => workspace}
 
         {:ok, launch,
-         {command, prompt(factory, offer, checkout, workspace, stage, worker), stage}}
+         {command,
+          prompt(factory, offer, checkout, workspace, stage, worker, root_role(factory, stage)),
+          stage}}
       else
         {:error, "Git did not return a commit for origin/main."}
       end
     end
   end
 
-  def launch(opts, launch, offer, {{program, args}, prompt, stage}, permit_terminal) do
+  def launch(opts, launch, offer, {invocation, prompt, stage}, permit_terminal) do
     %{"checkout" => checkout, "name" => name, "workspace" => workspace} = launch
     %{"worktree" => path, "branch" => branch, "base_commit" => pin} = workspace
 
     with {:tree, {:ok, _}} <-
            {:tree, run(opts, checkout, "git", ["worktree", "add", "-b", branch, path, pin])},
          {:permit, :ok} <- {:permit, permit_terminal.()},
-         {:ok, output} <-
-           command(
+         {:ok, terminal} <-
+           start_terminal(
              opts,
              checkout,
-             "hc",
-             [
-               "run",
-               "--json",
-               "--bg",
-               "--no-parent",
-               "--no-notify",
-               "--name",
-               name,
-               "--cwd",
-               path
-             ] ++
-               labels(name, offer["ticket"], opts) ++ ["--", program | args] ++ [prompt]
-           ),
-         {:ok, %{"address" => terminal, "state" => "live", "name" => ^name, "cwd" => ^path}} <-
-           JSON.decode(output),
-         true <- local_terminal?(terminal) do
+             path,
+             name,
+             name,
+             offer["ticket"],
+             nil,
+             invocation,
+             prompt
+           ) do
       {:ok, %{workspace | "terminals" => [terminal]}, stage}
     else
       {:tree, {:error, reason}} ->
@@ -82,15 +75,69 @@ defmodule Foreman.Connect.Runner do
       {:permit, {:error, reason}} ->
         {:error, "Could not authorize terminal startup: #{inspect(reason)}."}
 
-      {:error, :enoent, _} ->
-        {:error, "Could not find hc.", :no_terminal}
+      {:error, _} = error ->
+        error
 
-      {:error, status, output} ->
-        failure("hc run", status, output)
-
-      _ ->
-        {:error, "Herdr did not return a live local terminal."}
+      {:error, _, :no_terminal} = error ->
+        error
     end
+  end
+
+  def launch_child(opts, factory, %{"workspace" => workspace, "execution" => execution}) do
+    [child, parent | _] = execution["stack"]
+    offer = execution["offer"]
+    worker = factory.workers[child["worker"]]
+    path = workspace["worktree"]
+    checkout = Path.expand(offer["checkout"])
+
+    with %{frontmatter: fields} <- worker,
+         {:ok, invocation} <- agent_command(opts, factory.manifest, fields) do
+      start_terminal(
+        opts,
+        checkout,
+        path,
+        child["name"],
+        Path.basename(path),
+        offer["ticket"],
+        parent["terminal"],
+        invocation,
+        prompt(factory, offer, checkout, workspace, child["path"], worker, :child)
+      )
+    else
+      nil -> {:error, "The child worker is not in the loaded factory."}
+      {:error, _} = error -> error
+    end
+  end
+
+  defp start_terminal(opts, checkout, path, name, space, ticket, parent, {program, args}, prompt) do
+    parent_args = if parent, do: ["--parent", parent], else: ["--no-parent"]
+
+    arguments =
+      ["run", "--json", "--bg", "--no-notify", "--name", name, "--cwd", path] ++
+        parent_args ++ labels(name, space, ticket, opts) ++ ["--", program | args] ++ [prompt]
+
+    with {:ok, output} <- command(opts, checkout, "hc", arguments),
+         {:ok, %{"address" => terminal, "state" => "live", "name" => ^name, "cwd" => ^path}} <-
+           JSON.decode(output),
+         true <- local_terminal?(terminal) do
+      {:ok, terminal}
+    else
+      {:error, :enoent, _} -> {:error, "Could not find hc.", :no_terminal}
+      {:error, status, output} -> failure("hc run", status, output)
+      _ -> {:error, "Herdr did not return a live local terminal."}
+    end
+  end
+
+  def child_attempt(opts, cwd, record) do
+    [child | _] = record["execution"]["stack"]
+    find_attempt(opts, cwd, child["name"], record["workspace"]["worktree"])
+  end
+
+  def deliver(opts, cwd, notice) do
+    %{"terminal" => terminal, "id" => id, "message" => message, "attempted" => attempted} = notice
+    label = if attempted, do: "Reminder of the same notice", else: "Foreman notice"
+    text = "#{label} #{JSON.encode!(id)} (act only once per notice ID): #{message}"
+    result(run(opts, cwd, "hc", ["send", "--json", terminal, text]))
   end
 
   def rollback(opts, %{"checkout" => repo, "name" => name, "workspace" => workspace}, terminal?) do
@@ -111,13 +158,20 @@ defmodule Foreman.Connect.Runner do
   # An unsuccessful hc run may have registered a terminal. Require the token,
   # name and cwd before killing a terminal not yet in the workspace snapshot.
   defp end_attempt(opts, repo, name, path) do
+    with {:ok, terminals} <- find_attempt(opts, repo, name, path),
+         do: end_terminals(opts, terminals, repo)
+  end
+
+  defp find_attempt(opts, repo, name, path) do
     with {:ok, output} <-
            run(opts, repo, "hc", ["ls", "--json", "--label", "foreman.launch=#{name}"]),
          {:ok, %{"terminals" => entries}} when is_list(entries) <- JSON.decode(output) do
       terminals =
         for %{"name" => ^name, "cwd" => ^path, "address" => terminal} <- entries, do: terminal
 
-      end_terminals(opts, terminals, repo)
+      if Enum.all?(terminals, &local_terminal?/1),
+        do: {:ok, Enum.uniq(terminals)},
+        else: {:error, "Herdr returned a non-local terminal."}
     else
       {:error, reason} when is_binary(reason) -> {:error, reason}
       _ -> {:error, "Could not read Herdr's terminal list."}
@@ -192,9 +246,9 @@ defmodule Foreman.Connect.Runner do
       else: {:error, "The offered checkout must be an absolute repository path."}
   end
 
-  defp labels(name, ticket, opts) do
+  defp labels(name, space, ticket, opts) do
     (Keyword.get(opts, :labels, []) ++
-       ["ticket=#{ticket}", "herdr.space=#{name}", "foreman.launch=#{name}"])
+       ["ticket=#{ticket}", "herdr.space=#{space}", "foreman.launch=#{name}"])
     |> Enum.flat_map(&["--label", &1])
   end
 
@@ -230,7 +284,26 @@ defmodule Foreman.Connect.Runner do
   defp replace_model([], ""), do: []
   defp replace_model([], model), do: ["--model", model]
 
-  defp prompt(factory, offer, checkout, workspace, stage, worker) do
+  defp root_role(factory, stage) do
+    root = Blueprint.root_worker(factory)
+
+    case Blueprint.stage(factory, stage) do
+      %{"worker" => worker} when worker != root -> :waiting_root
+      _ -> :root
+    end
+  end
+
+  defp role_instructions(:waiting_root),
+    do: "Foreman starts the initial child for you. Wait for its result before moving on."
+
+  defp role_instructions(:root),
+    do: "Use `foreman done '<summary>'` at a blueprint exit for work that needs no merge."
+
+  defp role_instructions(:child),
+    do:
+      "Work only within your initial stage. At its exit, use `foreman done '<summary>'`; Foreman ends this terminal and gives your result to the parent, not Docket."
+
+  defp prompt(factory, offer, checkout, workspace, stage, worker, role) do
     """
     Foreman run #{offer["run"]}: #{offer["ticket"]} — #{offer["title"]}
     Project: #{offer["project"]}
@@ -249,11 +322,13 @@ defmodule Foreman.Connect.Runner do
     #{offer["body"]}
 
     Manage this run from this terminal with `foreman stage <stage/path>`,
-    `foreman ask question '<question>'` or `foreman ask pictures <choices.json>`,
-    and `foreman done '<summary>'` for work that needs no merge.
-    Foreman records the initial stage at launch. Do not use docket directly,
-    start child agents yourself, or merge from this terminal. Child runs and
-    merge approval are not wired up yet; do not bypass a missing gate.
+    `foreman ask question '<question>'` or `foreman ask pictures <choices.json>`.
+    #{role_instructions(role)}
+    Foreman starts a child when you enter a stage owned by a different worker.
+    Wait for its result, then choose the outgoing route from that stage.
+    Wait for Foreman's owner answer after asking; act only once per notice ID.
+    Do not use docket directly or start child agents yourself. Merge approval
+    is not wired up yet; do not bypass a missing gate or merge from this terminal.
     """
   end
 

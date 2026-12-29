@@ -3,12 +3,15 @@ defmodule Foreman.Agent.Commands do
   alias Foreman.Connect.Session
 
   def run(session, terminal, action, facts) do
-    with {:ok, %{"run" => run, "workspace" => workspace}} <-
+    with {:ok, %{"run" => run, "workspace" => workspace} = identity} <-
            Session.run_for_terminal(session, terminal) do
       context = %{terminal_workspace: {terminal, workspace}}
 
-      case action do
-        ["done", summary] when is_binary(summary) and summary != "" ->
+      case {action, identity["child"]} do
+        {["done", summary], true} when is_binary(summary) and summary != "" ->
+          submit(session, finish_frame(run, summary), context, "Child result recorded.")
+
+        {["done", summary], _} when is_binary(summary) and summary != "" ->
           finish(session, run, summary, context, facts, workspace)
 
         _ ->
@@ -63,8 +66,7 @@ defmodule Foreman.Agent.Commands do
   defp finish(session, run, summary, context, facts, workspace) do
     case facts.check(workspace) do
       {:ok, result} ->
-        frame = %{"type" => "finish", "run" => run, "outcome" => "done", "summary" => summary}
-        submit(session, frame, Map.merge(result, context), "Run finished.")
+        submit(session, finish_frame(run, summary), Map.merge(result, context), "Run finished.")
 
       {:error, :git} ->
         {:error, "Foreman could not check the run's branch for unmerged commits."}
@@ -73,6 +75,9 @@ defmodule Foreman.Agent.Commands do
         {:error, "Foreman could not check GitHub for an open pull request."}
     end
   end
+
+  defp finish_frame(run, summary),
+    do: %{"type" => "finish", "run" => run, "outcome" => "done", "summary" => summary}
 
   defp submit(session, frame, context, success) do
     case Session.request(session, {:send, :agent, frame}, context) do

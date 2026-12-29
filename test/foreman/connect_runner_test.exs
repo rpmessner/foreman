@@ -12,7 +12,15 @@ defmodule Foreman.ConnectRunnerTest do
     def open({_, [test]}, _cwd), do: {:ok, {test, make_ref()}}
 
     def write({test, ref}, bytes) do
-      send(test, {:frame, ref, bytes |> IO.iodata_to_binary() |> JSON.decode!()})
+      frame = bytes |> IO.iodata_to_binary() |> JSON.decode!()
+      send(test, {:frame, ref, frame})
+
+      if frame == %{"type" => "ack", "id" => "d-checkpoint"} do
+        receive do
+          :resume_write -> :ok
+        end
+      end
+
       :ok
     end
 
@@ -32,10 +40,12 @@ defmodule Foreman.ConnectRunnerTest do
   end
 
   @tag :tmp_dir
-  test "an offer launches the blueprint worker and records its terminal before progress", %{
-    tmp_dir: dir
-  } do
-    {session, peer} = start_runner(dir)
+  test "an offer launches the blueprint worker, then the foreign entry stage in the same workspace",
+       %{
+         tmp_dir: dir
+       } do
+    {:ok, factory} = FactorySpec.load(@factory)
+    {session, peer} = start_runner(dir, factory: factory)
     offer(session, peer, dir)
 
     {path, branch, name} = reach_launch(dir)
@@ -57,23 +67,322 @@ defmodule Foreman.ConnectRunnerTest do
     assert prompt =~ "Coordinate the work."
     assert prompt =~ "foreman stage"
     assert prompt =~ "foreman ask"
-    assert prompt =~ "foreman done"
+    assert prompt =~ "Wait for its result"
     reply(worker, live_terminal(args))
 
     assert_receive {:frame, ^peer, %{"type" => "progress", "stage" => ["spec"]}}
+    {child, child_args} = launch_command()
+    assert option(child_args, "--parent") == "t123"
+    assert option(child_args, "--cwd") == path
+    assert "herdr.space=#{name}" in child_args
+    reply(child, live_terminal(child_args, "t124"))
 
-    assert {:ok, %{"run" => "run-1", "workspace" => workspace}} =
-             Session.run_for_terminal(session, "t123")
+    assert {:ok, %{"run" => "run-1", "workspace" => workspace, "child" => true}} =
+             await_terminal(session, "t124")
 
     assert workspace == %{
              "worktree" => path,
              "base_commit" => @pin,
              "branch" => branch,
-             "terminals" => ["t123"]
+             "terminals" => ["t123", "t124"]
            }
 
     assert {:ok, %{"run-1" => %{"status" => "working", "workspace" => ^workspace}}, []} =
              Runs.open(Path.join(dir, "runs"))
+  end
+
+  @tag :tmp_dir
+  test "only the active worker drives its scope; a grandchild returns to its own parent", %{
+    tmp_dir: dir
+  } do
+    {session, peer} = start_runner(dir, factory: nested_factory())
+    start_agent(session, peer, dir)
+
+    assert {:error, message} = agent(session, "t123", ["stage", "build/work"])
+    assert message =~ "build"
+    assert {:ok, _} = agent(session, "t123", ["stage", "build"])
+    assert_receive {:frame, ^peer, %{"type" => "progress", "stage" => ["build"]}}
+    child = start_child(session, "t123", "t124")
+    assert List.last(child) =~ "Work only within your initial stage"
+
+    assert {:error, message} = agent(session, "t123", ["stage", "handoff"])
+    assert message =~ "Only the active worker"
+    assert {:error, message} = agent(session, "t124", ["stage", "handoff"])
+    assert message =~ "build/work"
+    assert {:error, message} = agent(session, "t124", ["done", "Too early"])
+    assert message =~ "has not reached an exit"
+
+    assert {:ok, _} = agent(session, "t124", ["stage", "build/work"])
+    assert_receive {:frame, ^peer, %{"type" => "progress", "stage" => ["build", "work"]}}
+    assert {:ok, _} = agent(session, "t124", ["stage", "build/review"])
+    assert_receive {:frame, ^peer, %{"type" => "progress", "stage" => ["build", "review"]}}
+    start_child(session, "t124", "t125")
+
+    frame = %{
+      "type" => "finish",
+      "run" => "run-1",
+      "outcome" => "failed",
+      "summary" => "Not a child result."
+    }
+
+    assert {:error, %{message: "An agent may only send a done finish."}} =
+             Session.request(session, {:send, :agent, frame}, terminal_context(session, "t125"))
+
+    assert {:ok, "Child result recorded."} = agent(session, "t125", ["done", "Looks good"])
+    kill(dir, "t125")
+    deliver(dir, "t124", "Child build/review finished: \"Looks good\"")
+    await(fn -> saved(dir)["execution"]["notices"] == [] end)
+    assert {:error, %{code: :unknown_run}} = Session.run_for_terminal(session, "t125")
+
+    assert {:ok, "Child result recorded."} = agent(session, "t124", ["done", "Work tested"])
+    kill(dir, "t124")
+    deliver(dir, "t123", "Child build finished: \"Work tested\"")
+    await(fn -> saved(dir)["execution"]["notices"] == [] end)
+    assert {:ok, _} = agent(session, "t123", ["stage", "handoff"])
+    assert_receive {:frame, ^peer, %{"type" => "progress", "stage" => ["handoff"]}}
+    refute_received {:frame, ^peer, %{"type" => "finish"}}
+  end
+
+  @tag :tmp_dir
+  test "restart adopts a launched child once and keeps its result across interrupted cleanup", %{
+    tmp_dir: dir
+  } do
+    {:ok, factory} = FactorySpec.load(@factory)
+    {session, peer} = start_runner(dir, factory: factory)
+    start_agent(session, peer, dir)
+    {worker, args} = launch_command()
+    name = option(args, "--name")
+    path = option(args, "--cwd")
+    crash(session)
+
+    {session, _peer} = start_runner(dir, factory: factory)
+    reply(worker, live_terminal(args, "t124"))
+    lookup(dir, name, path, ["t124"])
+    assert {:ok, %{"child" => true}} = await_terminal(session, "t124")
+    assert {:ok, _} = agent(session, "t124", ["done", "Result survives"])
+    assert_receive {:command, worker, "hc", ["kill", "--json", "t124"], ^dir}
+    crash(session)
+
+    {session, _peer} = start_runner(dir, factory: factory)
+    reply(worker, {:ok, "{}"})
+    kill(dir, "t124")
+    assert_receive {:command, worker, "hc", ["send", "--json", "t123", text], ^dir}
+    assert text =~ "Result survives"
+    crash(session)
+
+    {_session, _peer} = start_runner(dir, factory: factory)
+    reply(worker, {:ok, "{}"})
+    reminder = deliver(dir, "t123", "Result survives")
+
+    assert reminder ==
+             String.replace_prefix(text, "Foreman notice", "Reminder of the same notice")
+
+    await(fn -> saved(dir)["execution"]["notices"] == [] end)
+    refute_received {:command, _, "hc", ["run" | _], _}
+  end
+
+  @tag :tmp_dir
+  test "an interrupted launch with no recoverable child is never relaunched", %{tmp_dir: dir} do
+    {:ok, factory} = FactorySpec.load(@factory)
+    {session, peer} = start_runner(dir, factory: factory)
+    start_agent(session, peer, dir)
+    {worker, args} = launch_command()
+    crash(session)
+
+    {_session, peer} = start_runner(dir, factory: factory)
+    reply(worker, {:error, 1, "client interrupted"})
+    lookup(dir, option(args, "--name"), option(args, "--cwd"), [])
+    assert_receive {:frame, ^peer, %{"type" => "finish", "outcome" => "failed"}}
+    lookup(dir, option(args, "--name"), option(args, "--cwd"), [])
+    kill(dir, "t123")
+    await(fn -> saved(dir)["workspace"]["terminals"] == [] end)
+    refute_received {:command, _, "hc", ["run" | _], _}
+  end
+
+  @tag :tmp_dir
+  test "stop while a child is starting ends its terminal after the launch returns", %{
+    tmp_dir: dir
+  } do
+    {:ok, factory} = FactorySpec.load(@factory)
+    {session, peer} = start_runner(dir, factory: factory)
+    start_agent(session, peer, dir)
+    {worker, args} = launch_command()
+    stop(session, peer)
+    reply(worker, live_terminal(args, "t124"))
+    kill(dir, "t124")
+    kill(dir, "t123")
+    assert_receive {:frame, ^peer, %{"type" => "finish", "outcome" => "stopped"}}
+    refute_received {:command, _, "hc", ["run" | _], _}
+  end
+
+  @tag :tmp_dir
+  test "a child spawn failure fails the run and ends the parent without rolling back the workspace",
+       %{tmp_dir: dir} do
+    {:ok, factory} = FactorySpec.load(@factory)
+    {session, peer} = start_runner(dir, factory: factory)
+    start_agent(session, peer, dir)
+    {worker, args} = launch_command()
+    reply(worker, {:error, 1, "spawn_failed: missing child agent"})
+
+    assert_receive {:frame, ^peer,
+                    %{"type" => "finish", "outcome" => "failed", "summary" => summary}}
+
+    assert summary =~ "missing child agent"
+    lookup(dir, option(args, "--name"), option(args, "--cwd"), [])
+    kill(dir, "t123")
+    await(fn -> saved(dir)["workspace"]["terminals"] == [] end)
+    refute_received {:command, _, "git", _, _}
+  end
+
+  for end_run <- [:stop, :finish] do
+    @tag :tmp_dir
+    test "#{end_run} ends a live child and its parent", %{tmp_dir: dir} do
+      {:ok, factory} = FactorySpec.load(@factory)
+      {session, peer} = start_runner(dir, factory: factory)
+      start_agent(session, peer, dir)
+      start_child(session, "t123", "t124")
+
+      case unquote(end_run) do
+        :stop ->
+          stop(session, peer)
+
+        :finish ->
+          frame = %{
+            "type" => "finish",
+            "run" => "run-1",
+            "outcome" => "failed",
+            "summary" => "Aborted by Foreman."
+          }
+
+          assert {:ok, _} = Session.request(session, {:send, :foreman, frame})
+      end
+
+      kill(dir, "t124")
+      kill(dir, "t123")
+      outcome = if unquote(end_run) == :stop, do: "stopped", else: "failed"
+      assert_receive {:frame, ^peer, %{"type" => "finish", "outcome" => ^outcome}}
+      await(fn -> saved(dir)["workspace"]["terminals"] == [] end)
+    end
+  end
+
+  @tag :tmp_dir
+  test "a saved owner answer reaches only the child that asked, with one notice ID across a restart",
+       %{tmp_dir: dir} do
+    {:ok, factory} = FactorySpec.load(@factory)
+    {session, peer} = start_runner(dir, factory: factory)
+    start_agent(session, peer, dir)
+    start_child(session, "t123", "t124")
+
+    assert {:ok, _} =
+             agent(session, "t124", [
+               "ask",
+               "question",
+               %{"title" => "Pick", "text" => "What should I do?"}
+             ])
+
+    assert_receive {:frame, ^peer, %{"type" => "ask", "id" => ask_frame, "ask" => ask}}
+    incoming(session, peer, %{"type" => "ack", "id" => ask_frame})
+
+    answer = %{
+      "type" => "answer",
+      "id" => "d-answer",
+      "run" => "run-1",
+      "ask" => ask,
+      "outcome" => "answered",
+      "text" => "Keep it.\nThanks!"
+    }
+
+    incoming(session, peer, answer)
+    assert_receive {:frame, ^peer, %{"type" => "ack", "id" => "d-answer"}}
+    assert_receive {:command, worker, "hc", ["send", "--json", "t124", original], ^dir}
+    assert original =~ "Owner question outcome: answered; text: \"Keep it.\\nThanks!\""
+    crash(session)
+
+    {session, peer} = start_runner(dir, factory: factory)
+    incoming(session, peer, answer)
+    assert_receive {:frame, ^peer, %{"type" => "ack", "id" => "d-answer"}}
+    reply(worker, {:ok, "{}"})
+    reminder = deliver(dir, "t124", "Owner question outcome: answered")
+
+    assert reminder ==
+             String.replace_prefix(original, "Foreman notice", "Reminder of the same notice")
+
+    await(fn -> saved(dir)["execution"]["notices"] == [] end)
+    incoming(session, peer, answer)
+    assert_receive {:frame, ^peer, %{"type" => "ack", "id" => "d-answer"}}
+    refute_received {:command, _, "hc", ["send" | _], _}
+  end
+
+  @tag :tmp_dir
+  test "restart after saving an answer but before Herdr sees it sends one original notice", %{
+    tmp_dir: dir
+  } do
+    {session, peer} = start_runner(dir)
+    start_agent(session, peer, dir)
+
+    assert {:ok, _} =
+             agent(session, "t123", [
+               "ask",
+               "question",
+               %{"title" => "Pick", "text" => "Proceed?"}
+             ])
+
+    assert_receive {:frame, ^peer, %{"type" => "ask", "ask" => ask}}
+
+    incoming(session, peer, %{
+      "type" => "answer",
+      "id" => "d-checkpoint",
+      "run" => "run-1",
+      "ask" => ask,
+      "outcome" => "unanswered"
+    })
+
+    assert_receive {:frame, ^peer, %{"type" => "ack", "id" => "d-checkpoint"}}
+    crash(session)
+    refute_received {:command, _, "hc", ["send" | _], _}
+
+    {session, _} = start_runner(dir)
+    text = deliver(dir, "t123", "Owner question outcome: unanswered")
+    assert text =~ ~s(Foreman notice "answer/#{ask}")
+    await(fn -> saved(dir)["execution"]["notices"] == [] end)
+    GenServer.stop(session)
+    {session, _} = start_runner(dir)
+    assert {:ok, _} = Session.run_for_terminal(session, "t123")
+    refute_received {:command, _, "hc", ["send" | _], _}
+  end
+
+  @tag :tmp_dir
+  test "a picture pick delivers the chosen option and not a second notice on replay", %{
+    tmp_dir: dir
+  } do
+    {session, peer} = start_runner(dir)
+    start_agent(session, peer, dir)
+
+    assert {:ok, _} =
+             agent(session, "t123", [
+               "ask",
+               "pictures",
+               %{"title" => "Pick", "text" => "Choose", "design_options" => %{}}
+             ])
+
+    assert_receive {:frame, ^peer, %{"type" => "ask", "ask" => ask}}
+
+    answer = %{
+      "type" => "answer",
+      "id" => "d-pick",
+      "run" => "run-1",
+      "ask" => ask,
+      "outcome" => "answered",
+      "option" => "Green"
+    }
+
+    incoming(session, peer, answer)
+    deliver(dir, "t123", "Owner pictures outcome: answered; option: \"Green\"")
+    await(fn -> saved(dir)["execution"]["notices"] == [] end)
+    incoming(session, peer, answer)
+    assert_receive {:frame, ^peer, %{"type" => "ack", "id" => "d-pick"}}
+    assert_receive {:frame, ^peer, %{"type" => "ack", "id" => "d-pick"}}
+    refute_received {:command, _, "hc", ["send" | _], _}
   end
 
   for {failure, phase, summary} <- [
@@ -169,7 +478,8 @@ defmodule Foreman.ConnectRunnerTest do
       "note" => "Transferred."
     }
 
-    assert {:ok, _} = Session.request(session, {:send, :agent, stage})
+    context = terminal_context(session, "t123")
+    assert {:ok, _} = Session.request(session, {:send, :agent, stage}, context)
 
     frame = %{
       "type" => "finish",
@@ -179,10 +489,11 @@ defmodule Foreman.ConnectRunnerTest do
     }
 
     assert {:ok, _} =
-             Session.request(session, {:send, :agent, frame}, %{
-               unmerged_commits?: false,
-               open_pull_request?: false
-             })
+             Session.request(
+               session,
+               {:send, :agent, frame},
+               Map.merge(context, %{unmerged_commits?: false, open_pull_request?: false})
+             )
 
     assert_receive {:frame, ^peer, %{"type" => "finish", "outcome" => "done"}}
     assert_receive {:command, worker, "hc", ["kill", "--json", "t123"], ^dir}
@@ -317,6 +628,7 @@ defmodule Foreman.ConnectRunnerTest do
 
   defp start_runner(dir, opts \\ []) do
     {:ok, default} = FactorySpec.load(@factory)
+    default = put_in(default.manifest["blueprint"]["stages"]["spec"]["worker"], "lead")
     factory = Keyword.get(opts, :factory, default)
 
     {:ok, session} =
@@ -389,11 +701,93 @@ defmodule Foreman.ConnectRunnerTest do
     assert_receive {:frame, ^peer, %{"type" => "progress"}}
   end
 
-  defp live_terminal(args),
+  defp nested_factory do
+    {:ok, factory} = FactorySpec.load(@factory)
+
+    blueprint = %{
+      "worker" => "lead",
+      "start" => %{"to" => "plan"},
+      "stages" => %{
+        "plan" => %{"worker" => "lead", "to" => "build"},
+        "build" => %{
+          "worker" => "implementer",
+          "to" => "handoff",
+          "start" => %{"to" => "work"},
+          "stages" => %{
+            "work" => %{"worker" => "implementer", "to" => "review"},
+            "review" => %{"worker" => "reviewer", "to" => "end"}
+          }
+        },
+        "handoff" => %{"worker" => "lead", "to" => "end"}
+      }
+    }
+
+    factory = put_in(factory.manifest["blueprint"], blueprint)
+    put_in(factory.workers["reviewer"], %{frontmatter: %{}, prompt: "Review the work."})
+  end
+
+  defp start_child(session, parent, address) do
+    {worker, args} = launch_command()
+    assert option(args, "--parent") == parent
+    reply(worker, live_terminal(args, address))
+    assert {:ok, %{"child" => true}} = await_terminal(session, address)
+    args
+  end
+
+  defp agent(session, terminal, action),
+    do: Foreman.Agent.Commands.run(session, terminal, action, nil)
+
+  defp deliver(dir, terminal, fragment) do
+    assert_receive {:command, worker, "hc", ["send", "--json", ^terminal, text], ^dir}, 1_000
+    assert text =~ fragment
+    reply(worker, {:ok, "{}"})
+    text
+  end
+
+  defp crash(session) do
+    ref = Process.monitor(session)
+    Process.exit(session, :kill)
+    assert_receive {:DOWN, ^ref, :process, ^session, :killed}
+  end
+
+  defp await(predicate, retries \\ 100)
+  defp await(predicate, 0), do: assert(predicate.())
+
+  defp await(predicate, retries) do
+    if not predicate.() do
+      receive do
+      after
+        10 -> await(predicate, retries - 1)
+      end
+    end
+  end
+
+  defp terminal_context(session, terminal) do
+    assert {:ok, %{"workspace" => workspace}} = Session.run_for_terminal(session, terminal)
+    %{terminal_workspace: {terminal, workspace}}
+  end
+
+  defp await_terminal(session, terminal, retries \\ 100)
+  defp await_terminal(session, terminal, 0), do: Session.run_for_terminal(session, terminal)
+
+  defp await_terminal(session, terminal, retries) do
+    case Session.run_for_terminal(session, terminal) do
+      {:ok, _} = result ->
+        result
+
+      _ ->
+        receive do
+        after
+          10 -> await_terminal(session, terminal, retries - 1)
+        end
+    end
+  end
+
+  defp live_terminal(args, address \\ "t123"),
     do:
       {:ok,
        JSON.encode!(%{
-         address: "t123",
+         address: address,
          state: "live",
          name: option(args, "--name"),
          cwd: option(args, "--cwd")

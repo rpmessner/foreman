@@ -111,6 +111,14 @@ defmodule Foreman.Runs do
 
   def valid_workspace?(_), do: false
 
+  defp valid_record?(
+         %{"execution" => execution, "workspace" => %{"terminals" => terminals}} = record,
+         schemas
+       ) do
+    valid_execution?(execution, terminals, record) and
+      valid_record?(Map.delete(record, "execution"), schemas)
+  end
+
   defp valid_record?(%{"claim" => id, "workspace" => _} = record, schemas) when is_binary(id),
     do: String.valid?(id) and valid_record?(Map.delete(record, "claim"), schemas)
 
@@ -160,6 +168,89 @@ defmodule Foreman.Runs do
 
   defp valid_launch?(_), do: false
 
+  defp valid_execution?(
+         %{"offer" => offer, "stack" => [_ | _] = stack, "notices" => notices},
+         terminals,
+         record
+       ) do
+    valid_offer?(offer, record) and Enum.all?(stack, &valid_scope?/1) and
+      valid_stack?(stack, Enum.reverse(terminals)) and is_list(notices) and
+      Enum.all?(notices, &valid_notice?(&1, terminals)) and
+      Enum.uniq_by(notices, & &1["id"]) == notices
+  end
+
+  defp valid_execution?(_execution, _terminals, _record), do: false
+
+  defp valid_offer?(
+         %{
+           "run" => run,
+           "ticket" => ticket,
+           "title" => title,
+           "body" => body,
+           "project" => project,
+           "checkout" => checkout
+         },
+         %{"run" => run, "ticket" => ticket}
+       ) do
+    strings?([title, body, project, checkout]) and Path.type(checkout) == :absolute and
+      not String.contains?(checkout, <<0>>)
+  end
+
+  defp valid_offer?(_offer, _record), do: false
+
+  defp valid_scope?(%{"path" => path, "worker" => worker, "state" => state} = scope) do
+    strings?(path) and strings?([worker]) and
+      (is_nil(scope["returned"]) or strings?(scope["returned"])) and
+      case {path, state, scope} do
+        {[], "active", %{"terminal" => terminal}} ->
+          terminal?(terminal)
+
+        {[_ | _], state, %{"name" => name}} ->
+          is_binary(name) and Regex.match?(~r/\Afm-child-[0-9a-f]{22}\z/, name) and
+            valid_child?(state, scope)
+
+        _ ->
+          false
+      end
+  end
+
+  defp valid_scope?(_scope), do: false
+
+  defp valid_child?(state, scope) when state in ~w(pending launching),
+    do: is_nil(scope["terminal"])
+
+  defp valid_child?("active", scope), do: terminal?(scope["terminal"])
+
+  defp valid_child?("retiring", %{
+         "terminal" => terminal,
+         "result" => %{"id" => id, "summary" => summary}
+       }),
+       do: terminal?(terminal) and strings?([id, summary])
+
+  defp valid_child?(_state, _scope), do: false
+
+  defp valid_stack?([top | parents], terminals) do
+    Enum.all?(parents, &(&1["state"] == "active")) and
+      List.last([top | parents])["path"] == [] and
+      Enum.all?(Enum.zip([top | parents], parents), fn {child, parent} ->
+        length(child["path"]) > length(parent["path"]) and
+          List.starts_with?(child["path"], parent["path"])
+      end) and
+      Enum.flat_map([top | parents], fn scope ->
+        if scope["terminal"], do: [scope["terminal"]], else: []
+      end) == terminals
+  end
+
+  defp valid_notice?(
+         %{"id" => id, "terminal" => terminal, "message" => message, "attempted" => attempted},
+         terminals
+       ),
+       do: strings?([id, message]) and terminal in terminals and is_boolean(attempted)
+
+  defp valid_notice?(_notice, _terminals), do: false
+
+  defp terminal?(address), do: is_binary(address) and Regex.match?(~r/\At[a-z0-9]+\z/, address)
+
   defp strings?(list),
     do: is_list(list) and Enum.all?(list, &(is_binary(&1) and String.valid?(&1)))
 
@@ -168,9 +259,15 @@ defmodule Foreman.Runs do
 
     is_binary(id) and String.valid?(id) and
       case ask do
-        %{"kind" => "merge", "commit" => pin} -> is_binary(pin) and String.valid?(pin)
-        %{"kind" => kind, "commit" => nil} -> kind in ~w(question pictures)
-        _ -> false
+        %{"kind" => "merge", "commit" => pin} ->
+          is_binary(pin) and String.valid?(pin)
+
+        %{"kind" => kind, "commit" => nil} ->
+          kind in ~w(question pictures) and
+            (is_nil(ask["terminal"]) or terminal?(ask["terminal"]))
+
+        _ ->
+          false
       end
   end
 
