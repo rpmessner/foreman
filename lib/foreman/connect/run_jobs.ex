@@ -2,13 +2,22 @@ defmodule Foreman.Connect.RunJobs do
   @moduledoc false
 
   alias Foreman.{Connect, Runs}
-  alias Foreman.Connect.{Execution, Runner, Session}
+  alias Foreman.Connect.{Execution, MergeGate, PullRequest, Runner, Session}
   require Logger
 
   def recover(%{runner: nil} = state), do: state
 
   def recover(state) do
     Enum.reduce(state.conversation.runs, state, fn {run, _}, state -> reconcile(state, run) end)
+  end
+
+  def greeted(%{runner: nil} = state), do: state
+
+  def greeted(state) do
+    Enum.reduce(state.conversation.runs, state, fn
+      {run, %{"merge" => _}}, state -> reconcile(state, run)
+      _, state -> state
+    end)
   end
 
   def committed(%{runner: nil} = state, _writes, _effects), do: state
@@ -48,6 +57,19 @@ defmodule Foreman.Connect.RunJobs do
     end
   end
 
+  def permit_merge(state, run, pid) do
+    with :ready <- state.phase,
+         {^pid, _, :merge_gate} <- state.jobs[run],
+         {:ok, record} <- MergeGate.dispatch(record(state, run)) do
+      case save(state, run, record) do
+        {:ok, state} -> {:reply, :ok, state}
+        {:error, reason} -> {:reply, {:verify_later, reason}, state}
+      end
+    else
+      _ -> {:reply, :defer, state}
+    end
+  end
+
   def result(state, run, pid, result) do
     case state.jobs[run] do
       {^pid, ref, kind} ->
@@ -62,7 +84,12 @@ defmodule Foreman.Connect.RunJobs do
   def down(state, ref, reason) do
     case Enum.find(state.jobs, fn {_, job} -> match?({_, ^ref, _}, job) end) do
       {run, {_, _, kind}} ->
-        settle(drop(state, run), run, kind, {:error, "Workspace job exited: #{inspect(reason)}"})
+        state = drop(state, run)
+        message = "Workspace job exited: #{inspect(reason)}"
+
+        if kind == :merge_gate and MergeGate.effect(record(state, run)) == :verify_dispatch,
+          do: retry_later(state, run, nil, message),
+          else: settle(state, run, kind, {:error, message})
 
       nil ->
         state
@@ -150,7 +177,69 @@ defmodule Foreman.Connect.RunJobs do
        when kind in [:find_child, :end_child] or elem(kind, 0) == :notice,
        do: retry_later(state, run, nil, reason)
 
+  defp settle(state, run, :merge_gate, result), do: settle_merge(state, run, result)
+
   defp settle(state, run, _job, {:error, reason}), do: reconcile(state, run, reason)
+
+  defp settle_merge(state, run, result) do
+    case record(state, run) do
+      %{"merge" => gate, "status" => "stopping"} ->
+        case result do
+          :merged -> merge_finish(state, run, gate, "merged")
+          {:verify_later, reason} -> retry_later(state, run, nil, reason)
+          _ -> update_execution(state, run, &MergeGate.clear/1)
+        end
+
+      %{"merge" => gate, "status" => "working"} ->
+        case result do
+          {:ask, target} -> ask_merge(state, run, target)
+          :done -> merge_finish(state, run, gate, "done")
+          :merged -> merge_finish(state, run, gate, "merged")
+          :defer -> reconcile(state, run)
+          {:verify_later, reason} -> retry_later(state, run, nil, reason)
+          {:error, reason} -> update_execution(state, run, &MergeGate.fail(&1, reason))
+        end
+
+      _ ->
+        reconcile(state, run)
+    end
+  end
+
+  defp ask_merge(state, run, target) do
+    frame = %{
+      "type" => "ask",
+      "kind" => "merge",
+      "run" => run,
+      "content" => %{"pull" => target["url"], "commit" => target["commit"]}
+    }
+
+    merge_request(state, run, frame, %{merge_target: target})
+  end
+
+  defp merge_finish(state, run, gate, outcome) do
+    frame = %{
+      "type" => "finish",
+      "run" => run,
+      "outcome" => outcome,
+      "summary" => gate["summary"]
+    }
+
+    {frame, context} =
+      case outcome do
+        "merged" -> {Map.put(frame, "commit", gate["target"]["commit"]), %{}}
+        "done" -> {frame, %{unmerged_commits?: false, open_pull_request?: false}}
+      end
+
+    merge_request(state, run, frame, context)
+  end
+
+  defp merge_request(state, run, frame, context) do
+    case Session.workspace_request(state, frame, context) do
+      {state, :ok} -> state
+      {state, {:error, %{operation: :write}}} -> state
+      {state, {:error, reason}} -> retry_later(state, run, nil, reason)
+    end
+  end
 
   defp reconcile(state, run, summary \\ "Foreman could not complete the interrupted start.") do
     if Map.has_key?(state.jobs, run) do
@@ -158,8 +247,11 @@ defmodule Foreman.Connect.RunJobs do
     else
       record = record(state, run)
 
-      case record && Connect.workspace_recovery(record) do
-        action when action in [:interrupt_start, :end_workspace] ->
+      case {MergeGate.effect(record), record && Connect.workspace_recovery(record)} do
+        {action, _} when not is_nil(action) ->
+          reconcile_merge(state, run, record, action)
+
+        {_, action} when action in [:interrupt_start, :end_workspace] ->
           case record do
             %{"workspace" => %{"terminals" => [_ | _] = terminals}} ->
               job(state, run, {:cleanup, summary}, fn ->
@@ -192,6 +284,30 @@ defmodule Foreman.Connect.RunJobs do
       end
     end
   end
+
+  defp reconcile_merge(%{phase: :ready} = state, run, record, action) do
+    session = self()
+    workspace = record["workspace"]
+    target = record["merge"]["target"]
+    cmd = &Runner.run(state.runner, workspace["worktree"], &1, &2)
+
+    job(state, run, :merge_gate, fn ->
+      case action do
+        :discover_pull ->
+          PullRequest.discover(cmd, workspace)
+
+        :check_answer ->
+          PullRequest.check(cmd, workspace["branch"], target, record["last_outcome"], fn ->
+            GenServer.call(session, {:permit_merge, run}, :infinity)
+          end)
+
+        :verify_dispatch ->
+          PullRequest.verify(cmd, workspace["branch"], target)
+      end
+    end)
+  end
+
+  defp reconcile_merge(state, _run, _record, _action), do: state
 
   defp child_attempt_if_launching(state, record) do
     if Execution.child_effect(record) == :find_child,

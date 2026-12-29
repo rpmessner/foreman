@@ -12,7 +12,7 @@ defmodule Foreman.Connect do
   repeat an outstanding frame, not a new local request with the same id.
   """
 
-  alias Foreman.Connect.{Execution, RunLife, Wire}
+  alias Foreman.Connect.{Execution, MergeGate, RunLife, Wire}
 
   @doc "Uses one caller-selected default factory and the records read from the run store."
   def new(factory, runs \\ %{}),
@@ -101,6 +101,11 @@ defmodule Foreman.Connect do
       :invalid ->
         problem(state, :invalid, "The requested frame is not valid.", frame: frame)
 
+      :merge_pending ->
+        problem(state, :not_allowed, "Foreman is handling this run's finish request.",
+          frame: frame
+        )
+
       :pending_notice ->
         problem(state, :unavailable, "Wait for Foreman to deliver your pending notice.",
           frame: frame
@@ -127,6 +132,7 @@ defmodule Foreman.Connect do
   defp authorize(%{"execution" => _} = record, :agent, %{terminal_workspace: {terminal, _}}) do
     cond do
       not Execution.active?(record, terminal) -> :inactive_terminal
+      record["merge"] -> :merge_pending
       Execution.pending_notice(record) -> :pending_notice
       true -> :ok
     end
@@ -193,6 +199,12 @@ defmodule Foreman.Connect do
 
             _ ->
               ask
+          end
+
+        record =
+          case payload.context do
+            %{merge_target: target} -> MergeGate.asked(record, frame, target)
+            _ -> record
           end
 
         send_record(state, put_in(record["asks"][frame["ask"]], ask), next, frame)
@@ -293,6 +305,7 @@ defmodule Foreman.Connect do
   end
 
   defp finish_record(record, frame) do
+    record = MergeGate.clear(record)
     %{record | "last_outcome" => Map.take(frame, ~w(type outcome summary commit)), "asks" => %{}}
   end
 
@@ -358,7 +371,8 @@ defmodule Foreman.Connect do
             "last_outcome" => outcome
         }
 
-        save(state, Execution.answer(updated, ask, frame), [reply], [{:answer, frame}])
+        updated = updated |> MergeGate.answered(frame) |> Execution.answer(ask, frame)
+        save(state, updated, [reply], [{:answer, frame}])
 
       {next, [stop_run: nil]} ->
         save(state, stopped(record, next), [reply], [{:stop, frame}])
@@ -381,7 +395,8 @@ defmodule Foreman.Connect do
     end
   end
 
-  defp stopped(record, next), do: %{record | "status" => Atom.to_string(next), "asks" => %{}}
+  defp stopped(record, next),
+    do: MergeGate.stop(%{record | "status" => Atom.to_string(next), "asks" => %{}})
 
   defp discard(state, record, frame, reply, message) do
     save(state, record, [reply], [problem_effect(:out_of_date, message, frame: frame)])
@@ -401,7 +416,7 @@ defmodule Foreman.Connect do
           stopped_frame = %{"run" => record["run"], "reason" => frame["message"]}
           stop_record(state, without_pending(recorded, id), stopped_frame, effects)
         else
-          remove_pending(state, recorded, id, effects)
+          remove_pending(state, MergeGate.refused(recorded, frame), id, effects)
         end
 
       {_, nil} ->

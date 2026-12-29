@@ -27,6 +27,10 @@ defmodule Foreman.ConnectRunnerTest do
     def close(_), do: :ok
   end
 
+  defmodule OpenPull do
+    def check(_), do: {:ok, %{unmerged_commits?: false, open_pull_request?: true}}
+  end
+
   defmodule Commands do
     @behaviour Foreman.Connect.RunnerCommands
 
@@ -141,6 +145,325 @@ defmodule Foreman.ConnectRunnerTest do
     assert {:ok, _} = agent(session, "t123", ["stage", "handoff"])
     assert_receive {:frame, ^peer, %{"type" => "progress", "stage" => ["handoff"]}}
     refute_received {:frame, ^peer, %{"type" => "finish"}}
+  end
+
+  @tag :tmp_dir
+  test "root done asks Docket about the PR and commit read from the run's branch", %{tmp_dir: dir} do
+    {session, peer, path, branch} = enter_merge(dir)
+    assert {:ok, _} = agent(session, "t123", ["done", "Ready to land"])
+    discover_pull(path, branch)
+
+    assert_receive {:frame, ^peer,
+                    %{
+                      "type" => "ask",
+                      "kind" => "merge",
+                      "content" => %{
+                        "pull" => "https://github.com/acme/app/pull/42",
+                        "commit" => @pin
+                      }
+                    }}
+
+    refute_received {:command, _, "gh", ["api" | _], _}
+  end
+
+  @tag :tmp_dir
+  test "approval dispatches one pinned merge, then checks GitHub before finishing", %{
+    tmp_dir: dir
+  } do
+    {session, peer, path, branch, ask} = waiting_merge(dir)
+    answer_merge(session, peer, ask, "approved")
+    view_pull(path, pull(branch))
+    local_head(path, branch, @pin)
+    merge_command(path, {:ok, ""})
+    refute_received {:frame, ^peer, %{"type" => "finish"}}
+    view_pull(path, pull(branch, @pin, "MERGED"))
+    merged_finish(peer)
+    kill(dir, "t123")
+  end
+
+  for outcome <- ~w(answered withdrawn unanswered) do
+    @tag :tmp_dir
+    test "#{outcome} releases the root worker without merging", %{tmp_dir: dir} do
+      {session, peer, _path, _branch, ask} = waiting_merge(dir)
+      answer_merge(session, peer, ask, unquote(outcome))
+      deliver(dir, "t123", "Merge approval ended with #{unquote(outcome)}")
+      refute_received {:command, _, "gh", _, _}
+      refute_received {:frame, ^peer, %{"type" => "finish"}}
+    end
+  end
+
+  for outcome <- ~w(out_of_date approved) do
+    @tag :tmp_dir
+    test "a changed head at #{outcome} needs a new ask", %{tmp_dir: dir} do
+      {session, peer, path, branch, ask} = waiting_merge(dir)
+      new_head = String.duplicate("b", 40)
+      answer_merge(session, peer, ask, unquote(outcome))
+      view_pull(path, pull(branch, new_head))
+      local_head(path, branch, new_head)
+      new_ask = merge_ask(peer, new_head)
+      assert new_ask != ask
+      refute_received {:command, _, "gh", ["api" | _], _}
+    end
+  end
+
+  @tag :tmp_dir
+  test "a changed remote head not present in the run's worktree returns to the agent", %{
+    tmp_dir: dir
+  } do
+    {session, peer, path, branch, ask} = waiting_merge(dir)
+    answer_merge(session, peer, ask, "out_of_date")
+    view_pull(path, pull(branch, String.duplicate("b", 40)))
+    local_head(path, branch, @pin)
+    deliver(dir, "t123", "does not match the run's worktree HEAD")
+    refute_received {:frame, ^peer, %{"type" => "ask"}}
+    refute_received {:command, _, "gh", ["api" | _], _}
+  end
+
+  @tag :tmp_dir
+  test "a merged answer confirms the merge without dispatching a command", %{tmp_dir: dir} do
+    {session, peer, path, branch, ask} = waiting_merge(dir)
+    answer_merge(session, peer, ask, "merged")
+    view_pull(path, pull(branch, @pin, "MERGED"))
+    merged_finish(peer)
+    kill(dir, "t123")
+    refute_received {:command, _, "gh", ["api" | _], _}
+  end
+
+  @tag :tmp_dir
+  test "a merged answer alone never authorizes merging or finishing", %{tmp_dir: dir} do
+    {session, peer, path, branch, ask} = waiting_merge(dir)
+    answer_merge(session, peer, ask, "merged")
+    view_pull(path, pull(branch))
+    deliver(dir, "t123", "GitHub did not confirm it")
+    refute_received {:command, _, "gh", ["api" | _], _}
+    refute_received {:frame, ^peer, %{"type" => "finish"}}
+  end
+
+  @tag :tmp_dir
+  test "a GitHub refusal returns to the root without finishing", %{tmp_dir: dir} do
+    {session, peer, path, branch, ask} = waiting_merge(dir)
+    answer_merge(session, peer, ask, "approved")
+    view_pull(path, pull(branch))
+    local_head(path, branch, @pin)
+    merge_command(path, {:error, 1, "Checks have not passed (HTTP 405)"})
+    deliver(dir, "t123", "Checks have not passed (HTTP 405)")
+    refute_received {:frame, ^peer, %{"type" => "finish"}}
+  end
+
+  @tag :tmp_dir
+  test "a head move at the write receives a 409 without a fallback merge", %{tmp_dir: dir} do
+    {session, peer, path, branch, ask} = waiting_merge(dir)
+    answer_merge(session, peer, ask, "approved")
+    view_pull(path, pull(branch))
+    local_head(path, branch, @pin)
+    merge_command(path, {:error, 1, "Head changed (HTTP 409)"})
+    deliver(dir, "t123", "Head changed (HTTP 409)")
+    refute_received {:command, _, "gh", _, _}
+    refute_received {:frame, ^peer, %{"type" => "finish"}}
+  end
+
+  @tag :tmp_dir
+  test "a successful PUT without a merge commit on readback cannot finish", %{tmp_dir: dir} do
+    {session, peer, path, branch, ask} = waiting_merge(dir)
+    answer_merge(session, peer, ask, "approved")
+    view_pull(path, pull(branch))
+    local_head(path, branch, @pin)
+    merge_command(path, {:ok, ~s({"merged":true})})
+    view_pull(path, %{pull(branch, @pin, "MERGED") | "mergeCommit" => nil})
+    deliver(dir, "t123", "GitHub did not confirm a merge of the approved head")
+    refute_received {:frame, ^peer, %{"type" => "finish"}}
+  end
+
+  @tag :tmp_dir
+  test "a refusal of the merge ask unblocks the root without granting approval", %{tmp_dir: dir} do
+    {session, peer, _path, _branch, ask} = waiting_merge(dir)
+
+    incoming(session, peer, %{
+      "type" => "refusal",
+      "id" => ask,
+      "code" => "out_of_date",
+      "message" => "PR is no longer current."
+    })
+
+    deliver(dir, "t123", "Docket refused the merge request (out_of_date)")
+    await(fn -> saved(dir)["execution"]["notices"] == [] end)
+    assert {:ok, _} = agent(session, "t123", ["done", "Retry from this exit"])
+  end
+
+  @tag :tmp_dir
+  test "an approval for a different commit cannot authorize the open ask", %{tmp_dir: dir} do
+    {session, peer, _path, _branch, ask} = waiting_merge(dir)
+    answer_merge(session, peer, ask, "approved", commit: String.duplicate("b", 40))
+    assert saved(dir)["status"] == "waiting"
+    refute_received {:command, _, "gh", _, _}
+    refute_received {:frame, ^peer, %{"type" => "finish"}}
+  end
+
+  for {git_status, outcome} <- [{0, :done}, {1, :notice}] do
+    @tag :tmp_dir
+    test "without a pull request, git ancestry yields #{outcome}", %{tmp_dir: dir} do
+      {session, peer, path, branch} = enter_merge(dir)
+      assert {:ok, _} = agent(session, "t123", ["done", "Nothing to merge"])
+      discover_pulls(path, branch, [])
+      ref = "refs/heads/#{branch}"
+
+      assert_receive {:command, worker, "git",
+                      ["--no-replace-objects", "merge-base", "--is-ancestor", ^ref, @pin], ^path}
+
+      if unquote(git_status) == 0 do
+        reply(worker, {:ok, ""})
+        assert_receive {:frame, ^peer, %{"type" => "finish", "outcome" => "done"}}
+        kill(dir, "t123")
+      else
+        reply(worker, {:error, 1, ""})
+        deliver(dir, "t123", "No open pull request was found")
+        refute_received {:frame, ^peer, %{"type" => "finish"}}
+      end
+
+      refute_received {:frame, ^peer, %{"type" => "ask"}}
+    end
+  end
+
+  @tag :tmp_dir
+  test "an unacknowledged merge request replays with the same pin after restart", %{tmp_dir: dir} do
+    {session, _peer, path, branch, ask} = waiting_merge(dir)
+    crash(session)
+    {session, peer} = start_runner(dir)
+    assert merge_ask(peer, @pin) == ask
+    refute_received {:command, _, _, _, _}
+    answer_merge(session, peer, ask, "approved")
+    view_pull(path, pull(branch))
+    local_head(path, branch, @pin)
+    merge_command(path, {:ok, ""})
+    view_pull(path, pull(branch, @pin, "MERGED"))
+    merged_finish(peer)
+    kill(dir, "t123")
+  end
+
+  @tag :tmp_dir
+  test "a persisted approval resumes after restart without another answer", %{tmp_dir: dir} do
+    {session, peer, path, branch, ask} = waiting_merge(dir)
+    answer_merge(session, peer, ask, "approved", id: "d-checkpoint")
+    crash(session)
+
+    {_session, peer} = start_runner(dir)
+    view_pull(path, pull(branch))
+    local_head(path, branch, @pin)
+    merge_command(path, {:ok, ""})
+    view_pull(path, pull(branch, @pin, "MERGED"))
+    merged_finish(peer)
+    kill(dir, "t123")
+    refute_received {:frame, ^peer, %{"type" => "ask"}}
+  end
+
+  @tag :tmp_dir
+  test "restart after dispatch verifies on GitHub without replaying the merge", %{tmp_dir: dir} do
+    {session, peer, path, branch, ask} = waiting_merge(dir)
+    answer_merge(session, peer, ask, "approved")
+    view_pull(path, pull(branch))
+    local_head(path, branch, @pin)
+    merge_command(path, {:ok, ""})
+    worker = view_command(path)
+    crash(session)
+
+    {_session, peer} = start_runner(dir)
+    merged = pull(branch, @pin, "MERGED")
+    reply(worker, {:ok, JSON.encode!(merged)})
+    view_pull(path, merged)
+    merged_finish(peer)
+    kill(dir, "t123")
+    refute_received {:command, _, "gh", ["api" | _], _}
+  end
+
+  @tag :tmp_dir
+  test "stop while waiting cancels the ask and a late approval cannot merge", %{tmp_dir: dir} do
+    {session, peer, _path, _branch, ask} = waiting_merge(dir)
+    stop(session, peer)
+    answer_merge(session, peer, ask, "approved")
+    kill(dir, "t123")
+    assert_receive {:frame, ^peer, %{"type" => "finish", "outcome" => "stopped"}}
+    refute_received {:command, _, "gh", _, _}
+  end
+
+  @tag :tmp_dir
+  test "stop before dispatch prevents an approved merge", %{tmp_dir: dir} do
+    {session, peer, path, branch, ask} = waiting_merge(dir)
+    answer_merge(session, peer, ask, "approved")
+    worker = view_command(path)
+    stop(session, peer)
+    reply(worker, {:ok, JSON.encode!(pull(branch))})
+    local_head(path, branch, @pin)
+    kill(dir, "t123")
+    assert_receive {:frame, ^peer, %{"type" => "finish", "outcome" => "stopped"}}
+    refute_received {:command, _, "gh", ["api" | _], _}
+  end
+
+  @tag :tmp_dir
+  test "a restart honors stopping in Docket's hello before resuming a saved approval", %{
+    tmp_dir: dir
+  } do
+    {session, peer, _path, _branch, ask} = waiting_merge(dir)
+    answer_merge(session, peer, ask, "approved", id: "d-checkpoint")
+    crash(session)
+
+    {_session, peer} =
+      start_runner(dir,
+        peer_runs: [%{"run" => "run-1", "ticket" => "test-1", "state" => "stopping"}]
+      )
+
+    kill(dir, "t123")
+    assert_receive {:frame, ^peer, %{"type" => "finish", "outcome" => "stopped"}}
+    refute_received {:command, _, "gh", _, _}
+  end
+
+  @tag :tmp_dir
+  test "stop after dispatch reports stopped if the write was refused", %{tmp_dir: dir} do
+    {session, peer, path, branch, ask} = waiting_merge(dir)
+    answer_merge(session, peer, ask, "approved")
+    view_pull(path, pull(branch))
+    local_head(path, branch, @pin)
+    worker = view_merge_command(path)
+    stop(session, peer)
+    reply(worker, {:error, 1, "Not mergeable (HTTP 405)"})
+    kill(dir, "t123")
+    assert_receive {:frame, ^peer, %{"type" => "finish", "outcome" => "stopped"}}
+    refute_received {:command, _, "gh", _, _}
+  end
+
+  @tag :tmp_dir
+  test "stop after dispatch reports a verified merge instead of claiming it was cancelled", %{
+    tmp_dir: dir
+  } do
+    {session, peer, path, branch, ask} = waiting_merge(dir)
+    answer_merge(session, peer, ask, "approved")
+    view_pull(path, pull(branch))
+    local_head(path, branch, @pin)
+    worker = view_merge_command(path)
+    stop(session, peer)
+    reply(worker, {:ok, ""})
+    view_pull(path, pull(branch, @pin, "MERGED"))
+    merged_finish(peer)
+    kill(dir, "t123")
+  end
+
+  @tag :tmp_dir
+  test "only the active root worker at a factory exit can start merge discovery", %{tmp_dir: dir} do
+    {:ok, factory} = FactorySpec.load(@factory)
+    {session, peer} = start_runner(dir, factory: factory)
+    start_agent(session, peer, dir)
+    start_child(session, "t123", "t124")
+
+    assert {:error, "Only the active root worker can finish the run."} =
+             agent(session, "t123", ["done", "Parent cannot skip the child"])
+
+    assert {:error, "Only the active root worker can finish the run."} =
+             Session.root_done(session, "t124", "Child cannot merge")
+
+    assert {:error, "This terminal does not belong to a run."} =
+             agent(session, "t666", ["done", "Not in the run"])
+
+    refute_received {:command, _, "gh", _, _}
+    refute_received {:frame, ^peer, %{"type" => "ask"}}
   end
 
   @tag :tmp_dir
@@ -626,6 +949,139 @@ defmodule Foreman.ConnectRunnerTest do
     assert_receive {:frame, ^peer, %{"type" => "progress"}}
   end
 
+  defp enter_merge(dir) do
+    {session, peer} = start_runner(dir)
+    start_agent(session, peer, dir)
+    assert {:ok, _} = agent(session, "t123", ["stage", "handoff"])
+    assert_receive {:frame, ^peer, %{"type" => "progress", "stage" => ["handoff"]}}
+    workspace = saved(dir)["workspace"]
+    {session, peer, workspace["worktree"], workspace["branch"]}
+  end
+
+  defp discover_pull(path, branch) do
+    discover_pulls(path, branch, [pull(branch)])
+    local_head(path, branch, @pin)
+  end
+
+  defp discover_pulls(path, branch, pulls) do
+    assert_receive {:command, worker, "git",
+                    ["config", "--local", "--get-all", "remote.origin.url"], ^path}
+
+    reply(worker, {:ok, "git@github.com:acme/app.git\n"})
+
+    assert_receive {:command, worker, "gh",
+                    [
+                      "pr",
+                      "list",
+                      "--repo",
+                      "github.com/acme/app",
+                      "--state",
+                      "open",
+                      "--head",
+                      ^branch | _
+                    ], ^path}
+
+    reply(worker, {:ok, JSON.encode!(pulls)})
+  end
+
+  defp local_head(path, branch, pin) do
+    assert_receive {:command, worker, "git", ["symbolic-ref", "--quiet", "HEAD"], ^path}
+    reply(worker, {:ok, "refs/heads/#{branch}\n"})
+    assert_receive {:command, worker, "git", ["rev-parse", "--verify", "HEAD^{commit}"], ^path}
+    reply(worker, {:ok, pin <> "\n"})
+  end
+
+  defp waiting_merge(dir) do
+    {session, peer, path, branch} = enter_merge(dir)
+    assert {:ok, _} = agent(session, "t123", ["done", "Ready to land"])
+    discover_pull(path, branch)
+    {session, peer, path, branch, merge_ask(peer, @pin)}
+  end
+
+  defp merge_ask(peer, pin) do
+    assert_receive {:frame, ^peer,
+                    %{
+                      "type" => "ask",
+                      "kind" => "merge",
+                      "ask" => ask,
+                      "content" => %{
+                        "pull" => "https://github.com/acme/app/pull/42",
+                        "commit" => ^pin
+                      }
+                    }}
+
+    ask
+  end
+
+  defp answer_merge(session, peer, ask, outcome, opts \\ []) do
+    id = Keyword.get(opts, :id, "d-merge-answer")
+
+    incoming(session, peer, %{
+      "type" => "answer",
+      "id" => id,
+      "run" => "run-1",
+      "ask" => ask,
+      "outcome" => outcome,
+      "commit" => Keyword.get(opts, :commit, @pin)
+    })
+
+    assert_receive {:frame, ^peer, %{"type" => "ack", "id" => ^id}}
+  end
+
+  defp view_pull(path, entry), do: reply(view_command(path), {:ok, JSON.encode!(entry)})
+
+  defp view_command(path) do
+    assert_receive {:command, worker, "gh",
+                    ["pr", "view", "42", "--repo", "github.com/acme/app", "--json", _], ^path}
+
+    worker
+  end
+
+  defp merge_command(path, result), do: reply(view_merge_command(path), result)
+
+  defp view_merge_command(path) do
+    sha = "sha=#{@pin}"
+
+    assert_receive {:command, worker, "gh",
+                    [
+                      "api",
+                      "--hostname",
+                      "github.com",
+                      "--method",
+                      "PUT",
+                      "repos/acme/app/pulls/42/merge",
+                      "-f",
+                      ^sha,
+                      "-f",
+                      "merge_method=merge"
+                    ], ^path}
+
+    worker
+  end
+
+  defp merged_finish(peer) do
+    assert_receive {:frame, ^peer,
+                    %{
+                      "type" => "finish",
+                      "outcome" => "merged",
+                      "commit" => @pin,
+                      "summary" => "Ready to land"
+                    }}
+  end
+
+  defp pull(branch, pin \\ @pin, state \\ "OPEN") do
+    %{
+      "url" => "https://github.com/acme/app/pull/42",
+      "number" => 42,
+      "headRefName" => branch,
+      "headRefOid" => pin,
+      "baseRefName" => "main",
+      "isCrossRepository" => false,
+      "state" => state,
+      "mergeCommit" => if(state == "MERGED", do: %{"oid" => String.duplicate("c", 40)})
+    }
+  end
+
   defp start_runner(dir, opts \\ []) do
     {:ok, default} = FactorySpec.load(@factory)
     default = put_in(default.manifest["blueprint"]["stages"]["spec"]["worker"], "lead")
@@ -698,7 +1154,7 @@ defmodule Foreman.ConnectRunnerTest do
     reach_launch(dir)
     {worker, args} = launch_command()
     reply(worker, live_terminal(args))
-    assert_receive {:frame, ^peer, %{"type" => "progress"}}
+    assert_receive {:frame, ^peer, %{"type" => "progress"}}, 1_000
   end
 
   defp nested_factory do
@@ -735,7 +1191,7 @@ defmodule Foreman.ConnectRunnerTest do
   end
 
   defp agent(session, terminal, action),
-    do: Foreman.Agent.Commands.run(session, terminal, action, nil)
+    do: Foreman.Agent.Commands.run(session, terminal, action, OpenPull)
 
   defp deliver(dir, terminal, fragment) do
     assert_receive {:command, worker, "hc", ["send", "--json", ^terminal, text], ^dir}, 1_000
