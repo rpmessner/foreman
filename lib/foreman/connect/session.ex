@@ -16,15 +16,25 @@ defmodule Foreman.Connect.Session do
   without a harness (Pi on Sol by default).
 
   Timing options are positive milliseconds: `:reconnect_delay` (250),
-  `:reconnect_ceiling` (30,000), `:retry_interval` (5,000), and
-  `:agent_check_interval` (5,000). The optional
+  `:reconnect_ceiling` (30,000), `:retry_interval` (5,000),
+  `:agent_check_interval` (5,000), and `:agent_quiet_after` (30,000). The optional
   `:timer` follows `:erlang.start_timer/3`'s reference and message contract.
   Incoming lines are limited to 1 MiB, excluding the newline.
   """
   use GenServer
 
   alias Foreman.{Connect, Runs}
-  alias Foreman.Connect.{Execution, FrameIds, MergeGate, PortTransport, RunJobs, SessionLife}
+
+  alias Foreman.Connect.{
+    Execution,
+    FrameIds,
+    MergeGate,
+    PortTransport,
+    QuietAgent,
+    RunJobs,
+    SessionLife
+  }
+
   require Logger
 
   @line_limit 1_048_576
@@ -85,6 +95,8 @@ defmodule Foreman.Connect.Session do
       agent_check_interval: milliseconds(opts, :agent_check_interval, 5_000),
       agent_probe: nil,
       agent_lookup_timeouts: MapSet.new(),
+      agent_quiet_after: milliseconds(opts, :agent_quiet_after, 30_000),
+      agent_quiet: %{},
       reconnect: nil,
       retry: nil,
       phase: SessionLife.__fsm__(:initial),
@@ -113,6 +125,7 @@ defmodule Foreman.Connect.Session do
     with {:ok, %{"run" => run}} <- terminal_run(state, terminal),
          %{"status" => status} = record when status in ~w(working waiting) <- runs(state)[run],
          {:ok, next, sentence} <- Execution.lead_message(record, terminal, action),
+         next = QuietAgent.track(next, terminal, nil),
          :ok <- Runs.put(state.folder, next) do
       state = put_in(state.conversation.runs[run], next)
       {:reply, {:ok, sentence}, RunJobs.committed(state, [{:persist, next}], [])}
@@ -139,6 +152,7 @@ defmodule Foreman.Connect.Session do
          {:ok, id} <- allocate_id(state),
          {:ok, record} <-
            MergeGate.begin(runs(state)[run], state.factory, terminal, id, summary, checks),
+         record = QuietAgent.track(record, terminal, nil),
          :ok <- Runs.put(state.folder, record) do
       state = put_in(state.conversation.runs[run], record)
       state = RunJobs.committed(state, [{:persist, record}], [])
@@ -280,8 +294,8 @@ defmodule Foreman.Connect.Session do
 
   def handle_info(:check_agents, state), do: {:noreply, RunJobs.check_agents(state)}
 
-  def handle_info({:agent_lookup, pid, run, terminal, result}, %{agent_probe: {pid, _}} = state),
-    do: {:noreply, state |> RunJobs.agent_lookup(run, terminal, result) |> track_retries()}
+  def handle_info({:agent_lookup, pid, run, health, quiet}, %{agent_probe: {pid, _}} = state),
+    do: {:noreply, state |> RunJobs.agent_lookup(run, health, quiet) |> track_retries()}
 
   def handle_info({:DOWN, ref, :process, pid, _reason}, %{agent_probe: {pid, ref}} = state) do
     RunJobs.schedule_agent_check(state)
@@ -609,7 +623,7 @@ defmodule Foreman.Connect.Session do
 
   defp workspace_frame(frame, id, context)
        when is_map_key(context, :merge_target) or is_map_key(context, :records_target) or
-              is_map_key(context, :closeout_report?),
+              is_map_key(context, :closeout_report?) or is_map_key(context, :quiet_ask),
        do: Map.merge(frame, %{"id" => id, "ask" => id})
 
   defp workspace_frame(frame, id, _context), do: Map.put(frame, "id", id)

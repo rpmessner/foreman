@@ -1,7 +1,7 @@
 defmodule Foreman.Runs do
   @moduledoc "Single-writer, file-backed snapshots of the records returned by `Foreman.Connect`."
 
-  alias Foreman.Connect.{MergeGate, Wire}
+  alias Foreman.Connect.{MergeGate, QuietAgent, Wire}
 
   @doc "Opens or creates a folder, returning records and named read problems. No handle stays open."
   def open(folder) do
@@ -247,6 +247,7 @@ defmodule Foreman.Runs do
   defp valid_scope?(%{"path" => path, "worker" => worker, "state" => state} = scope) do
     strings?(path) and strings?([worker]) and
       (is_nil(scope["returned"]) or strings?(scope["returned"])) and
+      QuietAgent.valid_attempt?(scope["quiet"]) and
       case {path, state, scope} do
         {[], "active", %{"terminal" => terminal}} ->
           terminal?(terminal)
