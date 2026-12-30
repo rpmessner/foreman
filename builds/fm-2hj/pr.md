@@ -1,37 +1,33 @@
 ## Summary
 
-A set-aside question and a sent-back pull request now return a foreman run to work. Before, the run stayed `waiting` for good. Docket's half is docket-uba.10; both arrive on the existing `answer` frame with outcome `unanswered`, so the wire stays at version 2.
+A child worker in a foreman run can now ask its lead agent a small question and get the answer in its own terminal, with nothing sent to docket. The start prompts also say that only one agent edits the worktree at a time.
 
-```diff
- answer(unanswered) on a question ask
--  agent told "outcome: unanswered"
-+  agent told: the owner set it aside; go on with your recommendation,
-+  or `foreman abort '<reason>'`
-
- answer(unanswered) on a merge ask
--  run fails: "Merge approval ended with unanswered"
-+  no merge is attempted; merge intent and any saved approval are dropped
-+  run re-enters the blueprint's one retry stage with the owner's comments
-+    root owns the stage  -> notice to the root
-+    child owns the stage -> comments in the child's saved start prompt
-+    no single route      -> root is told to choose or abort
-+  next merge ask: new ask id, refused while the head is the sent-back one
-
- agent commands
-   stage | ask | done
-+  abort '<reason>'   # active worker only; finish with outcome stopped
+```mermaid
+sequenceDiagram
+    participant Child
+    participant Foreman
+    participant Lead
+    Child->>Foreman: foreman ask-lead '<question>'
+    Foreman->>Lead: notice with the question and its ID
+    Lead->>Foreman: foreman answer-child <id> '<answer>'
+    Foreman->>Child: notice with the answer
 ```
+
+- One open question per child. Asking does not block `stage`, `ask` or `done`.
+- Finishing the child stage closes its unanswered question; a late answer is refused.
+- Each message is saved with the run before it is sent, so a restart loses none and repeats none.
+- One writer: the lead's prompt says to stop editing before it enters a child stage, the `stage` command that starts a child repeats it, and the child's result says the lead may edit again. This is an instruction, not a file guard.
 
 Tickets: fm-2hj
 
 ## Evidence
 
-- **Before:** on `origin/main`, `mix test test/foreman/{connect_runner,agent_cli}_test.exs` with the new tests: 5 failures (question notice had no instructions, no local stop command, a send-back gave the root a generic error).
-  **After:** `mix precommit` at the head: 206 tests, 0 failures (run by the coordinator).
-- The session tests crash the runner after the answer is saved and before any agent delivery, reconnect and replay, then restart again after delivery. A replayed answer gets only an acknowledgement.
-- A test proves an `unanswered` merge answer, and a late approval of the old ask, never lead to a merge.
-- Nothing can be tried by hand yet: foreman stays off until the next trial, and docket-uba.10 has not merged. Not verified: a real run against docket, GitHub or Herdr.
-- Known gap: a crash during the `hc send` itself can repeat one notice as a labelled reminder, because Herdr has no idempotency key. This was already so.
+- **Before:** the new tests failed (`ask-lead` unknown; prompt and handoff wording absent).
+  **After:** `mix precommit` at the head: 208 tests, 0 failures (run by the coordinator).
+- The tests kill and restart the session with each send in flight and again after delivery, and cover nested children, wrong terminals and IDs, and `stage`, an owner `ask` and `done` while a lead question is open.
+- The builder ran the built release in scratch Herdr terminals with a stand-in docket: a question reached the lead, a wrong ID was refused, the answer reached the child, and the stand-in docket saw only the offer acknowledgement and first progress frame.
+- Nothing can be tried by hand yet: foreman stays off until the next trial. Not verified: a live agent obeying the editing rule, or a real docket connection.
+- Known gap: a crash during the `hc send` itself can repeat one notice as a labelled reminder. This was already so.
 
 ## Merge Danger
 
@@ -39,6 +35,6 @@ Tickets: fm-2hj
 
 **Blast Radius:** foreman
 
-Foreman is not running for everyday use. After docket-uba.10 merges, `priv/docket_connect/connect.conversations` must be re-copied from docket and the line-indexed replay tests updated.
+Foreman is not running for everyday use. The matching sentences for the factory's worker files are in `builds/fm-2hj/report-r13.md` and go into skills in a later pull request.
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)
