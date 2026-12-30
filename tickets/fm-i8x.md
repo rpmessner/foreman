@@ -2,7 +2,7 @@
 id: fm-i8x
 title: "Foreman's screen says which worker each agent is"
 type: task
-status: in_progress
+status: closed
 priority: 2
 parent: null
 blocked_by: []
@@ -11,8 +11,8 @@ supersedes: []
 discovered_from: null
 labels: []
 created: 2026-12-29
-closed: null
-close_reason: null
+closed: 2026-12-30
+close_reason: "Merged as PR 58 (merge commit dafee1e): the foreman run screen names the worker in each agent-started line. mix precommit at the merged tree: 266 tests, 0 failures. Worktree and branch removed, release rebuilt."
 ---
 
 ## For you
@@ -50,3 +50,6 @@ Specified
 - 2026-12-30 user: PR 58 brought up to date with main at head f4abbc7 (instruction 952b47902150): alias conflict in run_jobs.ex resolved keeping both sides, run console test matched to main's stage reply. mix precommit at the merged tree: 266 tests, 0 failures; recorded with docket pull record-gate. GitHub reports it mergeable. Waits for the owner's Approve on the new head.
 - 2026-12-30 user: [instruction 952b47902150 done] PR 58 head f4abbc7 mergeable; mix precommit 266 tests 0 failures; record-gate pass; owner-chat t109h told
 - 2026-12-30 user: Docket sent PR 58 back at f4abbc7 for a stale Captured line. Recaptured the start lines from the run-command test at base 11d1f9e and head f4abbc7 (made-up test data), pushed them to pr-assets at f2c8558 and updated the PR body: Captured line, picture links and check result.
+- 2026-12-30 user: [instruction 450ae181a5af] Owner asked in owner chat, 2026-12-30 16:00 EST: "why are two tickest stuck in 'finishing up'?" Target: fm-i8x and fm-2hj. Facts read at 16:00: PR 58 merged at 2026-12-30T20:24:52Z (merge commit dafee1e), but fm-i8x is still in_progress with the hold "PR 58 waits for the owner's Approve at head f4abbc7"; its close-out has not been done. fm-2hj is at stage end, held "for the foreman trial" with no wait target for 105 minutes, and docket stalled reports it as stalled. Change wanted: finish the close-out of fm-i8x now that its PR is merged (your normal steps; closing is yours, not owner-chat's). For fm-2hj, either give the hold a real wait target or release it per instruction 573a8f578c08, whichever matches where the trial stands. Constraints: no questions to the owner for this.
+- 2026-12-30 user: [instruction 450ae181a5af acting] closing out fm-i8x
+- 2026-12-30 user: [instruction 450ae181a5af done] fm-i8x closed, worktree and branch removed, release rebuilt; fm-2hj hold waits on instruction:573a8f578c08; docket stalled lists it as held
