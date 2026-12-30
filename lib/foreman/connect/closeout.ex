@@ -5,7 +5,6 @@ defmodule Foreman.Connect.Closeout do
 
   @declaration ".agents/closeout.toml"
   @install_timeout 30 * 60_000
-  @status ["status", "--porcelain=v1", "--untracked-files=all", "--ignore-submodules=none"]
 
   def declaration(opts, checkout, oid) do
     git = git(opts, checkout)
@@ -62,7 +61,6 @@ defmodule Foreman.Connect.Closeout do
 
   defp advance(git, oid) do
     with {:ok, "refs/heads/main\n"} <- git.(["symbolic-ref", "--quiet", "HEAD"]),
-         {:ok, ""} <- git.(@status),
          {:ok, _} <- git.(["merge-base", "--is-ancestor", "HEAD", oid]),
          {:ok, _} <-
            git.([
@@ -83,7 +81,7 @@ defmodule Foreman.Connect.Closeout do
 
       _ ->
         {:error,
-         "Install requires a clean project checkout on main at the merged commit or an ancestor."}
+         "Install requires the project checkout on main at the merged commit or an ancestor."}
     end
   end
 

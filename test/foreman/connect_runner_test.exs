@@ -441,6 +441,55 @@ defmodule Foreman.ConnectRunnerTest do
   end
 
   @tag :tmp_dir
+  test "install fast-forwards without touching unrelated local Docket records", %{tmp_dir: dir} do
+    {session, peer, path, branch, pin} = real_merge(dir)
+    ticket = Path.join(dir, "tickets/other.md")
+    build = Path.join(dir, "builds/other/report.md")
+    ticket_text = "uncommitted ticket update\n\n"
+    build_text = "untracked build report\n"
+    File.write!(ticket, ticket_text)
+    File.mkdir_p!(Path.dirname(build))
+    File.write!(build, build_text)
+
+    command = "touch installed"
+    merged = verify_declared_merge(session, peer, dir, path, branch, pin, command)
+
+    assert_receive {:frame, ^peer,
+                    %{
+                      "type" => "finish",
+                      "outcome" => "merged",
+                      "commit" => ^pin,
+                      "after_merge" => [^command]
+                    }},
+                   1_000
+
+    assert git!(dir, ["rev-parse", "HEAD"]) == merged
+    assert File.exists?(Path.join(dir, "installed"))
+    assert File.read!(ticket) == ticket_text
+    assert File.read!(build) == build_text
+    kill(dir, "t123")
+    await(fn -> not File.exists?(path) end)
+  end
+
+  @tag :tmp_dir
+  test "Git refuses an install fast-forward that would overwrite a local change", %{tmp_dir: dir} do
+    {session, peer, path, branch, _pin} = real_merge(dir)
+    File.write!(Path.join(path, "tickets/other.md"), "incoming ticket update\n")
+    git!(path, ["commit", "-am", "incoming ticket update"])
+    pin = git!(path, ["rev-parse", "HEAD"])
+    base = git!(dir, ["rev-parse", "HEAD"])
+    ticket = Path.join(dir, "tickets/other.md")
+    local = "uncommitted ticket update\n\n"
+    File.write!(ticket, local)
+
+    verify_declared_merge(session, peer, dir, path, branch, pin, "touch installed")
+    failed_install(peer, dir, path, pin, "would be overwritten by merge:\n\ttickets/other.md")
+    assert git!(dir, ["rev-parse", "HEAD"]) == base
+    refute File.exists?(Path.join(dir, "installed"))
+    assert File.read!(ticket) == local
+  end
+
+  @tag :tmp_dir
   test "install does not run or move main when main cannot fast-forward", %{tmp_dir: dir} do
     {session, peer, path, branch, pin} = real_merge(dir)
     {ask, merged} = declared_merge(session, peer, dir, path, branch, pin, "touch installed")
@@ -1844,7 +1893,10 @@ defmodule Foreman.ConnectRunnerTest do
     git!(dir, ["config", "user.name", "Foreman test"])
     git!(dir, ["config", "commit.gpgsign", "false"])
     git!(dir, ["remote", "add", "origin", "git@github.com:acme/app.git"])
-    git!(dir, ["commit", "--allow-empty", "-m", "base"])
+    File.mkdir_p!(Path.join(dir, "tickets"))
+    File.write!(Path.join(dir, "tickets/other.md"), "committed ticket\n")
+    git!(dir, ["add", "tickets/other.md"])
+    git!(dir, ["commit", "-m", "base"])
     git!(dir, ["worktree", "add", "-b", branch, path])
     File.write!(Path.join(path, "ready"), "ready")
     git!(path, ["add", "ready"])
