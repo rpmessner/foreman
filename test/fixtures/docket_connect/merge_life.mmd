@@ -4,6 +4,7 @@ stateDiagram-v2
     checking --> checking: reconcile / check_answer()
     dispatched --> dispatched: reconcile / verify_dispatch()
     fsm_set_4 --> waiting: ask
+    waiting --> waiting: answer [sent_back?] / return_to_build()
     waiting --> checking: answer
     checking --> dispatched: dispatch
     checking --> checking: stop [already_merged?]

@@ -100,6 +100,9 @@ defmodule Foreman.Connect.Runner do
 
     with %{frontmatter: fields} <- worker,
          {:ok, invocation} <- agent_command(opts, factory.manifest, fields) do
+      prompt = prompt(opts, factory, offer, checkout, workspace, child["path"], worker, :child)
+      prompt = if child["revision"], do: prompt <> "\n" <> child["revision"], else: prompt
+
       start_terminal(
         opts,
         checkout,
@@ -109,7 +112,7 @@ defmodule Foreman.Connect.Runner do
         offer["ticket"],
         parent["terminal"],
         invocation,
-        prompt(opts, factory, offer, checkout, workspace, child["path"], worker, :child)
+        prompt
       )
     else
       nil -> {:error, "The child worker is not in the loaded factory."}
@@ -377,6 +380,7 @@ defmodule Foreman.Connect.Runner do
 
     Manage this run from this terminal with `#{cli} stage <stage/path>`,
     `#{cli} ask question '<question>'` or `#{cli} ask pictures <choices.json>`.
+    If you cannot continue, use `#{cli} abort '<reason>'` to stop the run.
     #{path_note}#{role_instructions(role, cli)}
     Foreman starts a child when you enter a stage owned by a different worker.
     Wait for its result, then choose the outgoing route from that stage.

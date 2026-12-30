@@ -138,16 +138,16 @@ defmodule Foreman.ConnectTest do
     assert JSON.decode!(line) == finish
   end
 
-  test "an agent cannot claim a merged, failed or stopped finish" do
+  test "an agent cannot claim a merged or failed finish, or stop without a reason" do
     state = working()
 
-    for outcome <- ~w(merged failed stopped) do
+    for {outcome, summary} <- [{"merged", "Merged."}, {"failed", "Failed."}, {"stopped", " "}] do
       frame = %{
         "type" => "finish",
         "id" => "f-2",
         "run" => "run-1",
         "outcome" => outcome,
-        "summary" => "Agent requested."
+        "summary" => summary
       }
 
       assert {^state, [], [{:problem, %{code: :not_allowed}}]} =

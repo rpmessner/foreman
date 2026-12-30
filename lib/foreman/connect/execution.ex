@@ -44,6 +44,20 @@ defmodule Foreman.Connect.Execution do
 
   def enter(record, _factory, _path, _id), do: record
 
+  def reenter(record, factory, path, id, message) do
+    record = enter(%{record | "stage" => path}, factory, path, id)
+
+    case top(record) do
+      %{"terminal" => terminal} ->
+        notice(record, id, terminal, message)
+
+      %{"state" => "pending"} ->
+        update_in(record["execution"]["stack"], fn [child | rest] ->
+          [Map.put(child, "revision", message) | rest]
+        end)
+    end
+  end
+
   def allowed(%{"execution" => _} = record, factory) do
     current = top(record)
     returned = current["returned"]
@@ -87,7 +101,7 @@ defmodule Foreman.Connect.Execution do
 
   def attached(record, terminal) do
     record
-    |> update_top(:attached, &Map.put(&1, "terminal", terminal))
+    |> update_top(:attached, &(&1 |> Map.delete("revision") |> Map.put("terminal", terminal)))
     |> update_in(["workspace", "terminals"], &(&1 ++ [terminal]))
   end
 
@@ -121,12 +135,17 @@ defmodule Foreman.Connect.Execution do
         end
       end)
 
-    notice(
-      record,
-      "answer/#{frame["ask"]}",
-      terminal,
-      "Owner #{kind} outcome: #{frame["outcome"]}#{details}"
-    )
+    message =
+      if frame["outcome"] == "unanswered" do
+        item = if kind == "question", do: "the question", else: "the picture review"
+
+        "The owner set #{item} aside. Continue with your recommendation, " <>
+          "or stop the run with a reason if you cannot continue.#{details}"
+      else
+        "Owner #{kind} outcome: #{frame["outcome"]}#{details}"
+      end
+
+    notice(record, "answer/#{frame["ask"]}", terminal, message)
   end
 
   def answer(record, _ask, _frame), do: record

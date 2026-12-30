@@ -179,11 +179,12 @@ defmodule Foreman.Runs do
   defp valid_launch?(_), do: false
 
   defp valid_execution?(
-         %{"offer" => offer, "stack" => [_ | _] = stack, "notices" => notices},
+         %{"offer" => offer, "stack" => [_ | _] = stack, "notices" => notices} = execution,
          terminals,
          record
        ) do
-    valid_offer?(offer, record) and Enum.all?(stack, &valid_scope?/1) and
+    (is_nil(execution["sent_back_head"]) or strings?([execution["sent_back_head"]])) and
+      valid_offer?(offer, record) and Enum.all?(stack, &valid_scope?/1) and
       valid_stack?(stack, Enum.reverse(terminals)) and is_list(notices) and
       Enum.all?(notices, &valid_notice?(&1, terminals)) and
       Enum.uniq_by(notices, & &1["id"]) == notices
@@ -227,7 +228,7 @@ defmodule Foreman.Runs do
   defp valid_scope?(_scope), do: false
 
   defp valid_child?(state, scope) when state in ~w(pending launching),
-    do: is_nil(scope["terminal"])
+    do: is_nil(scope["terminal"]) and (is_nil(scope["revision"]) or strings?([scope["revision"]]))
 
   defp valid_child?("active", scope), do: terminal?(scope["terminal"])
 
