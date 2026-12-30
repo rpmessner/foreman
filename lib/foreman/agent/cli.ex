@@ -66,7 +66,35 @@ defmodule Foreman.Agent.CLI do
 
   defp parse(["ask", "merge" | _]), do: {:error, "Only foreman can ask for merge approval."}
   defp parse(["ask" | _]), do: {:error, "Use foreman ask question or foreman ask pictures."}
-  defp parse(["done", summary]) when summary != "", do: {:ok, ["done", summary]}
-  defp parse(["done" | _]), do: {:error, "Use foreman done followed by one summary."}
-  defp parse(_), do: {:error, "Use stage, ask or done."}
+  defp parse(["done", summary | _] = action) when summary != "", do: {:ok, action}
+
+  defp parse(["done" | _]),
+    do: {:error, "Use foreman done '<summary>' ['<check command>' ...]."}
+
+  defp parse(["abort", reason]) do
+    if String.trim(reason) == "",
+      do: {:error, "Use foreman abort followed by one reason."},
+      else: {:ok, ["abort", reason]}
+  end
+
+  defp parse(["abort" | _]), do: {:error, "Use foreman abort followed by one reason."}
+
+  defp parse(["ask-lead", question]) do
+    if String.trim(question) == "",
+      do: parse(["ask-lead"]),
+      else: {:ok, ["ask-lead", question]}
+  end
+
+  defp parse(["ask-lead" | _]), do: {:error, "Use foreman ask-lead followed by one question."}
+
+  defp parse(["answer-child", id, answer]) do
+    if String.trim(id) == "" or String.trim(answer) == "",
+      do: parse(["answer-child"]),
+      else: {:ok, ["answer-child", id, answer]}
+  end
+
+  defp parse(["answer-child" | _]),
+    do: {:error, "Use foreman answer-child followed by the question ID and one answer."}
+
+  defp parse(_), do: {:error, "Use stage, ask, ask-lead, answer-child, done or abort."}
 end

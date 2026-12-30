@@ -80,7 +80,7 @@ defmodule Foreman.ConnectInvariantsTest do
     assert sentence == "Merged requires an approved or already merged answer for that commit."
     assert {waiting, [_], [_]} = Connect.step(working, {:send, :foreman, ask("f-2")})
 
-    for outcome <- ~w(approved merged out_of_date) do
+    for outcome <- ~w(approved merged out_of_date unanswered) do
       answer = %{
         "type" => "answer",
         "id" => "d-2",
@@ -96,14 +96,25 @@ defmodule Foreman.ConnectInvariantsTest do
       assert {^answered, [], [{:problem, %{code: :not_allowed}}]} =
                Connect.step(answered, {:send, :foreman, %{finish | "commit" => @other_pin}})
 
-      if outcome == "out_of_date" do
+      if outcome in ~w(out_of_date unanswered) do
         assert {^answered, [], [{:problem, %{code: :not_allowed}}]} =
                  Connect.step(answered, event)
       else
-        assert {_, [line], [{:persist, %{"status" => "finished"}}]} =
+        assert {pending, [line], [{:persist, %{"status" => "working"}}]} =
                  Connect.step(answered, event)
 
         assert JSON.decode!(line) == finish
+        other = %{finish | "id" => "different-finish"}
+
+        assert {^pending, [], [{:problem, %{code: :not_allowed}}]} =
+                 Connect.step(pending, {:send, :foreman, other})
+
+        ack = JSON.encode!(%{"type" => "ack", "id" => finish["id"]})
+
+        assert {_, [], [{:persist, %{"status" => "finished", "outbox" => outbox}}]} =
+                 Connect.step(pending, ack)
+
+        refute finish in outbox
       end
     end
   end

@@ -44,11 +44,17 @@ Keep the whole runs folder, including `.frame-id`, across restarts. Workers with
 
 Run `<release>/bin/foreman check <factory-folder>` to validate a factory without starting Foreman or connecting to Docket.
 
+- `foreman runs` lists saved runs and checks whether their worktrees and Herdr terminals still exist.
+- `foreman end-run <run-id> '<reason>'` ends a saved run and its live terminals. Stop `foreman run` first. For an unreadable record, use the filename shown by `foreman runs`. The command leaves Git and Docket alone.
+
 Use the release path in the agent's launch prompt. Agent commands work only from a Herdr terminal that belongs to the run:
 
 - `foreman stage <stage/path>` records the next stage and starts a child when another worker owns that stage.
 - `foreman ask question '<question>'` or `foreman ask pictures <choices.json>` sends a question or picture choices to Docket. Wait for the answer in Herdr.
 - `foreman done '<summary>'` completes a child stage or asks Foreman to finish the run. If the root worker needs a merge, it opens the pull request into `main` first. Foreman checks the branch and asks for approval.
+
+If the active worker stays `done` in Herdr for 30 seconds without a handoff, Foreman sends up to two reminders. It skips workers waiting on an answer, a child, or a Foreman step.
+If the worker still goes quiet, Foreman tells its lead or, for the root worker, asks the owner once through Docket and waits.
 
 If a root or child terminal ends before `foreman done`, Foreman fails the run once Herdr confirms the terminal ended or is gone. If Herdr is unreachable, the run stays as it is. Calls time out after 60 seconds for Git, 15 for `gh`, and 5 for `hc`. If the merge request times out, Foreman checks GitHub for the result rather than sending the same request again.
 

@@ -1,17 +1,40 @@
 defmodule Foreman.Runs do
   @moduledoc "Single-writer, file-backed snapshots of the records returned by `Foreman.Connect`."
 
-  alias Foreman.Connect.{MergeGate, Wire}
+  alias Foreman.Connect.{MergeGate, QuietAgent, Wire}
 
   @doc "Opens or creates a folder, returning records and named read problems. No handle stays open."
   def open(folder) do
-    with :ok <- File.mkdir_p(folder),
-         {:ok, names} <- File.ls(folder) do
+    with {:ok, records, problems, _ended} <- resumable(folder), do: {:ok, records, problems}
+  end
+
+  @doc false
+  def resumable(folder) do
+    with :ok <- File.mkdir_p(folder), do: scan(folder, false)
+  end
+
+  @doc "Reads saved runs, including locally ended runs, without creating a folder."
+  def saved(folder) do
+    case scan(folder, true) do
+      {:error, :enoent} -> {:ok, %{}, [], MapSet.new()}
+      result -> result
+    end
+  end
+
+  defp scan(folder, include_ended?) do
+    with {:ok, names} <- File.ls(folder) do
       schemas = Wire.build()
+
+      ended =
+        for marker <- names, String.ends_with?(marker, ".json.ended"), into: MapSet.new() do
+          Path.rootname(marker, ".ended")
+        end
 
       {records, problems} =
         names
-        |> Enum.filter(&String.ends_with?(&1, ".json"))
+        |> Enum.filter(fn file ->
+          String.ends_with?(file, ".json") and (include_ended? or file not in ended)
+        end)
         |> Enum.sort()
         |> Enum.reduce({%{}, []}, fn name, {records, problems} ->
           case read(folder, name, schemas) do
@@ -20,25 +43,36 @@ defmodule Foreman.Runs do
           end
         end)
 
-      {:ok, records, Enum.reverse(problems)}
+      {:ok, records, Enum.reverse(problems), ended}
+    end
+  end
+
+  @doc false
+  def mark_ended(folder, file, reason) do
+    if file == Path.basename(file) and String.ends_with?(file, ".json") do
+      write(folder, file <> ".ended", %{"reason" => reason})
+    else
+      {:error, :invalid_filename}
     end
   end
 
   @doc "Replaces a run's snapshot. An error means the caller must not acknowledge the change."
   def put(folder, record) do
     if valid_record?(record, Wire.build()) do
-      destination = Path.join(folder, name(record["run"]))
-
-      temporary =
-        Path.join(
-          folder,
-          ".#{Base.url_encode64(:crypto.strong_rand_bytes(16), padding: false)}.tmp"
-        )
-
-      atomic_write(temporary, destination, JSON.encode!(record))
+      write(folder, filename(record["run"]), record)
     else
       {:error, :invalid_record}
     end
+  end
+
+  defp write(folder, file, data) do
+    temporary =
+      Path.join(
+        folder,
+        ".#{Base.url_encode64(:crypto.strong_rand_bytes(16), padding: false)}.tmp"
+      )
+
+    atomic_write(temporary, Path.join(folder, file), JSON.encode!(data))
   end
 
   defp atomic_write(temporary, destination, bytes) do
@@ -78,7 +112,7 @@ defmodule Foreman.Runs do
          true <- String.valid?(bytes),
          {:ok, record} <- JSON.decode(bytes),
          true <- valid_record?(record, schemas),
-         true <- name(record["run"]) == name do
+         true <- filename(record["run"]) == name do
       {:ok, record}
     else
       {:ok, %File.Stat{}} -> {:error, :not_a_regular_file}
@@ -88,7 +122,8 @@ defmodule Foreman.Runs do
   end
 
   # Run IDs come from the wire, not from the filesystem's filename alphabet.
-  defp name(run), do: Base.encode16(:crypto.hash(:sha256, run), case: :lower) <> ".json"
+  @doc false
+  def filename(run), do: Base.encode16(:crypto.hash(:sha256, run), case: :lower) <> ".json"
 
   @doc false
   def valid_workspace?(
@@ -111,15 +146,15 @@ defmodule Foreman.Runs do
 
   def valid_workspace?(_), do: false
 
-  defp valid_record?(%{"merge_approval" => approval, "execution" => _} = record, schemas),
-    do:
-      MergeGate.valid_approval?(approval) and
-        valid_record?(Map.delete(record, "merge_approval"), schemas)
-
   defp valid_record?(%{"merge" => gate} = record, schemas),
     do:
       is_map(gate) and valid_record?(Map.delete(record, "merge"), schemas) and
         MergeGate.valid?(record)
+
+  defp valid_record?(%{"merge_approval" => approval, "execution" => _} = record, schemas),
+    do:
+      MergeGate.valid_approval?(approval) and
+        valid_record?(Map.delete(record, "merge_approval"), schemas)
 
   defp valid_record?(
          %{"execution" => execution, "workspace" => %{"terminals" => terminals}} = record,
@@ -179,11 +214,12 @@ defmodule Foreman.Runs do
   defp valid_launch?(_), do: false
 
   defp valid_execution?(
-         %{"offer" => offer, "stack" => [_ | _] = stack, "notices" => notices},
+         %{"offer" => offer, "stack" => [_ | _] = stack, "notices" => notices} = execution,
          terminals,
          record
        ) do
-    valid_offer?(offer, record) and Enum.all?(stack, &valid_scope?/1) and
+    (is_nil(execution["sent_back_head"]) or strings?([execution["sent_back_head"]])) and
+      valid_offer?(offer, record) and Enum.all?(stack, &valid_scope?/1) and
       valid_stack?(stack, Enum.reverse(terminals)) and is_list(notices) and
       Enum.all?(notices, &valid_notice?(&1, terminals)) and
       Enum.uniq_by(notices, & &1["id"]) == notices
@@ -211,6 +247,7 @@ defmodule Foreman.Runs do
   defp valid_scope?(%{"path" => path, "worker" => worker, "state" => state} = scope) do
     strings?(path) and strings?([worker]) and
       (is_nil(scope["returned"]) or strings?(scope["returned"])) and
+      QuietAgent.valid_attempt?(scope["quiet"]) and
       case {path, state, scope} do
         {[], "active", %{"terminal" => terminal}} ->
           terminal?(terminal)
@@ -227,9 +264,12 @@ defmodule Foreman.Runs do
   defp valid_scope?(_scope), do: false
 
   defp valid_child?(state, scope) when state in ~w(pending launching),
-    do: is_nil(scope["terminal"])
+    do: is_nil(scope["terminal"]) and (is_nil(scope["revision"]) or strings?([scope["revision"]]))
 
-  defp valid_child?("active", scope), do: terminal?(scope["terminal"])
+  defp valid_child?("active", scope) do
+    terminal?(scope["terminal"]) and
+      (is_nil(scope["lead_question"]) or strings?([scope["lead_question"]]))
+  end
 
   defp valid_child?("retiring", %{
          "terminal" => terminal,

@@ -1,0 +1,68 @@
+{
+  "version": 1,
+  "records": [
+    {
+      "pull": "https://github.com/rpmessner/foreman/pull/59",
+      "head": "1212c4f9d4740258bfa9e1710bb4f91ffd75063e",
+      "result": "pass",
+      "commands": [
+        "mix precommit"
+      ],
+      "at": "2026-12-30T15:28:23.159214818Z"
+    },
+    {
+      "pull": "https://github.com/rpmessner/foreman/pull/60",
+      "head": "0cebda6222be5dad808a5505c924ea387f65a05a",
+      "result": "pass",
+      "commands": [
+        "mix precommit"
+      ],
+      "at": "2026-12-30T15:40:23.153337698Z"
+    },
+    {
+      "pull": "https://github.com/rpmessner/foreman/pull/61",
+      "head": "a62c0d2b4a591b65ad9587f2df71a1dedf4ed52a",
+      "result": "pass",
+      "commands": [
+        "mix precommit"
+      ],
+      "at": "2026-12-30T15:54:14.869350308Z"
+    },
+    {
+      "pull": "https://github.com/rpmessner/foreman/pull/62",
+      "head": "ea8717232a8ed2b18e10c0dfe289dfa7e99ee7c9",
+      "result": "pass",
+      "commands": [
+        "mix precommit"
+      ],
+      "at": "2026-12-30T16:14:42.207717399Z"
+    },
+    {
+      "pull": "https://github.com/rpmessner/foreman/pull/63",
+      "head": "362e39e8e89145be7d31755383d64b0748335fc8",
+      "result": "pass",
+      "commands": [
+        "mix precommit"
+      ],
+      "at": "2026-12-30T16:43:19.057839608Z"
+    },
+    {
+      "pull": "https://github.com/rpmessner/foreman/pull/64",
+      "head": "b78328ba8f80256e4bd7315fd6fd444b25978f3a",
+      "result": "pass",
+      "commands": [
+        "mix precommit"
+      ],
+      "at": "2026-12-30T17:05:32.886598322Z"
+    },
+    {
+      "pull": "https://github.com/rpmessner/foreman/pull/65",
+      "head": "02e6ff32e4b29e7da47f7dddf6513d180380684a",
+      "result": "pass",
+      "commands": [
+        "mix precommit"
+      ],
+      "at": "2026-12-30T17:44:56.820183715Z"
+    }
+  ]
+}

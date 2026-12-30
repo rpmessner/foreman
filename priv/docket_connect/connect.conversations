@@ -19,6 +19,46 @@ foreman {"type":"ack","id":"d-2"}
 foreman {"type":"finish","id":"f-3","run":"run-1","outcome":"done","summary":"Read the handbook.","commit":null}
 docket {"type":"ack","id":"f-3"}
 
+# The owner sets the question aside; the same answer replays until acknowledged.
+foreman {"type":"hello","version":2,"runs":["run-4"]}
+docket {"type":"hello","version":2,"runs":[{"run":"run-4","ticket":"demo-4","state":"working"}]}
+foreman {"type":"ask","id":"f-8","run":"run-4","ask":"words","kind":"question","content":{"title":"Wording","text":"What should the button say?"}}
+docket {"type":"ack","id":"f-8"}
+docket {"type":"answer","id":"d-6","run":"run-4","ask":"words","outcome":"unanswered","text":"The owner set the question aside.","option":null,"commit":null}
+
+foreman {"type":"hello","version":2,"runs":["run-4"]}
+docket {"type":"hello","version":2,"runs":[{"run":"run-4","ticket":"demo-4","state":"waiting"}]}
+docket {"type":"answer","id":"d-6","run":"run-4","ask":"words","outcome":"unanswered","text":"The owner set the question aside.","option":null,"commit":null}
+foreman {"type":"ack","id":"d-6"}
+foreman {"type":"progress","id":"f-9","run":"run-4","stage":["build"],"note":"Continuing"}
+docket {"type":"ack","id":"f-9"}
+
+# A sent-back head never gives permission to merge. The fix gets a new ask.
+foreman {"type":"ask","id":"f-10","run":"run-5","ask":"merge-old","kind":"merge","content":{"pull":"https://github.com/example/demo/pull/5","commit":"2222222222222222222222222222222222222222"}}
+docket {"type":"ack","id":"f-10"}
+docket {"type":"answer","id":"d-7","run":"run-5","ask":"merge-old","outcome":"unanswered","text":"Sent back by the owner: Please fix the smoke test.\nChecks failed: smoke","option":null,"commit":"2222222222222222222222222222222222222222"}
+
+foreman {"type":"hello","version":2,"runs":["run-5"]}
+docket {"type":"hello","version":2,"runs":[{"run":"run-5","ticket":"demo-5","state":"waiting"}]}
+docket {"type":"answer","id":"d-7","run":"run-5","ask":"merge-old","outcome":"unanswered","text":"Sent back by the owner: Please fix the smoke test.\nChecks failed: smoke","option":null,"commit":"2222222222222222222222222222222222222222"}
+foreman {"type":"ack","id":"d-7"}
+foreman {"type":"ask","id":"f-11","run":"run-5","ask":"merge-fix","kind":"merge","content":{"pull":"https://github.com/example/demo/pull/5","commit":"3333333333333333333333333333333333333333"}}
+docket {"type":"ack","id":"f-11"}
+
+# An automatic send-back carries the rule and rejected head, not merge permission.
+foreman {"type":"ask","id":"f-12","run":"run-6","ask":"merge-old","kind":"merge","content":{"pull":"https://github.com/example/demo/pull/6","commit":"2222222222222222222222222222222222222222"}}
+docket {"type":"ack","id":"f-12"}
+docket {"type":"answer","id":"d-8","run":"run-6","ask":"merge-old","outcome":"unanswered","text":"Sent back automatically: Before picture exceeds the size limit.\nChecks failed: smoke","option":null,"commit":"2222222222222222222222222222222222222222"}
+foreman {"type":"ack","id":"d-8"}
+
+# Wording on a Design ticket is settled in writing. Approve remains a separate decision.
+foreman {"type":"ask","id":"f-13","run":"run-7","ask":"words","kind":"question","content":{"title":"Wording","text":"What should the button say?"}}
+docket {"type":"ack","id":"f-13"}
+docket {"type":"answer","id":"d-9","run":"run-7","ask":"words","outcome":"answered","text":"Show one count.","option":null,"commit":null}
+foreman {"type":"ack","id":"d-9"}
+foreman {"type":"ask","id":"f-14","run":"run-7","ask":"merge-1","kind":"merge","content":{"pull":"https://github.com/example/demo/pull/7","commit":"3333333333333333333333333333333333333333"}}
+docket {"type":"ack","id":"f-14"}
+
 # A changed PR head requires a new ask and a new exact-head answer.
 foreman {"type":"ask","id":"f-4","run":"run-2","ask":"merge-1","kind":"merge","content":{"pull":"https://github.com/example/demo/pull/4","commit":"2222222222222222222222222222222222222222"}}
 docket {"type":"ack","id":"f-4"}
@@ -28,6 +68,44 @@ foreman {"type":"ask","id":"f-5","run":"run-2","ask":"merge-2","kind":"merge","c
 docket {"type":"ack","id":"f-5"}
 docket {"type":"answer","id":"d-4","run":"run-2","ask":"merge-2","outcome":"approved","text":null,"option":null,"commit":"3333333333333333333333333333333333333333"}
 foreman {"type":"ack","id":"d-4"}
+
+# Prototyping: passes on the work pin, then a separate records round, then install and finish.
+foreman {"type":"ask","id":"f-20","run":"run-10","ask":"work","kind":"merge","content":{"pull":"https://github.com/example/demo/pull/8","commit":"4444444444444444444444444444444444444444","checks":["mix precommit"]}}
+docket {"type":"ack","id":"f-20"}
+docket {"type":"answer","id":"d-20","run":"run-10","ask":"work","outcome":"approved","text":null,"option":null,"commit":"4444444444444444444444444444444444444444"}
+foreman {"type":"ack","id":"d-20"}
+foreman {"type":"ask","id":"f-21","run":"run-10","ask":"records","kind":"merge","content":{"pull":"https://github.com/example/demo/pull/9","commit":"5555555555555555555555555555555555555555","records":true}}
+docket {"type":"ack","id":"f-21"}
+docket {"type":"answer","id":"d-21","run":"run-10","ask":"records","outcome":"approved","text":null,"option":null,"commit":"5555555555555555555555555555555555555555"}
+foreman {"type":"ack","id":"d-21"}
+foreman {"type":"finish","id":"f-22","run":"run-10","outcome":"merged","summary":"Installed and verified.","commit":"4444444444444444444444444444444444444444","after_merge":["task install"]}
+docket {"type":"ack","id":"f-22"}
+
+# A records round cannot merge a pull that also changes code.
+foreman {"type":"ask","id":"f-23","run":"run-11","ask":"records","kind":"merge","content":{"pull":"https://github.com/example/demo/pull/11","commit":"6666666666666666666666666666666666666666","records":true}}
+docket {"type":"ack","id":"f-23"}
+docket {"type":"answer","id":"d-23","run":"run-11","ask":"records","outcome":"unanswered","text":null,"option":null,"commit":"6666666666666666666666666666666666666666"}
+foreman {"type":"ack","id":"d-23"}
+
+# Missing or failed checks in Prototyping: ack only, waiting for the owner.
+foreman {"type":"ask","id":"f-24","run":"run-12","ask":"work","kind":"merge","content":{"pull":"https://github.com/example/demo/pull/12","commit":"7777777777777777777777777777777777777777"}}
+docket {"type":"ack","id":"f-24"}
+
+# Production waits even with passed checks.
+foreman {"type":"ask","id":"f-25","run":"run-13","ask":"work","kind":"merge","content":{"pull":"https://github.com/example/demo/pull/13","commit":"8888888888888888888888888888888888888888","checks":["mix precommit"]}}
+docket {"type":"ack","id":"f-25"}
+
+# A completion report must account for the declared install, even when after_merge is omitted. The run can retry.
+foreman {"type":"finish","id":"f-27","run":"run-9","outcome":"merged","summary":"Merged.","commit":"9999999999999999999999999999999999999999"}
+docket {"type":"refusal","id":"f-27","code":"not_allowed","message":"Required after-merge commands not reported.\nmissing: \"task install\""}
+foreman {"type":"finish","id":"f-15","run":"run-9","outcome":"merged","summary":"Installed.","commit":"9999999999999999999999999999999999999999","after_merge":["true"]}
+docket {"type":"refusal","id":"f-15","code":"not_allowed","message":"Required after-merge commands not reported.\nmissing: \"task install\""}
+foreman {"type":"finish","id":"f-16","run":"run-9","outcome":"merged","summary":"Installed.","commit":"9999999999999999999999999999999999999999","after_merge":["task install"]}
+docket {"type":"ack","id":"f-16"}
+
+# Failed install after merging a previously approved work pin leaves the ticket open.
+foreman {"type":"finish","id":"f-26","run":"run-14","outcome":"failed","summary":"Install failed.","commit":"9999999999999999999999999999999999999999"}
+docket {"type":"ack","id":"f-26"}
 
 # Owner stops a run. Unknown runs receive structured refusals.
 docket {"type":"stop","id":"d-5","run":"run-3","reason":"The owner stopped this ticket."}

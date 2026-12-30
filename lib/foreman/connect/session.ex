@@ -16,15 +16,25 @@ defmodule Foreman.Connect.Session do
   without a harness (Pi on Sol by default).
 
   Timing options are positive milliseconds: `:reconnect_delay` (250),
-  `:reconnect_ceiling` (30,000), `:retry_interval` (5,000), and
-  `:agent_check_interval` (5,000). The optional
+  `:reconnect_ceiling` (30,000), `:retry_interval` (5,000),
+  `:agent_check_interval` (5,000), and `:agent_quiet_after` (30,000). The optional
   `:timer` follows `:erlang.start_timer/3`'s reference and message contract.
   Incoming lines are limited to 1 MiB, excluding the newline.
   """
   use GenServer
 
   alias Foreman.{Connect, Runs}
-  alias Foreman.Connect.{Execution, FrameIds, MergeGate, PortTransport, RunJobs, SessionLife}
+
+  alias Foreman.Connect.{
+    Execution,
+    FrameIds,
+    MergeGate,
+    PortTransport,
+    QuietAgent,
+    RunJobs,
+    SessionLife
+  }
+
   require Logger
 
   @line_limit 1_048_576
@@ -55,8 +65,12 @@ defmodule Foreman.Connect.Session do
     do: GenServer.call(session, {:run_for_terminal, terminal})
 
   @doc false
-  def root_done(session, terminal, summary),
-    do: GenServer.call(session, {:root_done, terminal, summary}, :infinity)
+  def root_done(session, terminal, summary, checks \\ []),
+    do: GenServer.call(session, {:root_done, terminal, summary, checks}, :infinity)
+
+  @doc false
+  def lead_message(session, terminal, action),
+    do: GenServer.call(session, {:lead_message, terminal, action}, :infinity)
 
   @impl true
   def init(opts) do
@@ -81,6 +95,8 @@ defmodule Foreman.Connect.Session do
       agent_check_interval: milliseconds(opts, :agent_check_interval, 5_000),
       agent_probe: nil,
       agent_lookup_timeouts: MapSet.new(),
+      agent_quiet_after: milliseconds(opts, :agent_quiet_after, 30_000),
+      agent_quiet: %{},
       reconnect: nil,
       retry: nil,
       phase: SessionLife.__fsm__(:initial),
@@ -105,18 +121,38 @@ defmodule Foreman.Connect.Session do
     {:reply, terminal_run(state, terminal), state}
   end
 
+  def handle_call({:lead_message, terminal, action}, _from, state) do
+    with {:ok, %{"run" => run}} <- terminal_run(state, terminal),
+         %{"status" => status} = record when status in ~w(working waiting) <- runs(state)[run],
+         {:ok, next, sentence} <- Execution.lead_message(record, terminal, action),
+         next = QuietAgent.track(next, terminal, nil),
+         :ok <- Runs.put(state.folder, next) do
+      state = put_in(state.conversation.runs[run], next)
+      {:reply, {:ok, sentence}, RunJobs.committed(state, [{:persist, next}], [])}
+    else
+      {:error, %{message: sentence}} -> {:reply, {:error, sentence}, state}
+      {:error, sentence} when is_binary(sentence) -> {:reply, {:error, sentence}, state}
+      {:error, _} -> {:reply, {:error, "Foreman could not save the message."}, state}
+      _ -> {:reply, {:error, "This run is no longer working."}, state}
+    end
+  end
+
   def handle_call({:permit_terminal, run}, {pid, _}, state),
     do: RunJobs.permit_terminal(state, run, pid)
 
   def handle_call({:permit_merge, run}, {pid, _}, state),
     do: RunJobs.permit_merge(state, run, pid)
 
-  def handle_call({:root_done, terminal, summary}, _from, %{phase: :ready} = state)
+  def handle_call({:permit_records_merge, run}, {pid, _}, state),
+    do: RunJobs.permit_records_merge(state, run, pid)
+
+  def handle_call({:root_done, terminal, summary, checks}, _from, %{phase: :ready} = state)
       when is_binary(summary) and summary != "" do
     with {:ok, %{"runner_root" => true, "run" => run}} <- terminal_run(state, terminal),
          {:ok, id} <- allocate_id(state),
          {:ok, record} <-
-           MergeGate.begin(runs(state)[run], state.factory, terminal, id, summary),
+           MergeGate.begin(runs(state)[run], state.factory, terminal, id, summary, checks),
+         record = QuietAgent.track(record, terminal, nil),
          :ok <- Runs.put(state.folder, record) do
       state = put_in(state.conversation.runs[run], record)
       state = RunJobs.committed(state, [{:persist, record}], [])
@@ -132,7 +168,7 @@ defmodule Foreman.Connect.Session do
     end
   end
 
-  def handle_call({:root_done, _, _}, _from, state),
+  def handle_call({:root_done, _, _, _}, _from, state),
     do: {:reply, {:error, "Foreman cannot finish until Docket completes hello."}, state}
 
   def handle_call({:record_workspace, run, workspace}, _from, state) do
@@ -170,10 +206,16 @@ defmodule Foreman.Connect.Session do
     with :ok <- check_terminal(state, frame["run"], context),
          {:ok, id} <- allocate_id(state),
          frame = Map.put(frame, "id", id),
-         {:ok, result} <- step(state, {:send, origin, frame}, context) do
+         {:ok, {next, _, _} = result} <- step(state, {:send, origin, frame}, context) do
       case commit(state, result, nil, {frame, nil}) do
         {state, :ok} ->
-          {state, {:ok, id}}
+          reply =
+            if context[:stage_command?] &&
+                 Execution.child_effect(next.runs[frame["run"]]) == :launch_child,
+               do: {:ok, id, :starting_child},
+               else: {:ok, id}
+
+          {state, reply}
 
         {state, {:error, %{operation: :write} = problem}} ->
           {state, {:error, Map.merge(problem, %{id: id, queued?: true})}}
@@ -252,8 +294,8 @@ defmodule Foreman.Connect.Session do
 
   def handle_info(:check_agents, state), do: {:noreply, RunJobs.check_agents(state)}
 
-  def handle_info({:agent_lookup, pid, run, terminal, result}, %{agent_probe: {pid, _}} = state),
-    do: {:noreply, state |> RunJobs.agent_lookup(run, terminal, result) |> track_retries()}
+  def handle_info({:agent_lookup, pid, run, health, quiet}, %{agent_probe: {pid, _}} = state),
+    do: {:noreply, state |> RunJobs.agent_lookup(run, health, quiet) |> track_retries()}
 
   def handle_info({:DOWN, ref, :process, pid, _reason}, %{agent_probe: {pid, ref}} = state) do
     RunJobs.schedule_agent_check(state)
@@ -265,6 +307,9 @@ defmodule Foreman.Connect.Session do
 
   def handle_info({:retry_workspace, run, summary}, state),
     do: {:noreply, state |> RunJobs.retry(run, summary) |> track_retries()}
+
+  def handle_info({:records_timeout, run, ask}, state),
+    do: {:noreply, RunJobs.records_timeout(state, run, ask)}
 
   def handle_info(_message, state), do: {:noreply, state}
 
@@ -279,12 +324,12 @@ defmodule Foreman.Connect.Session do
   end
 
   defp open(state) do
-    case Runs.open(state.folder) do
-      {:ok, runs, problems} ->
+    case Runs.resumable(state.folder) do
+      {:ok, runs, problems, ended} ->
         Enum.each(problems, &notify(state, {:unreadable_run, &1}))
 
         reconnecting? = not is_nil(state.conversation)
-        state = %{state | conversation: Connect.new(state.factory, runs)}
+        state = %{state | conversation: Connect.new(state.factory, runs, ended)}
         state = if reconnecting?, do: state, else: RunJobs.recover(state)
 
         case state.transport.open(state.command, state.cwd) do
@@ -581,8 +626,10 @@ defmodule Foreman.Connect.Session do
     end
   end
 
-  defp workspace_frame(frame, id, %{merge_target: _}),
-    do: Map.merge(frame, %{"id" => id, "ask" => id})
+  defp workspace_frame(frame, id, context)
+       when is_map_key(context, :merge_target) or is_map_key(context, :records_target) or
+              is_map_key(context, :closeout_report?) or is_map_key(context, :quiet_ask),
+       do: Map.merge(frame, %{"id" => id, "ask" => id})
 
   defp workspace_frame(frame, id, _context), do: Map.put(frame, "id", id)
 

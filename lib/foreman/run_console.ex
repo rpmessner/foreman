@@ -31,7 +31,8 @@ defmodule Foreman.RunConsole do
         _,
         ticket
       ) do
-    action = if sent, do: "Merge approval asked for", else: "Merge approval queued for"
+    kind = if content["records"], do: "Records merge approval", else: "Merge approval"
+    action = if sent, do: "#{kind} asked for", else: "#{kind} queued for"
     line("#{action} #{content["pull"]}.", ticket)
   end
 
@@ -69,6 +70,12 @@ defmodule Foreman.RunConsole do
 
   def handle({:merged_workspace, {:error, reason}}, _, ticket),
     do: line("Workspace cleanup stopped: #{reason_text(reason)}", ticket)
+
+  def handle({:records_saved, oid}, _, ticket),
+    do: line("Saved docket records at #{String.slice(oid, 0, 7)}.", ticket)
+
+  def handle({:records_problem, reason}, _, ticket),
+    do: line("Records round: #{reason_text(reason)}", ticket)
 
   def handle({:merge_problem, reason}, _, ticket),
     do: line("Could not finish the run: #{reason_text(reason)}", ticket)

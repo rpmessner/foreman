@@ -25,6 +25,7 @@
 | working | ask | stay | blocked_ask() |
 | working | answer | invalid |  |
 | working | stop | -> stopping | stop_run() |
+| working | finish [agent_stops?] | -> finished | record_finish() |
 | working | finish [child_at_exit?] | stay | return_child() |
 | working | finish [agent_only_done?] | stay | foreman_only_finish() |
 | working | finish [agent_child?] | stay | blocked_child_exit() |

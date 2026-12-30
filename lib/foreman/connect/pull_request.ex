@@ -14,8 +14,7 @@ defmodule Foreman.Connect.PullRequest do
   defp discover(run, workspace, previously_approved?) do
     %{"branch" => branch, "base_commit" => base} = workspace
 
-    with {:ok, remote} <- run.("git", ["config", "--local", "--get-all", "remote.origin.url"]),
-         {:ok, repo} <- repository(remote),
+    with {:ok, repo} <- origin_repository(run),
          {:ok, pulls} <-
            json(run, [
              "pr",
@@ -44,12 +43,90 @@ defmodule Foreman.Connect.PullRequest do
     end
   end
 
+  def origin_repository(run) do
+    with {:ok, remote} <- run.("git", ["config", "--local", "--get-all", "remote.origin.url"]),
+         do: repository(remote)
+  end
+
+  def records_target(run, branch, pin) do
+    with {:ok, repo} <- origin_repository(run),
+         {:ok, pulls} <-
+           json(run, [
+             "pr",
+             "list",
+             "--repo",
+             "github.com/#{repo}",
+             "--state",
+             "all",
+             "--head",
+             branch,
+             "--json",
+             @fields
+           ]),
+         true <- is_list(pulls) do
+      case Enum.filter(pulls, &match?(%{"headRefOid" => ^pin}, &1)) do
+        [] ->
+          {:ok, repo, nil, nil}
+
+        [entry] ->
+          with {:ok, target, state} <- parse(entry, repo, branch), do: {:ok, repo, target, state}
+
+        _ ->
+          {:error, "Multiple pull requests match the records commit."}
+      end
+    else
+      false -> {:error, "GitHub returned an invalid records pull list."}
+      error -> error
+    end
+  end
+
+  def check_records(run, branch, target, delay, permit) do
+    case view(run, branch, target) do
+      {:ok, ^target, "OPEN"} ->
+        with :ok <- permit.(), do: merge(run, branch, target, delay)
+
+      {:ok, ^target, {:merged, oid}} ->
+        {:merged, target["commit"], oid}
+
+      {:ok, ^target, :unconfirmed} ->
+        verify(run, branch, target, delay)
+
+      {:ok, _, _} ->
+        {:error, "The records pull request is no longer open at the approved head."}
+
+      error ->
+        error
+    end
+  end
+
+  def close_records(run, branch, target) do
+    case view(run, branch, target) do
+      {:ok, _, "OPEN"} ->
+        case run.("gh", [
+               "pr",
+               "close",
+               to_string(target["number"]),
+               "--repo",
+               "github.com/#{target["repo"]}"
+             ]) do
+          {:ok, _} -> :ok
+          error -> error
+        end
+
+      {:ok, _, _} ->
+        :ok
+
+      error ->
+        error
+    end
+  end
+
   def resume(run, workspace, target, delay) do
     branch = workspace["branch"]
 
     case view(run, branch, target) do
-      {:ok, ^target, "MERGED"} ->
-        {:merged, target["commit"]}
+      {:ok, ^target, {:merged, oid}} ->
+        {:merged, target["commit"], oid}
 
       {:ok, ^target, :unconfirmed} ->
         retry_pending(run, branch, target, delay, @readback_attempts)
@@ -91,8 +168,8 @@ defmodule Foreman.Connect.PullRequest do
 
   defp verify(run, branch, target, delay, attempts) do
     case view(run, branch, target) do
-      {:ok, ^target, "MERGED"} ->
-        {:merged, target["commit"]}
+      {:ok, ^target, {:merged, oid}} ->
+        {:merged, target["commit"], oid}
 
       {:ok, ^target, state} when state in ["OPEN", :unconfirmed] ->
         retry_pending(run, branch, target, delay, attempts)
@@ -117,8 +194,8 @@ defmodule Foreman.Connect.PullRequest do
     end
   end
 
-  defp check_head(_run, _branch, target, target, "MERGED", "approved", _delay, _permit),
-    do: {:merged, target["commit"]}
+  defp check_head(_run, _branch, target, target, {:merged, oid}, "approved", _delay, _permit),
+    do: {:merged, target["commit"], oid}
 
   defp check_head(run, branch, target, target, :unconfirmed, "approved", delay, _permit),
     do: retry_pending(run, branch, target, delay, @readback_attempts)
@@ -162,12 +239,48 @@ defmodule Foreman.Connect.PullRequest do
     end
   end
 
+  def run_checks(_run, _workspace, _pin, [], _check), do: :ok
+
+  def run_checks(run, %{"branch" => branch}, pin, checks, check) do
+    clean_pin = fn ->
+      with {:ok, ""} <-
+             run.("git", [
+               "status",
+               "--porcelain=v1",
+               "--untracked-files=all",
+               "--ignore-submodules=none"
+             ]),
+           :ok <- matching_head(run, branch, pin) do
+        :ok
+      else
+        {:ok, _} -> {:error, "Merge checks require a clean worktree."}
+        error -> error
+      end
+    end
+
+    Enum.reduce_while(checks, clean_pin.(), fn
+      command, :ok ->
+        with :ok <- check.(command), :ok <- clean_pin.() do
+          {:cont, :ok}
+        else
+          error -> {:halt, error}
+        end
+
+      _command, error ->
+        {:halt, error}
+    end)
+  end
+
   defp ready(run, branch, target) do
+    with :ok <- matching_head(run, branch, target["commit"]), do: {:ask, target}
+  end
+
+  defp matching_head(run, branch, commit) do
     with {:ok, head} <- run.("git", ["symbolic-ref", "--quiet", "HEAD"]),
          true <- String.trim(head) == "refs/heads/#{branch}",
          {:ok, pin} <- run.("git", ["rev-parse", "--verify", "HEAD^{commit}"]),
-         true <- String.trim(pin) == target["commit"] do
-      {:ask, target}
+         true <- String.trim(pin) == commit do
+      :ok
     else
       false -> {:error, "The pull request head does not match the run's worktree HEAD."}
       {:error, _} = error -> error
@@ -200,10 +313,7 @@ defmodule Foreman.Connect.PullRequest do
            ]),
          {:ok, current, state} <- parse(entry, target["repo"], branch),
          true <- Map.delete(current, "commit") == Map.delete(target, "commit") do
-      state =
-        if state == "MERGED" and not merge_commit?(entry["mergeCommit"]),
-          do: :unconfirmed,
-          else: state
+      state = if state == "MERGED", do: merged_state(entry["mergeCommit"]), else: state
 
       {:ok, current, state}
     else
@@ -263,10 +373,12 @@ defmodule Foreman.Connect.PullRequest do
 
   def valid_target?(_), do: false
 
-  defp merge_commit?(%{"oid" => oid}), do: valid_oid?(oid)
-  defp merge_commit?(_), do: false
+  defp merged_state(%{"oid" => oid}),
+    do: if(valid_oid?(oid), do: {:merged, oid}, else: :unconfirmed)
 
-  defp valid_oid?(oid),
+  defp merged_state(_), do: :unconfirmed
+
+  def valid_oid?(oid),
     do: is_binary(oid) and Regex.match?(~r/\A(?:[a-f0-9]{40}|[a-f0-9]{64})\z/, oid)
 
   defp repository(output) do

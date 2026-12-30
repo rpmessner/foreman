@@ -139,6 +139,24 @@ defmodule Foreman.AgentCLITest do
   end
 
   @tag :tmp_dir
+  test "abort requires a reason and does not require a clear branch", context do
+    start_foreman(context, Unmerged)
+    enter_stage(context)
+
+    assert {1, "Use foreman abort followed by one reason."} = cli(context, ["abort", " "])
+    refute_received {:frame, _}
+
+    assert {0, "Run stopped."} = cli(context, ["abort", "Cannot choose the wording."])
+
+    assert_receive {:frame,
+                    %{
+                      "type" => "finish",
+                      "outcome" => "stopped",
+                      "summary" => "Cannot choose the wording."
+                    }}
+  end
+
+  @tag :tmp_dir
   test "done refuses a branch with unmerged commits", context do
     start_foreman(context, Unmerged)
     enter_stage(context)
@@ -193,7 +211,7 @@ defmodule Foreman.AgentCLITest do
     enter_stage(context)
     assert {1, "Only foreman can ask for merge approval."} = cli(context, ["ask", "merge"])
 
-    assert {1, "Use foreman done followed by one summary."} =
+    assert {1, "Only the lead worker can name merge checks."} =
              cli(context, ["done", "--outcome=merged", "Summary"])
 
     assert {:error, _} = Local.call(context.namespace, "t1", ["ask", "merge", %{}])

@@ -2,7 +2,7 @@
 id: fm-0v5.13
 title: "docket and dotfiles move to drive"
 type: task
-status: open
+status: closed
 priority: 0
 parent: fm-0v5
 blocked_by: ["fm-0v5.12"]
@@ -11,8 +11,8 @@ supersedes: []
 discovered_from: null
 labels: []
 created: 2026-12-19
-closed: null
-close_reason: null
+closed: 2026-12-27
+close_reason: "Replaced by fm-2hj (owner approved 2026-12-28; instruction 29cf143af4d8). Never started."
 ---
 
 ## For you

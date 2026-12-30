@@ -59,8 +59,16 @@ defmodule Foreman.RunCommandTest do
 
     File.write!(file, ~s({"runs":"relative"}))
 
-    assert {:error, "#{file}: use a JSON object with absolute paths for factory and runs."} ==
-             RunCommand.settings(home, env)
+    assert {:error, sentence} = RunCommand.settings(home, env)
+    assert sentence =~ "#{file}: use a JSON object with factory, runs, or agent_args only"
+    assert sentence =~ "Paths must be absolute."
+  end
+
+  test "unknown settings are refused", %{home: home} do
+    env = %{"XDG_CONFIG_HOME" => Path.join(home, "config")}
+    configure(home, "/unused", %{"unknown" => true})
+    assert {:error, sentence} = RunCommand.settings(home, env)
+    assert sentence =~ "factory, runs, or agent_args only"
   end
 
   test "a malformed agent_args setting is refused at startup", %{home: home} do
@@ -244,7 +252,7 @@ defmodule Foreman.RunCommandTest do
       expect(port, "Connected to docket.")
       expect(port, "test-1: Run offered.", :next)
       expect(port, "test-1: Worker root started in ttest.", :next)
-      assert CLI.run(["stage", "build"], "ttest", namespace) == {0, "Stage build set."}
+      assert {0, "Stage build set." <> _} = CLI.run(["stage", "build"], "ttest", namespace)
       expect(port, "test-1: Worker builder started in tchild.", :next)
       stop(port)
       refute_received {^port, {:data, {:eol, <<_::binary-size(9), "test-1: ", _::binary>>}}}

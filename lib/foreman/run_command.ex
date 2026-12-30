@@ -14,13 +14,8 @@ defmodule Foreman.RunCommand do
   def main([], lock_address) do
     Process.flag(:trap_exit, true)
 
-    with {:ok, lock} <- acquire_lock(lock_address) do
-      try do
-        start()
-      after
-        :socket.close(lock)
-      end
-    else
+    case with_lock(&start/0, lock_address) do
+      {:error, :already_running} -> refuse("Foreman is already running.")
       {:error, sentence} -> refuse(sentence)
     end
   end
@@ -85,7 +80,9 @@ defmodule Foreman.RunCommand do
             {:error, sentence} -> {:error, "#{file}: #{sentence}"}
           end
         else
-          _ -> {:error, "#{file}: use a JSON object with absolute paths for factory and runs."}
+          _ ->
+            {:error,
+             "#{file}: use a JSON object with factory, runs, or agent_args only. Paths must be absolute."}
         end
 
       {:error, :enoent} ->
@@ -129,6 +126,17 @@ defmodule Foreman.RunCommand do
     end
   end
 
+  @doc false
+  def with_lock(fun, address) do
+    with {:ok, lock} <- acquire_lock(address || @lock_address) do
+      try do
+        fun.()
+      after
+        :socket.close(lock)
+      end
+    end
+  end
+
   # The Linux kernel holds this name until the process exits, including after SIGKILL.
   # It is independent of the settings, runs folder, and agent socket namespace.
   defp acquire_lock(address) do
@@ -144,13 +152,13 @@ defmodule Foreman.RunCommand do
     end
     |> case do
       {:ok, _socket} = ok -> ok
-      {:error, :eaddrinuse} -> {:error, "Foreman is already running."}
+      {:error, :eaddrinuse} -> {:error, :already_running}
       {:error, reason} -> {:error, "Could not lock foreman: #{inspect(reason)}."}
     end
   end
 
-  defp runner_options(agent_args) do
-    opts = [agent_args: agent_args]
+  defp runner_options(settings) do
+    opts = [agent_args: settings.agent_args]
 
     case System.get_env("RELEASE_ROOT") do
       nil -> opts
@@ -158,7 +166,7 @@ defmodule Foreman.RunCommand do
     end
   end
 
-  defp run(%{runs: folder, agent_args: agent_args}, factory) do
+  defp run(%{runs: folder} = settings, factory) do
     session = __MODULE__.Session
 
     children = [
@@ -168,7 +176,7 @@ defmodule Foreman.RunCommand do
        runs_folder: folder,
        factory: factory,
        cwd: File.cwd!(),
-       runner: runner_options(agent_args),
+       runner: runner_options(settings),
        handler: {RunConsole, nil}},
       Supervisor.child_spec({Local, session: session, singleton: true}, restart: :permanent)
     ]

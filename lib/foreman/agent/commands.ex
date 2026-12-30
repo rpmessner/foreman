@@ -2,19 +2,32 @@ defmodule Foreman.Agent.Commands do
   @moduledoc false
   alias Foreman.Connect.Session
 
+  def run(session, terminal, ["ask-lead", question], _facts)
+      when is_binary(question) and question != "" do
+    id = Base.encode16(:crypto.strong_rand_bytes(8), case: :lower)
+    Session.lead_message(session, terminal, {:ask_lead, id, question})
+  end
+
+  def run(session, terminal, ["answer-child", id, answer], _facts)
+      when is_binary(id) and id != "" and is_binary(answer) and answer != "",
+      do: Session.lead_message(session, terminal, {:answer_child, id, answer})
+
   def run(session, terminal, action, facts) do
     with {:ok, %{"run" => run, "workspace" => workspace} = identity} <-
            Session.run_for_terminal(session, terminal) do
       context = %{terminal_workspace: {terminal, workspace}}
 
       case action do
-        ["done", summary] when is_binary(summary) and summary != "" ->
+        ["done", summary | checks] when is_binary(summary) and summary != "" ->
           cond do
+            identity["runner_root"] ->
+              Session.root_done(session, terminal, summary, checks)
+
+            checks != [] ->
+              {:error, "Only the lead worker can name merge checks."}
+
             identity["child"] ->
               submit(session, finish_frame(run, summary), context, "Child result recorded.")
-
-            identity["runner_root"] ->
-              Session.root_done(session, terminal, summary)
 
             true ->
               finish(session, run, summary, context, facts, workspace)
@@ -32,7 +45,11 @@ defmodule Foreman.Agent.Commands do
     parts = String.split(path, "/")
     frame = %{"type" => "progress", "run" => run, "stage" => parts, "note" => ""}
 
-    case Session.request(session, {:send, :agent, frame}, context) do
+    case Session.request(session, {:send, :agent, frame}, Map.put(context, :stage_command?, true)) do
+      {:ok, _, :starting_child} ->
+        {:ok,
+         "Stage #{path} set. Do not edit the worktree until Foreman returns the child's result."}
+
       {:ok, _} ->
         {:ok, "Stage #{path} set."}
 
@@ -67,7 +84,13 @@ defmodule Foreman.Agent.Commands do
     submit(session, frame, context, sentence)
   end
 
-  defp perform(_session, _run, _action, _context), do: {:error, "Use stage, ask or done."}
+  defp perform(session, run, ["abort", reason], context) when is_binary(reason) do
+    frame = %{"type" => "finish", "run" => run, "outcome" => "stopped", "summary" => reason}
+    submit(session, frame, context, "Run stopped.")
+  end
+
+  defp perform(_session, _run, _action, _context),
+    do: {:error, "Use stage, ask, ask-lead, answer-child, done or abort."}
 
   defp finish(session, run, summary, context, facts, workspace) do
     case facts.check(workspace) do

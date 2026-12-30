@@ -12,11 +12,12 @@ defmodule Foreman.Connect do
   repeat an outstanding frame, not a new local request with the same id.
   """
 
-  alias Foreman.Connect.{Execution, MergeGate, RunLife, Wire}
+  alias Foreman.Connect.{Execution, MergeGate, QuietAgent, RecordsGate, RunLife, Wire}
+  alias Foreman.Runs
 
   @doc "Uses one caller-selected default factory and the records read from the run store."
-  def new(factory, runs \\ %{}),
-    do: %{factory: factory, runs: runs, schemas: Wire.build(), peer_version: nil}
+  def new(factory, runs \\ %{}, ended \\ MapSet.new()),
+    do: %{factory: factory, runs: runs, ended: ended, schemas: Wire.build(), peer_version: nil}
 
   @doc """
   Steps an incoming JSON line, `{:overlong, limit}` for a line discarded by the reader,
@@ -88,7 +89,7 @@ defmodule Foreman.Connect do
          {:ok, event} <- request_event(frame),
          nil <- pending(state, frame["id"]),
          {:ok, record} <- Map.fetch(state.runs, frame["run"]),
-         :ok <- authorize(record, origin, context) do
+         :ok <- authorize(record, origin, frame, context) do
       payload = %{
         frame: frame,
         origin: origin,
@@ -129,17 +130,31 @@ defmodule Foreman.Connect do
     end
   end
 
-  defp authorize(%{"execution" => _} = record, :agent, %{terminal_workspace: {terminal, _}}) do
+  defp authorize(record, origin, frame, context) do
+    if record["status"] != "finished" and finish_pending?(record),
+      do: :merge_pending,
+      else: authorize_worker(record, origin, frame, context)
+  end
+
+  @doc false
+  def finish_pending?(record), do: Enum.any?(record["outbox"], &(&1["type"] == "finish"))
+
+  defp authorize_worker(%{"execution" => _} = record, :agent, frame, %{
+         terminal_workspace: {terminal, _}
+       }) do
+    active? = Execution.active?(record, terminal)
+    quiet_abort? = frame["outcome"] == "stopped" and QuietAgent.can_abort?(record, terminal)
+
     cond do
-      not Execution.active?(record, terminal) -> :inactive_terminal
+      not (active? or quiet_abort?) -> :inactive_terminal
       record["merge"] -> :merge_pending
-      Execution.pending_notice(record) -> :pending_notice
+      Execution.blocking_notice?(record) -> :pending_notice
       true -> :ok
     end
   end
 
-  defp authorize(%{"execution" => _}, :agent, _context), do: :inactive_terminal
-  defp authorize(_record, _origin, _context), do: :ok
+  defp authorize_worker(%{"execution" => _}, :agent, _frame, _context), do: :inactive_terminal
+  defp authorize_worker(_record, _origin, _frame, _context), do: :ok
 
   defp request_event(%{"type" => "progress"}), do: {:ok, :progress}
   defp request_event(%{"type" => "ask"}), do: {:ok, :ask}
@@ -149,7 +164,7 @@ defmodule Foreman.Connect do
   defp send_event(state, record, event, payload) do
     case transition(record, event, payload) do
       {next, [record_stage: nil]} ->
-        record = %{record | "stage" => payload.frame["stage"]}
+        record = %{agent_progress(record, payload) | "stage" => payload.frame["stage"]}
 
         record =
           case payload.context do
@@ -197,6 +212,9 @@ defmodule Foreman.Connect do
             {kind, %{terminal_workspace: {terminal, _}}} when kind in ~w(question pictures) ->
               Map.put(ask, "terminal", terminal)
 
+            {"question", %{quiet_ask: {terminal, _}}} ->
+              Map.put(ask, "terminal", terminal)
+
             _ ->
               ask
           end
@@ -204,9 +222,13 @@ defmodule Foreman.Connect do
         record =
           case payload.context do
             %{merge_target: target} -> MergeGate.asked(record, frame, target)
-            _ -> record
+            %{records_target: target} -> RecordsGate.asked(record, frame, target)
+            %{closeout_report?: true} -> MergeGate.report_asked(record, frame["ask"])
+            %{quiet_ask: {terminal, attempt}} -> QuietAgent.track(record, terminal, attempt)
+            _ -> agent_progress(record, payload)
           end
 
+        ask = if frame["content"]["records"] == true, do: Map.put(ask, "records", true), else: ask
         send_record(state, put_in(record["asks"][frame["ask"]], ask), next, frame)
 
       {_, [blocked_ask: nil]} ->
@@ -228,12 +250,26 @@ defmodule Foreman.Connect do
         )
 
       {next, [record_finish: nil]} ->
-        record = finish_record(record, payload.frame)
-        record = if payload.context[:workspace_ended?], do: clear_terminals(record), else: record
-        send_record(state, record, next, payload.frame)
+        frame = payload.frame
+
+        if closeout_finish?(record, frame) do
+          # The finish in the outbox is the intent. Preserve the approval and
+          # verified command results until Docket settles that exact ID.
+          save(state, %{record | "outbox" => record["outbox"] ++ [frame]}, [frame], [])
+        else
+          record = finish_record(record, frame)
+
+          record =
+            if payload.context[:workspace_ended?], do: clear_terminals(record), else: record
+
+          send_record(state, record, next, frame)
+        end
 
       {_, [foreman_only_finish: nil]} ->
-        problem(state, :not_allowed, "An agent may only send a done finish.",
+        problem(
+          state,
+          :not_allowed,
+          "An agent can only finish with done, or stop a working run with a reason.",
           frame: payload.frame
         )
 
@@ -266,6 +302,11 @@ defmodule Foreman.Connect do
         )
     end
   end
+
+  defp agent_progress(record, %{origin: :agent, context: %{terminal_workspace: {terminal, _}}}),
+    do: QuietAgent.track(record, terminal, nil)
+
+  defp agent_progress(record, _), do: record
 
   @doc false
   def workspace_recovery(record) do
@@ -304,6 +345,11 @@ defmodule Foreman.Connect do
     %{record | "status" => Atom.to_string(next), "outbox" => record["outbox"] ++ [frame]}
   end
 
+  defp closeout_finish?(record, frame),
+    do:
+      frame["type"] == "finish" and
+        (frame["outcome"] == "merged" or match?(%{"phase" => "closing"}, record["merge"]))
+
   defp finish_record(record, frame) do
     record = record |> MergeGate.clear() |> Map.delete("merge_approval")
     %{record | "last_outcome" => Map.take(frame, ~w(type outcome summary commit)), "asks" => %{}}
@@ -322,6 +368,7 @@ defmodule Foreman.Connect do
     cond do
       handled?(state, id) -> emit(state, [ack(id)], [])
       Map.has_key?(state.runs, run) -> emit(state, [ack(id)], [])
+      Runs.filename(run) in state.ended -> emit(state, [ack(id)], [])
       true -> start(state, offer, Map.get(context, :decline))
     end
   end
@@ -361,17 +408,33 @@ defmodule Foreman.Connect do
   defp receive_event(state, record, event, frame, reply) do
     case transition(record, event, %{frame: frame}) do
       {next, [deliver_answer: nil]} ->
-        {ask, asks} = Map.pop(record["asks"], frame["ask"])
+        ask_id = frame["ask"]
+        {ask, asks} = Map.pop(record["asks"], ask_id)
         outcome = Map.take(frame, ~w(type ask outcome commit text option))
+        outbox = Enum.reject(record["outbox"], &match?(%{"type" => "ask", "ask" => ^ask_id}, &1))
 
         updated = %{
           record
           | "status" => Atom.to_string(next),
             "asks" => asks,
-            "last_outcome" => outcome
+            "outbox" => outbox
         }
 
-        updated = updated |> MergeGate.answered(frame) |> Execution.answer(ask, frame)
+        updated =
+          cond do
+            ask["records"] == true ->
+              RecordsGate.answered(updated, frame)
+
+            MergeGate.report_ask?(record, ask_id) ->
+              MergeGate.settle_report(updated)
+
+            true ->
+              updated
+              |> Map.put("last_outcome", outcome)
+              |> MergeGate.answered(frame, state.factory)
+              |> Execution.answer(ask, frame)
+          end
+
         save(state, updated, [reply], [{:answer, frame}])
 
       {next, [stop_run: nil]} ->
@@ -396,13 +459,31 @@ defmodule Foreman.Connect do
   end
 
   defp stopped(record, next),
-    do: MergeGate.stop(%{record | "status" => Atom.to_string(next), "asks" => %{}})
+    do:
+      record
+      |> Map.merge(%{"status" => Atom.to_string(next), "asks" => %{}})
+      |> RecordsGate.stop()
+      |> MergeGate.stop()
 
   defp discard(state, record, frame, reply, message) do
     save(state, record, [reply], [problem_effect(:out_of_date, message, frame: frame)])
   end
 
   defp refuse_outgoing(state, id, frame) do
+    case Enum.find_value(state.runs, fn {_, record} ->
+           if RecordsGate.waiting?(record, id), do: record
+         end) do
+      nil ->
+        refuse_other(state, id, frame)
+
+      record ->
+        save(state, RecordsGate.refused(record, frame), [], [
+          {:refusal, frame, %{"run" => record["run"]}}
+        ])
+    end
+  end
+
+  defp refuse_other(state, id, frame) do
     case {frame["code"], pending(state, id)} do
       {"unavailable", {_, sent}} ->
         {state, [], [{:refusal, frame, sent}]}
@@ -412,11 +493,20 @@ defmodule Foreman.Connect do
         recorded = %{record | "refusals" => [refusal | record["refusals"]]}
         effects = [{:refusal, frame, sent}]
 
-        if claim_refused?(recorded) do
-          stopped_frame = %{"run" => record["run"], "reason" => frame["message"]}
-          stop_record(state, without_pending(recorded, id), stopped_frame, effects)
-        else
-          remove_pending(state, MergeGate.refused(recorded, frame), id, effects)
+        cond do
+          claim_refused?(recorded) ->
+            stopped_frame = %{"run" => record["run"], "reason" => frame["message"]}
+            stop_record(state, without_pending(recorded, id), stopped_frame, effects)
+
+          closeout_finish?(recorded, sent) ->
+            remove_pending(state, MergeGate.finish_refused(recorded, sent, frame), id, effects)
+
+          MergeGate.report_ask?(recorded, id) ->
+            recorded = %{recorded | "status" => "working", "asks" => %{}}
+            remove_pending(state, MergeGate.settle_report(recorded), id, effects)
+
+          true ->
+            remove_pending(state, MergeGate.refused(recorded, frame), id, effects)
         end
 
       {_, nil} ->
@@ -434,8 +524,14 @@ defmodule Foreman.Connect do
 
   defp acknowledge_outgoing(state, id, effects) do
     case pending(state, id) do
-      {record, _} ->
+      {record, sent} ->
         record = if record["claim"] == id, do: Map.delete(record, "claim"), else: record
+
+        record =
+          if record["status"] != "finished" and closeout_finish?(record, sent),
+            do: record |> finish_record(sent) |> Map.put("status", "finished"),
+            else: record
+
         remove_pending(state, record, id, effects)
 
       nil ->

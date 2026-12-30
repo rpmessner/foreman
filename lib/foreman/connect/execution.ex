@@ -44,6 +44,20 @@ defmodule Foreman.Connect.Execution do
 
   def enter(record, _factory, _path, _id), do: record
 
+  def reenter(record, factory, path, id, message) do
+    record = enter(%{record | "stage" => path}, factory, path, id)
+
+    case top(record) do
+      %{"terminal" => terminal} ->
+        notice(record, id, terminal, message)
+
+      %{"state" => "pending"} ->
+        update_in(record["execution"]["stack"], fn [child | rest] ->
+          [Map.put(child, "revision", message) | rest]
+        end)
+    end
+  end
+
   def allowed(%{"execution" => _} = record, factory) do
     current = top(record)
     returned = current["returned"]
@@ -87,12 +101,26 @@ defmodule Foreman.Connect.Execution do
 
   def attached(record, terminal) do
     record
-    |> update_top(:attached, &Map.put(&1, "terminal", terminal))
+    |> update_top(:attached, &(&1 |> Map.delete("revision") |> Map.put("terminal", terminal)))
     |> update_in(["workspace", "terminals"], &(&1 ++ [terminal]))
   end
 
   def retiring(record, id, summary) do
-    update_top(record, :done, &Map.put(&1, "result", %{"id" => id, "summary" => summary}))
+    child = top(record)
+
+    record
+    |> drop_notice("lead-question/#{child["lead_question"]}")
+    |> update_in(["execution", "notices"], fn notices ->
+      Enum.reject(notices, fn notice ->
+        notice["terminal"] == child["terminal"] and
+          String.starts_with?(notice["id"], "lead-answer/")
+      end)
+    end)
+    |> update_top(:done, fn scope ->
+      scope
+      |> Map.delete("lead_question")
+      |> Map.put("result", %{"id" => id, "summary" => summary})
+    end)
   end
 
   def returned(record) do
@@ -107,7 +135,7 @@ defmodule Foreman.Connect.Execution do
     |> notice(
       "child/#{id}",
       parent["terminal"],
-      "Child #{path} finished: #{JSON.encode!(summary)}"
+      "Child #{path} finished: #{JSON.encode!(summary)}. You may edit the worktree again."
     )
   end
 
@@ -121,18 +149,87 @@ defmodule Foreman.Connect.Execution do
         end
       end)
 
-    notice(
-      record,
-      "answer/#{frame["ask"]}",
-      terminal,
-      "Owner #{kind} outcome: #{frame["outcome"]}#{details}"
-    )
+    message =
+      if frame["outcome"] == "unanswered" do
+        item = if kind == "question", do: "the question", else: "the picture review"
+
+        "The owner set #{item} aside. Continue with your recommendation, " <>
+          "or stop the run with a reason if you cannot continue.#{details}"
+      else
+        "Owner #{kind} outcome: #{frame["outcome"]}#{details}"
+      end
+
+    notice(record, "answer/#{frame["ask"]}", terminal, message)
   end
 
   def answer(record, _ask, _frame), do: record
 
+  def lead_message(record, terminal, {:ask_lead, id, question}) do
+    case record["execution"]["stack"] do
+      [%{"terminal" => ^terminal, "state" => "active"} = child, parent | rest] ->
+        if child["lead_question"] do
+          {:error, "Your lead already has an open question from you."}
+        else
+          stack = [Map.put(child, "lead_question", id), parent | rest]
+
+          next =
+            record
+            |> put_in(["execution", "stack"], stack)
+            |> notice(
+              "lead-question/#{id}",
+              parent["terminal"],
+              "Question from child #{Enum.join(child["path"], "/")}: #{JSON.encode!(question)}. " <>
+                "Use answer-child #{id} '<answer>' with the Foreman command from your start prompt."
+            )
+
+          {:ok, next, "Question recorded. You can keep working."}
+        end
+
+      _ ->
+        {:error, "Only the active child worker can ask its lead."}
+    end
+  end
+
+  def lead_message(record, terminal, {:answer_child, id, text}) do
+    stack = record["execution"]["stack"] || []
+
+    child =
+      stack
+      |> Enum.chunk_every(2, 1, :discard)
+      |> Enum.find_value(fn
+        [%{"lead_question" => ^id, "state" => "active"} = child, %{"terminal" => ^terminal}] ->
+          child
+
+        _ ->
+          nil
+      end)
+
+    if child do
+      stack = Enum.map(stack, &if(&1 == child, do: Map.delete(&1, "lead_question"), else: &1))
+
+      next =
+        record
+        |> put_in(["execution", "stack"], stack)
+        |> drop_notice("lead-question/#{id}")
+        |> notice("lead-answer/#{id}", child["terminal"], "Lead answer: #{JSON.encode!(text)}")
+
+      {:ok, next, "Answer recorded."}
+    else
+      {:error, "There is no open child question with that ID for this terminal."}
+    end
+  end
+
+  def blocking_notice?(record) do
+    Enum.any?(record["execution"]["notices"] || [], fn notice ->
+      not String.starts_with?(notice["id"], ["lead-question/", "lead-answer/"]) and
+        active?(record, notice["terminal"])
+    end)
+  end
+
   def pending_notice(record) do
-    Enum.find(record["execution"]["notices"] || [], &active?(record, &1["terminal"]))
+    Enum.find(record["execution"]["notices"] || [], fn notice ->
+      String.starts_with?(notice["id"], "lead-question/") or active?(record, notice["terminal"])
+    end)
   end
 
   def mark_notice(record, id) do
