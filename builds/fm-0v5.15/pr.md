@@ -20,7 +20,7 @@ Tickets: fm-0v5.15
 
 ## Try it
 
-With `FOREMAN_SKILLS_CHECKOUT` pointing at your skills checkout, run `mix foreman.tally` (or `bin/foreman tally` from a release) in a repo with build records. You should see the same lines as before, ending in the `Phase W bar:` verdict and the two "last 5 watched builds" lines.
+Build the release (`MIX_ENV=prod mix release foreman --overwrite`), then, with `FOREMAN_SKILLS_CHECKOUT` pointing at your skills checkout, run `_build/prod/rel/foreman/bin/foreman tally /path/to/repo` on a repo with build records. You should see the same lines as before, ending in the `Phase W bar:` verdict and the two "last 5 watched builds" lines.
 
 ## Evidence
 
