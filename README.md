@@ -53,6 +53,9 @@ Use the release path in the agent's launch prompt. Agent commands work only from
 - `foreman ask question '<question>'` or `foreman ask pictures <choices.json>` sends a question or picture choices to Docket. Wait for the answer in Herdr.
 - `foreman done '<summary>'` completes a child stage or asks Foreman to finish the run. If the root worker needs a merge, it opens the pull request into `main` first. Foreman checks the branch and asks for approval.
 
+If the active worker stays `done` in Herdr for 30 seconds without a handoff, Foreman sends up to two reminders. It skips workers waiting on an answer, a child, or a Foreman step.
+If the worker still goes quiet, Foreman tells its lead or, for the root worker, asks the owner once through Docket and waits.
+
 If a root or child terminal ends before `foreman done`, Foreman fails the run once Herdr confirms the terminal ended or is gone. If Herdr is unreachable, the run stays as it is. Calls time out after 60 seconds for Git, 15 for `gh`, and 5 for `hc`. If the merge request times out, Foreman checks GitHub for the result rather than sending the same request again.
 
 After a confirmed merge, Foreman removes the clean run worktree and its local branch if the branch has no commits beyond the merged head. It reports why it stopped if cleanup is unsafe. It leaves remote branches alone and keeps started worktrees for stopped or failed runs. Foreman does not handle sign-in prompts.

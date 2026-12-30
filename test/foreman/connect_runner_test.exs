@@ -245,6 +245,203 @@ defmodule Foreman.ConnectRunnerTest do
   end
 
   @tag :tmp_dir
+  test "a live worker that stays done gets a reminder", %{tmp_dir: dir} do
+    {session, peer} = start_runner(dir, agent_check_interval: 20, agent_quiet_after: 1)
+    start_agent(session, peer, dir)
+    done = done_status("t123", 1)
+
+    for _ <- 1..3, do: reply(terminal_probe(dir, "t123"), done)
+
+    deliver(dir, "t123", "You finished your turn without handing off this run.")
+    assert saved(dir)["status"] == "working"
+  end
+
+  @tag :tmp_dir
+  test "brief completion and a resumed turn at delivery do not consume a reminder", %{
+    tmp_dir: dir
+  } do
+    {session, peer} = start_runner(dir, agent_check_interval: 20, agent_quiet_after: 1)
+    start_agent(session, peer, dir)
+
+    done_sweep(dir, [{"t123", 1}])
+    reply(terminal_probe(dir, "t123"), working_status("t123", 2))
+    done_sweep(dir, [{"t123", 2}])
+    done_sweep(dir, [{"t123", 2}])
+    reply(terminal_probe(dir, "t123"), working_status("t123", 3))
+
+    done_sweep(dir, [{"t123", 3}])
+    done_sweep(dir, [{"t123", 3}])
+    done_sweep(dir, [{"t123", 3}])
+    deliver(dir, "t123", "You finished your turn")
+
+    assert get_in(saved(dir), ["execution", "stack", Access.at(0), "quiet", "phase"]) ==
+             "reminded_once"
+  end
+
+  @tag :tmp_dir
+  test "restart keeps reminder attempts and the one owner question on the run", %{tmp_dir: dir} do
+    opts = [agent_check_interval: 20, agent_quiet_after: 1]
+    {session, peer} = start_runner(dir, opts)
+    start_agent(session, peer, dir)
+
+    for _ <- 1..3, do: done_sweep(dir, [{"t123", 1}])
+    assert_receive {:command, worker, "hc", ["send", "--json", "t123", _], ^dir}
+    assert quiet_phase(dir) == "reminded_once"
+    crash(session)
+    reply(worker, {:ok, "{}"})
+
+    {session, peer} = start_runner(dir, opts)
+    for _ <- 1..3, do: done_sweep(dir, [{"t123", 2}])
+    deliver(dir, "t123", "You finished your turn")
+    assert quiet_phase(dir) == "reminded_twice"
+    for _ <- 1..2, do: done_sweep(dir, [{"t123", 3}])
+
+    assert_receive {:frame, ^peer,
+                    %{
+                      "type" => "ask",
+                      "kind" => "question",
+                      "run" => "run-1",
+                      "ask" => ask,
+                      "id" => id,
+                      "content" => %{
+                        "title" => "Foreman is waiting on test-1",
+                        "text" =>
+                          "The agent for test-1 stopped responding after 2 reminders. The run is waiting. What should the agent do next?"
+                      }
+                    } = ask_frame}
+
+    crash(session)
+    {session, peer} = start_runner(dir, opts)
+    assert_receive {:frame, ^peer, ^ask_frame}
+    incoming(session, peer, %{"type" => "ack", "id" => id})
+    await(fn -> not Enum.any?(saved(dir)["outbox"], &(&1["id"] == id)) end)
+    crash(session)
+
+    {session, peer} = start_runner(dir, opts)
+    for _ <- 1..3, do: done_sweep(dir, [{"t123", 3}])
+    assert Map.keys(saved(dir)["asks"]) == [ask]
+    assert saved(dir)["status"] == "waiting"
+
+    incoming(session, peer, %{
+      "type" => "answer",
+      "id" => "d-quiet-answer",
+      "run" => "run-1",
+      "ask" => ask,
+      "outcome" => "answered",
+      "text" => "Try the smaller patch."
+    })
+
+    deliver(dir, "t123", "Try the smaller patch.")
+    for _ <- 1..3, do: done_sweep(dir, [{"t123", 4}])
+    refute_received {:frame, ^peer, %{"type" => "ask"}}
+    refute_received {:command, _, "hc", ["send", _, _, _], _}
+  end
+
+  @tag :tmp_dir
+  test "a quiet child waits on an open lead question, then escalates only to its direct lead", %{
+    tmp_dir: dir
+  } do
+    {:ok, factory} = FactorySpec.load(@factory)
+
+    {session, peer} =
+      start_runner(dir, factory: factory, agent_check_interval: 20, agent_quiet_after: 1)
+
+    start_agent(session, peer, dir)
+    {launch, args} = launch_command()
+    assert option(args, "--parent") == "t123"
+    refute_receive {:command, _, "hc", ["get" | _], ^dir}, 80
+    reply(launch, live_terminal(args, "t124"))
+    assert {:ok, _} = await_terminal(session, "t124")
+
+    assert {:error, message} = agent(session, "t123", ["abort", "Not escalated"])
+    assert message =~ "Only the active worker"
+
+    assert {:ok, _} = agent(session, "t124", ["ask-lead", "Which branch?"])
+    notice = deliver(dir, "t123", "Which branch?")
+    assert [_, question] = Regex.run(~r/answer-child ([a-z0-9-]+)/, notice)
+
+    for _ <- 1..3, do: done_sweep(dir, [{"t124", 1}, {"t123", 1}])
+    refute_received {:command, _, "hc", ["send", _, _, _], _}
+
+    assert {:ok, _} = agent(session, "t123", ["answer-child", question, "Use this branch."])
+    deliver(dir, "t124", "Use this branch.")
+
+    for turn <- 2..3 do
+      for _ <- 1..2, do: done_sweep(dir, [{"t124", turn}, {"t123", 1}])
+      done_sweep(dir, [{"t124", turn}])
+      deliver(dir, "t124", "You finished your turn")
+    end
+
+    for _ <- 1..2, do: done_sweep(dir, [{"t124", 4}, {"t123", 1}])
+    done_sweep(dir, [{"t124", 4}])
+
+    deliver(
+      dir,
+      "t123",
+      "Child spec (terminal t124) stopped responding after 2 reminders. Send it guidance with hc send t124, wait, or use abort with a reason."
+    )
+
+    for _ <- 1..3, do: done_sweep(dir, [{"t124", 4}, {"t123", 1}])
+    refute_received {:frame, ^peer, %{"type" => "ask"}}
+    assert {:ok, _} = agent(session, "t123", ["abort", "Child did not respond"])
+    assert_receive {:frame, ^peer, %{"type" => "finish", "outcome" => "stopped"}}
+    kill(dir, "t124")
+    kill(dir, "t123")
+  end
+
+  @tag :tmp_dir
+  test "an ordinary owner ask suspends reminders and counts as progress", %{tmp_dir: dir} do
+    {session, peer} = start_runner(dir, agent_check_interval: 20, agent_quiet_after: 1)
+    start_agent(session, peer, dir)
+    for _ <- 1..3, do: done_sweep(dir, [{"t123", 1}])
+    deliver(dir, "t123", "You finished your turn")
+
+    question = %{"title" => "Fixtures", "text" => "Use the shared fixtures?"}
+    assert {:ok, _} = agent(session, "t123", ["ask", "question", question])
+    assert_receive {:frame, ^peer, %{"type" => "ask", "ask" => ask}}
+    assert quiet_phase(dir) == nil
+    for _ <- 1..3, do: done_sweep(dir, [{"t123", 2}])
+    refute_received {:command, _, "hc", ["send", _, _, _], _}
+
+    waiting_probe = terminal_probe(dir, "t123")
+
+    incoming(session, peer, %{
+      "type" => "answer",
+      "id" => "d-answer",
+      "run" => "run-1",
+      "ask" => ask,
+      "outcome" => "answered",
+      "text" => "Yes."
+    })
+
+    assert_receive {:command, answer_worker, "hc", ["send", "--json", "t123", answer], ^dir}
+    assert answer =~ "Yes."
+    reply(waiting_probe, done_status("t123", 2))
+    refute_receive {:command, _, "hc", ["get" | _], ^dir}, 80
+    reply(answer_worker, {:ok, "{}"})
+
+    for _ <- 1..3, do: done_sweep(dir, [{"t123", 3}])
+    deliver(dir, "t123", "You finished your turn")
+    assert quiet_phase(dir) == "reminded_once"
+  end
+
+  @tag :tmp_dir
+  test "the worker is not quiet while Foreman handles its finish checks", %{tmp_dir: dir} do
+    {session, _peer, path, _branch} =
+      enter_merge(dir, agent_check_interval: 20, agent_quiet_after: 1)
+
+    in_flight = terminal_probe(dir, "t123")
+    assert {:ok, _} = agent(session, "t123", ["done", "Ready for checks", "mix precommit"])
+    reply(in_flight, done_status("t123", 1))
+
+    assert_receive {:command, _, "git", ["config", "--local", "--get-all", "remote.origin.url"],
+                    ^path}
+
+    refute_receive {:command, _, "hc", ["get" | _], ^dir}, 80
+    refute_received {:command, _, "hc", ["send", _, _, _], _}
+  end
+
+  @tag :tmp_dir
   test "a missing child names its worker and stage and fails the whole run", %{tmp_dir: dir} do
     {session, peer} = start_runner(dir, factory: nested_factory(), agent_check_interval: 20)
     start_agent(session, peer, dir)
@@ -2656,6 +2853,7 @@ defmodule Foreman.ConnectRunnerTest do
         command: {"peer", [self()]},
         retry_interval: Keyword.get(opts, :retry_interval, 5_000),
         agent_check_interval: Keyword.get(opts, :agent_check_interval, 5_000),
+        agent_quiet_after: Keyword.get(opts, :agent_quiet_after, 30_000),
         handler: Keyword.get(opts, :handler),
         runner: [
           commands: {Commands, if(opts[:real_git], do: {self(), dir, opts}, else: self())},
@@ -2922,6 +3120,30 @@ defmodule Foreman.ConnectRunnerTest do
   defp terminal_probe(dir, terminal) do
     assert_receive {:command, worker, "hc", ["get", "--json", ^terminal], ^dir}, 1_000
     worker
+  end
+
+  defp quiet_phase(dir),
+    do: get_in(saved(dir), ["execution", "stack", Access.at(0), "quiet", "phase"])
+
+  defp done_sweep(dir, addresses) do
+    for {terminal, turn} <- addresses,
+        do: reply(terminal_probe(dir, terminal), done_status(terminal, turn))
+  end
+
+  defp working_status(terminal, turn) do
+    {:ok,
+     JSON.encode!(%{address: terminal, state: "live", status: %{state: "working"}, turn: turn})}
+  end
+
+  defp done_status(terminal, turn) do
+    {:ok,
+     JSON.encode!(%{
+       address: terminal,
+       state: "live",
+       status: %{state: "done", app: "pi"},
+       status_ms: turn,
+       turn: turn
+     })}
   end
 
   defp finish_probe(dir, terminal, state) do
