@@ -148,17 +148,20 @@ defmodule Foreman.ConnectConversationsTest do
     end
   end
 
-  test "replays the refusal of incomplete after-merge commands; a corrected finish is not sent" do
+  test "replays refusal of an incomplete finish, the corrected finish, and its ack" do
     replayed =
-      replay(99..101, session(approved_run("run-9")), %{
+      replay(96..102, session(approved_run("run-9")), %{
         99 => {:send, :foreman},
-        101 => :unsupported_finish_retry
+        101 => {:send, :foreman}
       })
 
-    assert [%{"id" => "f-15", "code" => "not_allowed", "type" => "finish"}] =
-             replayed.state.runs["run-9"]["refusals"]
+    assert %{
+             "status" => "finished",
+             "outbox" => [],
+             "refusals" => [%{"id" => "f-15", "code" => "not_allowed", "type" => "finish"}]
+           } = replayed.state.runs["run-9"]
 
-    refute Map.has_key?(replayed.sent, "f-16")
+    assert %{"after_merge" => ["task install"]} = replayed.sent["f-16"]
   end
 
   test "replays a failed install without an install attestation" do
@@ -255,14 +258,6 @@ defmodule Foreman.ConnectConversationsTest do
 
     assert state == session.state
     # The recorded probe goes to docket in the fixture, not through Foreman's sender.
-    session
-  end
-
-  defp expect_foreman(session, frame, :unsupported_finish_retry, _number) do
-    assert {state, [], [{:problem, %{code: :out_of_date}}]} =
-             Connect.step(session.state, {:send, :foreman, frame})
-
-    assert state == session.state
     session
   end
 

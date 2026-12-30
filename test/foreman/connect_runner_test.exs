@@ -9,7 +9,7 @@ defmodule Foreman.ConnectRunnerTest do
 
   defmodule Peer do
     @behaviour Foreman.Connect.Transport
-    def open({_, [test]}, _cwd), do: {:ok, {test, make_ref()}}
+    def open({_, [test]}, _cwd), do: {:ok, {test, {self(), make_ref()}}}
 
     def write({test, ref}, bytes) do
       frame = bytes |> IO.iodata_to_binary() |> JSON.decode!()
@@ -33,6 +33,18 @@ defmodule Foreman.ConnectRunnerTest do
         do: send(test, {event, ticket})
 
     def handle(_event, _test, _ticket), do: :ok
+  end
+
+  defmodule RefusalCheckpoint do
+    def handle({:refusal, _, %{"type" => "finish"}}, test, _) do
+      send(test, :saved_refusal)
+
+      receive do
+        :resume_refusal -> :ok
+      end
+    end
+
+    def handle(_, _, _), do: :ok
   end
 
   defmodule OpenPull do
@@ -358,7 +370,7 @@ defmodule Foreman.ConnectRunnerTest do
 
   @tag :tmp_dir
   test "only checks that pass at the current pull head can appear on its ask", %{tmp_dir: dir} do
-    {session, peer, path, branch, pin} = real_merge(dir, docket_uba_11: true)
+    {session, peer, path, branch, pin} = real_merge(dir)
     evidence = Path.join(dir, "checked")
     check = "git rev-parse HEAD >> '#{evidence}'; test -f ready"
 
@@ -384,7 +396,7 @@ defmodule Foreman.ConnectRunnerTest do
        %{tmp_dir: dir} do
     evidence = Path.join(dir, "installed")
     command = "git rev-parse HEAD >> '#{evidence}'"
-    {session, peer, path, branch, pin} = real_merge(dir, docket_uba_11: true)
+    {session, peer, path, branch, pin} = real_merge(dir)
     merged = verify_declared_merge(session, peer, dir, path, branch, pin, command)
 
     assert_receive {:frame, ^peer,
@@ -398,6 +410,7 @@ defmodule Foreman.ConnectRunnerTest do
 
     assert File.read!(evidence) == merged <> "\n"
     assert git!(dir, ["rev-parse", "HEAD"]) == merged
+    ack_finish(peer, dir)
     kill(dir, "t123")
     await(fn -> not File.exists?(path) end)
   end
@@ -406,7 +419,7 @@ defmodule Foreman.ConnectRunnerTest do
   test "a verified work merge publishes the run's records and idle records before finish", %{
     tmp_dir: dir
   } do
-    {session, peer, path, branch, work_pin} = real_merge(dir, docket_uba_11: true)
+    {session, peer, path, branch, work_pin} = real_merge(dir)
     File.write!(Path.join(dir, "tickets/test-1.md"), "run record\r\n")
     File.write!(Path.join(dir, "tickets/other.md"), "idle update\n")
     put_record(dir, "tickets/busy.md", "busy ticket\n")
@@ -473,13 +486,14 @@ defmodule Foreman.ConnectRunnerTest do
     assert File.read!(Path.join(dir, "outside.md")) == "outside records scope"
     assert git!(forge, ["branch", "--list", records_branch]) == ""
     refute File.exists?(records_tree)
+    ack_finish(peer, dir)
     kill(dir, "t123")
     await(fn -> saved(dir)["workspace"]["terminals"] == [] end)
   end
 
   @tag :tmp_dir
   test "no eligible records means no records PR, ask, or checkout update", %{tmp_dir: dir} do
-    {session, peer, path, branch, pin} = real_merge(dir, docket_uba_11: true)
+    {session, peer, path, branch, pin} = real_merge(dir)
     base = git!(dir, ["rev-parse", "HEAD"])
     put_record(dir, "other.md", "not a record")
     verify_declared_merge(session, peer, dir, path, branch, pin, nil)
@@ -491,6 +505,7 @@ defmodule Foreman.ConnectRunnerTest do
     refute_received {:command, _, "gh", ["pr", "create" | _], _}
     refute_received {:frame, ^peer, %{"type" => "ask"}}
     assert git!(dir, ["rev-parse", "HEAD"]) == base
+    ack_finish(peer, dir)
     kill(dir, "t123")
     await(fn -> saved(dir)["workspace"]["terminals"] == [] end)
   end
@@ -506,7 +521,7 @@ defmodule Foreman.ConnectRunnerTest do
 
   defp reject_records(dir, response) do
     command = "touch installed"
-    {session, peer, path, branch, pin} = real_merge(dir, docket_uba_11: true)
+    {session, peer, path, branch, pin} = real_merge(dir)
     put_record(dir, "tickets/test-1.md", "still local")
     merged = verify_declared_merge(session, peer, dir, path, branch, pin, command)
     {tree, forge, pull} = open_records(dir)
@@ -558,6 +573,7 @@ defmodule Foreman.ConnectRunnerTest do
     assert git!(dir, ["rev-parse", "HEAD"]) == merged
     assert git!(forge, ["branch", "--list", "chore/test-1-records"]) == ""
     refute File.exists?(tree)
+    ack_finish(peer, dir)
     kill(dir, "t123")
     await(fn -> saved(dir)["workspace"]["terminals"] == [] end)
   end
@@ -567,7 +583,7 @@ defmodule Foreman.ConnectRunnerTest do
     tmp_dir: dir
   } do
     {session, peer, path, branch, pin} =
-      real_merge(dir, docket_uba_11: true, handler: {LookupObserver, self()})
+      real_merge(dir, handler: {LookupObserver, self()})
 
     command = "touch installed"
     put_record(dir, "tickets/other.md", "snapshot")
@@ -610,6 +626,7 @@ defmodule Foreman.ConnectRunnerTest do
     assert reason =~ "tickets/other.md"
     assert reason =~ "tickets/test-1.md"
     assert git!(forge, ["show", "HEAD:tickets/other.md"]) == "snapshot"
+    ack_finish(peer, dir)
     kill(dir, "t123")
     await(fn -> saved(dir)["workspace"]["terminals"] == [] end)
   end
@@ -625,7 +642,7 @@ defmodule Foreman.ConnectRunnerTest do
            Enum.any?(args, &String.contains?(&1, "/records-")))
     end
 
-    opts = [real_git: true, docket_uba_11: true, hold_git: hold]
+    opts = [real_git: true, hold_git: hold]
     {session, peer, path, branch, work_pin} = real_merge(dir, opts)
     put_record(dir, "tickets/test-1.md", "record bytes")
     verify_declared_merge(session, peer, dir, path, branch, work_pin, nil)
@@ -704,6 +721,7 @@ defmodule Foreman.ConnectRunnerTest do
     refute_received {:command, _, "gh", ["pr", "create" | _], _}
     refute_received {:command, _, "gh", ["api" | _], _}
     refute_received {:frame, _, %{"type" => "ask"}}
+    ack_finish(peer, dir)
     kill(dir, "t123")
     await(fn -> saved(dir)["workspace"]["terminals"] == [] end)
   end
@@ -741,6 +759,7 @@ defmodule Foreman.ConnectRunnerTest do
     refute Map.has_key?(finish, "after_merge")
     refute File.exists?(Path.join(dir, "installed"))
     assert git!(dir, ["rev-parse", "HEAD"]) == base
+    ack_finish(peer, dir)
     kill(dir, "t123")
     await(fn -> not File.exists?(path) end)
   end
@@ -773,16 +792,39 @@ defmodule Foreman.ConnectRunnerTest do
 
     command = "touch installed"
     merged = verify_declared_merge(session, peer, dir, path, branch, pin, command)
+    # Docket refuses the records merge; install still fast-forwards without
+    # touching either local record.
+    {_tree, _forge, pull} = open_records(dir)
+    ask = records_ask(peer, pull["headRefOid"])
+
+    incoming(session, peer, %{
+      "type" => "refusal",
+      "id" => ask,
+      "code" => "not_allowed",
+      "message" => "Records rejected."
+    })
+
+    records_view(dir, pull)
+
+    assert_receive {:command, job, "gh", ["pr", "close", "8", "--repo", "github.com/acme/app"],
+                    ^dir}
+
+    reply(job, {:ok, ""})
 
     assert_receive {:frame, ^peer,
-                    %{"type" => "finish", "outcome" => "merged", "commit" => ^pin} = finish},
+                    %{
+                      "type" => "finish",
+                      "outcome" => "merged",
+                      "commit" => ^pin,
+                      "after_merge" => [^command]
+                    }},
                    1_000
 
     assert git!(dir, ["rev-parse", "HEAD"]) == merged
     assert File.exists?(Path.join(dir, "installed"))
-    refute Map.has_key?(finish, "after_merge")
     assert File.read!(ticket) == ticket_text
     assert File.read!(build) == build_text
+    ack_finish(peer, dir)
     kill(dir, "t123")
     await(fn -> not File.exists?(path) end)
   end
@@ -851,45 +893,267 @@ defmodule Foreman.ConnectRunnerTest do
   end
 
   @tag :tmp_dir
-  test "a saved install replays only its finish; a refusal prints the missing command", %{
+  test "a refused finish runs the missing command without repeating the saved install", %{
     tmp_dir: dir
   } do
-    output =
-      ExUnit.CaptureIO.capture_io(fn ->
-        opts = [real_git: true, docket_uba_11: true, handler: {Foreman.RunConsole, nil}]
-        {session, peer, path, branch, pin} = real_merge(dir, opts)
-        command = "echo once >> installed"
-        verify_declared_merge(session, peer, dir, path, branch, pin, command)
+    opts = [real_git: true]
+    {session, peer, path, branch, pin} = real_merge(dir, opts)
+    install = "echo install >> installed"
+    missing = "git rev-parse HEAD >> installed"
+    merged = verify_declared_merge(session, peer, dir, path, branch, pin, install)
 
-        assert_receive {:frame, ^peer,
-                        %{"type" => "finish", "id" => id, "after_merge" => [^command]} = finish},
-                       1_000
+    assert_receive {:frame, ^peer,
+                    %{"type" => "finish", "id" => id, "after_merge" => [^install]} = finish},
+                   1_000
 
-        kill(dir, "t123")
-        await(fn -> saved(dir)["workspace"]["terminals"] == [] end)
-        crash(session)
-        {session, peer} = start_runner(dir, opts)
-        assert_receive {:frame, ^peer, ^finish}, 1_000
+    crash(session)
+    {session, peer} = start_runner(dir, opts ++ [handler: {RefusalCheckpoint, self()}])
+    assert_receive {:frame, ^peer, ^finish}, 1_000
+    refuse_finish(session, peer, id, [missing])
+    assert_receive :saved_refusal
+    assert saved(dir)["status"] == "working"
+    assert File.read!(Path.join(dir, "installed")) == "install\n"
+    crash(session)
+    {session, peer} = start_runner(dir, opts)
 
-        incoming(session, peer, %{
-          "type" => "refusal",
-          "id" => id,
-          "code" => "not_allowed",
-          "message" => ~s(Required after-merge commands not reported: {"task verify"}.)
-        })
+    assert_receive {:frame, ^peer,
+                    %{
+                      "type" => "finish",
+                      "id" => corrected,
+                      "commit" => ^pin,
+                      "after_merge" => [^install, ^missing]
+                    } = retry},
+                   1_000
 
-        await(fn ->
-          saved(dir)["refusals"] == [%{"id" => id, "code" => "not_allowed", "type" => "finish"}]
-        end)
+    assert corrected != id
+    refuse_finish(session, peer, id, [missing])
+    crash(session)
+    {session, peer} = start_runner(dir, opts)
+    assert_receive {:frame, ^peer, ^retry}, 1_000
+    assert saved(dir)["status"] == "working"
+    assert File.read!(Path.join(dir, "installed")) == "install\n#{merged}\n"
+    incoming(session, peer, %{"type" => "ack", "id" => corrected})
+    kill(dir, "t123")
+    await(fn -> saved(dir)["status"] == "finished" and not File.exists?(path) end)
+  end
 
-        GenServer.stop(session)
-        {_, peer} = start_runner(dir, opts)
-        refute_receive {:frame, ^peer, %{"type" => "finish"}}
-        assert File.read!(Path.join(dir, "installed")) == "once\n"
-      end)
+  @tag :tmp_dir
+  test "an empty first attestation allows two correction rounds, but never a third",
+       %{tmp_dir: dir} do
+    {session, peer, path, branch, pin} = real_merge(dir)
+    merged = verify_declared_merge(session, peer, dir, path, branch, pin, nil)
+    first = finish_frame(peer)
+    refute Map.has_key?(first, "after_merge")
+    one = "git rev-parse HEAD >> installed"
+    two = "echo two >> installed"
+    three = "echo three >> installed"
 
-    assert output =~
-             ~s(Docket refused a message: Required after-merge commands not reported: {"task verify"}.)
+    missing_lines(session, peer, first, [one, two])
+    second = finish_frame(peer)
+    assert %{"commit" => ^pin, "after_merge" => [^one, ^two]} = second
+    missing_lines(session, peer, second, [three])
+    third = finish_frame(peer)
+    assert %{"commit" => ^pin, "after_merge" => [^one, ^two, ^three]} = third
+    assert Enum.uniq(for finish <- [first, second, third], do: finish["id"]) |> length() == 3
+
+    fourth_step = "echo do-not-run >> installed"
+    missing_lines(session, peer, third, [fourth_step])
+    question = closeout_question(peer)
+    assert question["content"]["text"] =~ "after two corrections"
+    assert question["content"]["text"] =~ fourth_step
+    fail_after_question(session, peer, dir, path, pin, question, "withdrawn")
+    assert File.read!(Path.join(dir, "installed")) == "#{merged}\ntwo\nthree\n"
+  end
+
+  for source <- [:install, :correction] do
+    @tag :tmp_dir
+    test "a refusal naming a command already run by #{source} does not start another correction",
+         %{tmp_dir: dir} do
+      {session, peer, path, branch, pin} = real_merge(dir)
+      command = "echo once >> installed"
+      install = if unquote(source) == :install, do: " #{command} "
+      verify_declared_merge(session, peer, dir, path, branch, pin, install)
+      first = finish_frame(peer)
+
+      latest =
+        if unquote(source) == :correction do
+          missing_lines(session, peer, first, [command])
+          finish_frame(peer)
+        else
+          first
+        end
+
+      missing_lines(session, peer, latest, [command, "echo do-not-run >> installed"])
+      question = closeout_question(peer)
+      assert question["content"]["text"] =~ "already accounted for"
+      assert question["content"]["text"] =~ command
+      fail_after_question(session, peer, dir, path, pin, question, "unanswered")
+      assert File.read!(Path.join(dir, "installed")) == "once\n"
+    end
+  end
+
+  @tag :tmp_dir
+  test "a failed correction asks the run owner once, survives reconnect, then finishes failed", %{
+    tmp_dir: dir
+  } do
+    {session, peer, path, branch, pin} = real_merge(dir)
+    install = "echo install >> installed"
+    verify_declared_merge(session, peer, dir, path, branch, pin, install)
+    first = finish_frame(peer)
+    failing = "echo failure >> installed; printf '%0600d last line\\n' 0; exit 7"
+    missing_lines(session, peer, first, [failing, "echo later >> installed"])
+    question = closeout_question(peer)
+    reason = question["content"]["text"]
+
+    assert reason =~
+             "test-1 merged, but this step did not finish: #{inspect(failing)}. It failed (exit 7)."
+
+    assert reason =~ "Foreman will not try it again by itself.\n\nEnd of output:\n"
+    assert String.ends_with?(reason, "last line")
+    refute reason =~ String.duplicate("0", 550)
+    assert saved(dir)["status"] == "waiting"
+    refute_received {:frame, ^peer, %{"type" => "finish"}}
+
+    crash(session)
+    {session, peer} = start_runner(dir, real_git: true)
+    assert_receive {:frame, ^peer, ^question}
+    incoming(session, peer, %{"type" => "ack", "id" => question["id"]})
+    await(fn -> saved(dir)["outbox"] == [] end)
+    crash(session)
+    {session, peer} = start_runner(dir, real_git: true)
+    refute_received {:frame, ^peer, %{"type" => "ask"}}
+    fail_after_question(session, peer, dir, path, pin, question, "answered")
+    assert File.read!(Path.join(dir, "installed")) == "install\nfailure\n"
+  end
+
+  @tag :tmp_dir
+  test "a missing command that times out is not retried", %{tmp_dir: dir} do
+    {session, peer, path, branch, pin} = real_merge(dir, shell_timeout: 200)
+    verify_declared_merge(session, peer, dir, path, branch, pin, nil)
+
+    missing_lines(session, peer, finish_frame(peer), [
+      "echo once >> installed; printf 'still working'; sleep 5"
+    ])
+
+    question = closeout_question(peer)
+    assert question["content"]["text"] =~ "It ran out of time after 30 minutes."
+    assert String.ends_with?(question["content"]["text"], "still working")
+    fail_after_question(session, peer, dir, path, pin, question, "unanswered")
+    assert File.read!(Path.join(dir, "installed")) == "once\n"
+  end
+
+  @tag :tmp_dir
+  test "restart during the missing command reports an unknown result without stopping or rerunning it",
+       %{tmp_dir: dir} do
+    {session, peer, path, branch, pin} =
+      real_merge(dir, hold_shell_result: true, shell_timeout: 4_000)
+
+    verify_declared_merge(session, peer, dir, path, branch, pin, nil)
+    assert {_, 0} = System.cmd("mkfifo", [Path.join(dir, "gate")])
+    missing = "echo started >> installed; read result < gate; echo finished >> installed"
+    missing_lines(session, peer, finish_frame(peer), [missing])
+    await(fn -> File.read(Path.join(dir, "installed")) == {:ok, "started\n"} end)
+    crash(session)
+    {session, peer} = start_runner(dir, real_git: true)
+    question = closeout_question(peer)
+
+    assert question["content"]["text"] =~
+             "Foreman was interrupted while it ran, so the result is unknown."
+
+    assert {_, 0} = System.cmd("timeout", ["2", "sh", "-c", "echo continue > gate"], cd: dir)
+    assert_receive {:shell_result, worker, {:ok, _}}, 1_000
+    send(worker, :release_shell_result)
+    fail_after_question(session, peer, dir, path, pin, question, "unanswered")
+    assert File.read!(Path.join(dir, "installed")) == "started\nfinished\n"
+  end
+
+  @tag :tmp_dir
+  test "an unrelated refusal stays open and never runs prose or resends with a different ID", %{
+    tmp_dir: dir
+  } do
+    {session, peer, path, branch, pin} = real_merge(dir)
+    verify_declared_merge(session, peer, dir, path, branch, pin, nil)
+    first = finish_frame(peer)
+
+    incoming(session, peer, %{
+      "type" => "refusal",
+      "id" => first["id"],
+      "code" => "not_allowed",
+      "message" => ~s(Docket did not approve this head. "echo do-not-run >> installed")
+    })
+
+    await(fn -> saved(dir)["refusals"] != [] end)
+    crash(session)
+    {session, peer} = start_runner(dir, real_git: true)
+    stop(session, peer)
+    refute_received {:frame, ^peer, %{"type" => "finish"}}
+    refute_received {:command, _, "hc", ["kill" | _], _}
+    refute File.exists?(Path.join(dir, "installed"))
+    assert File.exists?(path)
+    assert saved(dir)["status"] == "stopping"
+  end
+
+  defp closeout_question(peer) do
+    assert_receive {:frame, ^peer,
+                    %{
+                      "type" => "ask",
+                      "kind" => "question",
+                      "run" => "run-1",
+                      "id" => id,
+                      "ask" => id,
+                      "content" => %{
+                        "title" => "A step after the merge could not be finished",
+                        "text" => _
+                      }
+                    } = question},
+                   1_000
+
+    refute Map.has_key?(question["content"], "options")
+    question
+  end
+
+  defp fail_after_question(session, peer, dir, path, pin, question, outcome) do
+    refute_received {:frame, ^peer, %{"type" => "finish"}}
+    answer_merge(session, peer, question["ask"], outcome, id: "d-closeout-answer", commit: nil)
+    failed = finish_frame(peer)
+    reason = question["content"]["text"]
+    assert %{"outcome" => "failed", "commit" => ^pin, "summary" => ^reason} = failed
+    refute Map.has_key?(failed, "after_merge")
+    assert saved(dir)["status"] == "working"
+    refute_received {:frame, ^peer, %{"type" => "ask"}}
+    crash(session)
+    {session, peer} = start_runner(dir, real_git: true)
+    assert_receive {:frame, ^peer, ^failed}, 1_000
+    incoming(session, peer, %{"type" => "ack", "id" => failed["id"]})
+    kill(dir, "t123")
+    await(fn -> saved(dir)["status"] == "finished" and not File.exists?(path) end)
+  end
+
+  defp finish_frame(peer) do
+    assert_receive {:frame, ^peer, %{"type" => "finish"} = finish}, 1_000
+    finish
+  end
+
+  defp missing_lines(session, peer, frame, commands) do
+    suffix = Enum.map_join(commands, "\n", &("missing: " <> JSON.encode!(&1)))
+
+    incoming(session, peer, %{
+      "type" => "refusal",
+      "id" => frame["id"],
+      "code" => "not_allowed",
+      "message" => "These commands were not reported:\n" <> suffix
+    })
+  end
+
+  defp refuse_finish(session, peer, id, commands) do
+    names = Enum.map_join(commands, ", ", &JSON.encode!/1)
+
+    incoming(session, peer, %{
+      "type" => "refusal",
+      "id" => id,
+      "code" => "not_allowed",
+      "message" => "Required after-merge commands not reported: {#{names}}."
+    })
   end
 
   @tag :tmp_dir
@@ -2243,6 +2507,15 @@ defmodule Foreman.ConnectRunnerTest do
   end
 
   defp merged_finish(peer, dir) do
+    if saved(dir)["status"] != "stopping" do
+      assert_receive {:command, worker, "git", args, ^dir}
+      assert Enum.take(args, -2) == ["rev-parse", "--show-toplevel"]
+      reply(worker, {:ok, dir <> "\n"})
+      assert_receive {:command, worker, "git", args, ^dir}
+      assert "status" in args
+      reply(worker, {:ok, ""})
+    end
+
     merged = String.duplicate("c", 40)
 
     assert_receive {:command, worker, "git",
@@ -2267,6 +2540,7 @@ defmodule Foreman.ConnectRunnerTest do
 
     refute Map.has_key?(finish, "after_merge")
 
+    ack_finish(peer, dir)
     kill(dir, "t123")
 
     assert_receive {:command, worker, "git",
@@ -2364,8 +2638,14 @@ defmodule Foreman.ConnectRunnerTest do
 
     assert finish["summary"] =~ reason
     refute Map.has_key?(finish, "after_merge")
+    ack_finish(peer, dir)
     kill(dir, "t123")
     await(fn -> not File.exists?(path) end)
+  end
+
+  defp ack_finish({session, _ref} = peer, dir) do
+    assert [%{"type" => "finish", "id" => id}] = saved(dir)["outbox"]
+    incoming(session, peer, %{"type" => "ack", "id" => id})
   end
 
   defp git!(dir, args) do
@@ -2390,8 +2670,7 @@ defmodule Foreman.ConnectRunnerTest do
         handler: Keyword.get(opts, :handler),
         runner: [
           commands: {Commands, if(opts[:real_git], do: {self(), dir, opts}, else: self())},
-          agent_args: Keyword.get(opts, :agent_args, %{}),
-          docket_uba_11: Keyword.get(opts, :docket_uba_11, false)
+          agent_args: Keyword.get(opts, :agent_args, %{})
         ]
       )
 

@@ -100,10 +100,21 @@ defmodule Foreman.ConnectInvariantsTest do
         assert {^answered, [], [{:problem, %{code: :not_allowed}}]} =
                  Connect.step(answered, event)
       else
-        assert {_, [line], [{:persist, %{"status" => "finished"}}]} =
+        assert {pending, [line], [{:persist, %{"status" => "working"}}]} =
                  Connect.step(answered, event)
 
         assert JSON.decode!(line) == finish
+        other = %{finish | "id" => "different-finish"}
+
+        assert {^pending, [], [{:problem, %{code: :not_allowed}}]} =
+                 Connect.step(pending, {:send, :foreman, other})
+
+        ack = JSON.encode!(%{"type" => "ack", "id" => finish["id"]})
+
+        assert {_, [], [{:persist, %{"status" => "finished", "outbox" => outbox}}]} =
+                 Connect.step(pending, ack)
+
+        refute finish in outbox
       end
     end
   end

@@ -608,7 +608,8 @@ defmodule Foreman.Connect.Session do
   end
 
   defp workspace_frame(frame, id, context)
-       when is_map_key(context, :merge_target) or is_map_key(context, :records_target),
+       when is_map_key(context, :merge_target) or is_map_key(context, :records_target) or
+              is_map_key(context, :closeout_report?),
        do: Map.merge(frame, %{"id" => id, "ask" => id})
 
   defp workspace_frame(frame, id, _context), do: Map.put(frame, "id", id)
