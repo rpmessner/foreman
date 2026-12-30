@@ -1,33 +1,36 @@
 ## Summary
 
-A child worker in a foreman run can now ask its lead agent a small question and get the answer in its own terminal, with nothing sent to docket. The start prompts also say that only one agent edits the worktree at a time.
+Foreman's saved runs can now be listed and ended from the command line, so a run that was stopped by hand is never picked up again. This branch is cut from PR 60's branch, so until PR 60 merges the diff also shows its changes.
 
-```mermaid
-sequenceDiagram
-    participant Child
-    participant Foreman
-    participant Lead
-    Child->>Foreman: foreman ask-lead '<question>'
-    Foreman->>Lead: notice with the question and its ID
-    Lead->>Foreman: foreman answer-child <id> '<answer>'
-    Foreman->>Child: notice with the answer
+```diff
+ foreman
+   run
++  runs                         # list saved runs: ticket, state, stage, worktree, terminals
++  end-run <run-id> <reason>    # end one saved run; refused while `foreman run` holds the lock
+
+ end-run
++  ends the run's own live Herdr terminals, nothing else
++  refuses if a live terminal outside the run is a child of one of them (Herdr kills children with the parent)
++  writes <file>.json.ended with the reason; the saved file stays on disk
++  prints the worktree, branch and pull request it left behind, and that docket was not told
+
+ foreman run, afterwards
+-  hello names the run; its agents are resumed
++  hello leaves the run out; a repeated start for that run id is acknowledged and not started
 ```
-
-- One open question per child. Asking does not block `stage`, `ask` or `done`.
-- Finishing the child stage closes its unanswered question; a late answer is refused.
-- Each message is saved with the run before it is sent, so a restart loses none and repeats none.
-- One writer: the lead's prompt says to stop editing before it enters a child stage, the `stage` command that starts a child repeats it, and the child's result says the lead may edit again. This is an instruction, not a file guard.
 
 Tickets: fm-2hj
 
+## Try it
+
+After the merge and a release build, with `foreman run` stopped: `foreman runs` lists the two dead trial runs as waiting. `foreman end-run <run-id> 'Second trial stopped by hand'` prints what it left behind, and `foreman runs` then shows that run as ended. The coordinator does this for the two trial runs.
+
 ## Evidence
 
-- **Before:** the new tests failed (`ask-lead` unknown; prompt and handoff wording absent).
-  **After:** `mix precommit` at the head: 208 tests, 0 failures (run by the coordinator).
-- The tests kill and restart the session with each send in flight and again after delivery, and cover nested children, wrong terminals and IDs, and `stage`, an owner `ask` and `done` while a lead question is open.
-- The builder ran the built release in scratch Herdr terminals with a stand-in docket: a question reached the lead, a wrong ID was refused, the answer reached the child, and the stand-in docket saw only the offer acknowledgement and first progress frame.
-- Nothing can be tried by hand yet: foreman stays off until the next trial. Not verified: a live agent obeying the editing rule, or a real docket connection.
-- Known gap: a crash during the `hc send` itself can repeat one notice as a labelled reminder. This was already so.
+- **Before:** the new tests failed (no list, no ending, no lock refusal, no handling of unknown, finished or unreadable runs).
+  **After:** `mix precommit` at the head: 218 tests, 0 failures (run by the coordinator).
+- The builder ran the built release against a scratch runs folder with a stand-in docket; the transcript is in `builds/fm-2hj/report-r14.md`. The hello before ending named `run-scratch`; the hello after ending was `{"runs":[],"type":"hello","version":2}`.
+- Not verified: the real trial runs, a live GitHub pull request, an interrupted child launch in real Herdr.
 
 ## Merge Danger
 
@@ -35,6 +38,6 @@ Tickets: fm-2hj
 
 **Blast Radius:** foreman
 
-Foreman is not running for everyday use. The matching sentences for the factory's worker files are in `builds/fm-2hj/report-r13.md` and go into skills in a later pull request.
+Ending is one-way for that run: the marker keeps it out of every later `foreman run`. It deletes no worktree, branch or pull request.
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)
