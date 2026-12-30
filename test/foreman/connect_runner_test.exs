@@ -83,6 +83,10 @@ defmodule Foreman.ConnectRunnerTest do
     assert prompt =~ "foreman stage"
     assert prompt =~ "foreman ask"
     assert prompt =~ "Wait for its result"
+    assert prompt =~ "`foreman answer-child <question-id> '<answer>'`"
+    assert prompt =~ "Only send a question to the owner when the owner has a real choice to make."
+    assert prompt =~ "Do not edit the worktree while your child runs."
+    assert prompt =~ "You may edit again only after Foreman returns the child's result."
     reply(worker, live_terminal(args))
 
     assert_receive {:frame, ^peer, %{"type" => "progress", "stage" => ["spec"]}}
@@ -91,9 +95,13 @@ defmodule Foreman.ConnectRunnerTest do
     assert option(child_args, "--cwd") == path
     assert "herdr.space=#{name}" in child_args
 
-    assert ["--", "pi", "--model", "openai-codex/gpt-6.2-sol", _prompt] =
+    assert ["--", "pi", "--model", "openai-codex/gpt-6.2-sol", child_prompt] =
              Enum.drop_while(child_args, &(&1 != "--"))
 
+    assert child_prompt =~ "`foreman ask-lead '<question>'`"
+    assert child_prompt =~ "ask your lead about files, publishing or who edits what"
+    assert child_prompt =~ "You are the only worker who may edit while you own the active stage."
+    assert child_prompt =~ "Do not edit the worktree while your child runs."
     reply(child, live_terminal(child_args, "t124"))
 
     assert {:ok, %{"run" => "run-1", "workspace" => workspace, "child" => true}} =
@@ -119,7 +127,11 @@ defmodule Foreman.ConnectRunnerTest do
 
     assert {:error, message} = agent(session, "t123", ["stage", "build/work"])
     assert message =~ "build"
-    assert {:ok, _} = agent(session, "t123", ["stage", "build"])
+
+    assert {:ok,
+            "Stage build set. Do not edit the worktree until Foreman returns the child's result."} =
+             agent(session, "t123", ["stage", "build"])
+
     assert_receive {:frame, ^peer, %{"type" => "progress", "stage" => ["build"]}}
     child = start_child(session, "t123", "t124")
     assert List.last(child) =~ "Work only within your initial stage"
@@ -155,7 +167,8 @@ defmodule Foreman.ConnectRunnerTest do
 
     assert {:ok, "Child result recorded."} = agent(session, "t124", ["done", "Work tested"])
     kill(dir, "t124")
-    deliver(dir, "t123", "Child build finished: \"Work tested\"")
+    result = deliver(dir, "t123", "Child build finished: \"Work tested\"")
+    assert result =~ "You may edit the worktree again."
     await(fn -> saved(dir)["execution"]["notices"] == [] end)
     assert {:ok, _} = agent(session, "t123", ["stage", "handoff"])
     assert_receive {:frame, ^peer, %{"type" => "progress", "stage" => ["handoff"]}}
@@ -815,6 +828,105 @@ defmodule Foreman.ConnectRunnerTest do
       assert_receive {:frame, ^peer, %{"type" => "finish", "outcome" => ^outcome}}
       await(fn -> saved(dir)["workspace"]["terminals"] == [] end)
     end
+  end
+
+  @tag :tmp_dir
+  test "a child asks its lead and gets a saved reply without sending Docket a frame", %{
+    tmp_dir: dir
+  } do
+    {:ok, factory} = FactorySpec.load(@factory)
+    {session, peer} = start_runner(dir, factory: factory)
+    start_agent(session, peer, dir)
+    start_child(session, "t123", "t124")
+
+    assert {:error, "Only the active child worker can ask its lead."} =
+             lead_cli(session, "t123", ["ask-lead", "Can I ask myself?"])
+
+    assert {:ok, "Question recorded. You can keep working."} =
+             lead_cli(session, "t124", ["ask-lead", "Where do the pictures go?\nWhich branch?"])
+
+    assert_receive {:command, worker, "hc", ["send", "--json", "t123", question], ^dir}
+    assert [_, id] = Regex.run(~r/answer-child ([a-z0-9-]+)/, question)
+    assert question =~ ~s(Where do the pictures go?\\nWhich branch?)
+    assert saved(dir)["status"] == "working"
+    refute_received {:frame, ^peer, %{"type" => "ask"}}
+    crash(session)
+
+    {session, _peer} = start_runner(dir, factory: factory)
+    reply(worker, {:ok, "{}"})
+    assert_same_reminder(dir, "t123", question)
+    await(fn -> saved(dir)["execution"]["notices"] == [] end)
+    crash(session)
+
+    {session, peer} = start_runner(dir, factory: factory)
+
+    assert {:error, "There is no open child question with that ID for this terminal."} =
+             lead_cli(session, "t123", ["answer-child", "wrong-id", "Here."])
+
+    assert {:error, "There is no open child question with that ID for this terminal."} =
+             lead_cli(session, "t124", ["answer-child", id, "I can answer myself."])
+
+    assert {:ok, "Answer recorded."} =
+             lead_cli(session, "t123", ["answer-child", id, "Use the pr-assets branch."])
+
+    assert_receive {:command, worker, "hc", ["send", "--json", "t124", answer], ^dir}
+    assert answer =~ "Use the pr-assets branch."
+    refute_received {:frame, ^peer, %{"type" => "answer"}}
+    crash(session)
+
+    {session, _peer} = start_runner(dir, factory: factory)
+    reply(worker, {:ok, "{}"})
+    assert_same_reminder(dir, "t124", answer)
+    await(fn -> saved(dir)["execution"]["notices"] == [] end)
+    crash(session)
+
+    {session, peer} = start_runner(dir, factory: factory)
+
+    assert {:error, "There is no open child question with that ID for this terminal."} =
+             lead_cli(session, "t123", ["answer-child", id, "Not again."])
+
+    refute_received {:command, _, "hc", ["send" | _], _}
+    refute_received {:frame, ^peer, %{"type" => "ask"}}
+    refute_received {:frame, ^peer, %{"type" => "answer"}}
+  end
+
+  @tag :tmp_dir
+  test "a grandchild asks its own lead and can finish with an unanswered question", %{
+    tmp_dir: dir
+  } do
+    {session, peer} = start_runner(dir, factory: nested_factory())
+    start_agent(session, peer, dir)
+    assert {:ok, _} = agent(session, "t123", ["stage", "build"])
+    start_child(session, "t123", "t124")
+    assert {:ok, _} = agent(session, "t124", ["ask-lead", "Where do I publish?"])
+    assert_receive {:command, worker, "hc", ["send", "--json", "t123", text], ^dir}
+    assert text =~ "Where do I publish?"
+    assert {:ok, _} = agent(session, "t124", ["stage", "build/work"])
+    assert {:ok, _} = agent(session, "t124", ["stage", "build/review"])
+    reply(worker, {:ok, "{}"})
+    start_child(session, "t124", "t125")
+
+    assert {:ok, _} = agent(session, "t125", ["ask-lead", "Which files do I review?"])
+    id = lead_question_id(dir, "t124", "Which files do I review?")
+
+    assert {:error, "Your lead already has an open question from you."} =
+             agent(session, "t125", ["ask-lead", "And which checks?"])
+
+    assert {:error, "There is no open child question with that ID for this terminal."} =
+             agent(session, "t123", ["answer-child", id, "Wrong lead"])
+
+    # A real owner choice is still allowed while the local question is open.
+    ask = ask_question(session, peer, "t125")
+    answer_merge(session, peer, ask, "answered", id: "d-owner-choice", commit: nil)
+    deliver(dir, "t125", "Owner question outcome: answered")
+    await(fn -> saved(dir)["execution"]["notices"] == [] end)
+
+    assert {:ok, "Child result recorded."} = agent(session, "t125", ["done", "Review complete"])
+    kill(dir, "t125")
+    deliver(dir, "t124", "Review complete")
+
+    assert {:error, "There is no open child question with that ID for this terminal."} =
+             agent(session, "t124", ["answer-child", id, "Too late"])
   end
 
   @tag :tmp_dir
@@ -1667,6 +1779,34 @@ defmodule Foreman.ConnectRunnerTest do
     reply(worker, live_terminal(args, address))
     assert {:ok, %{"child" => true}} = await_terminal(session, address)
     args
+  end
+
+  defp lead_cli(session, terminal, argv) do
+    namespace = Base.encode16(:crypto.strong_rand_bytes(8), case: :lower)
+    {uid, 0} = System.cmd("id", ["-u"])
+    on_exit(fn -> File.rmdir("/tmp/foreman-agent-#{String.trim(uid)}-#{namespace}") end)
+
+    server =
+      start_supervised!(%{
+        id: namespace,
+        start: {Foreman.Agent.Local, :start_link, [[session: session, namespace: namespace]]}
+      })
+
+    {status, sentence} = Foreman.Agent.CLI.run(argv, terminal, namespace)
+    :ok = stop_supervised(namespace)
+    refute Process.alive?(server)
+    {if(status == 0, do: :ok, else: :error), sentence}
+  end
+
+  defp lead_question_id(dir, terminal, prompt) do
+    text = deliver(dir, terminal, prompt)
+    [_, id] = Regex.run(~r/answer-child ([a-z0-9-]+)/, text)
+    id
+  end
+
+  defp assert_same_reminder(dir, terminal, original) do
+    assert deliver(dir, terminal, "Reminder of the same notice") ==
+             String.replace_prefix(original, "Foreman notice", "Reminder of the same notice")
   end
 
   defp agent(session, terminal, action),

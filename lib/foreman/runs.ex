@@ -230,7 +230,10 @@ defmodule Foreman.Runs do
   defp valid_child?(state, scope) when state in ~w(pending launching),
     do: is_nil(scope["terminal"]) and (is_nil(scope["revision"]) or strings?([scope["revision"]]))
 
-  defp valid_child?("active", scope), do: terminal?(scope["terminal"])
+  defp valid_child?("active", scope) do
+    terminal?(scope["terminal"]) and
+      (is_nil(scope["lead_question"]) or strings?([scope["lead_question"]]))
+  end
 
   defp valid_child?("retiring", %{
          "terminal" => terminal,
