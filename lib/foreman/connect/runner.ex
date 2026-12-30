@@ -393,6 +393,9 @@ defmodule Foreman.Connect.Runner do
     push this run's branch and open a pull request into main in its origin repo first.
     Make sure the pull request head matches this worktree's HEAD. Foreman checks the
     branch, asks for approval of that exact commit in Docket, and handles the merge.
+    Name the project's required checks as separate quoted shell commands after the summary,
+    for example `#{cli} done '<summary>' 'mix precommit'`. Foreman runs them at the exact
+    pull request head in a clean worktree; do not edit until it returns control.
     Wait for Foreman without editing; it will finish the run or tell you what needs attention.
     If a sent-back pull request restarts a child, wait for that child's result before editing.
     """
@@ -460,6 +463,23 @@ defmodule Foreman.Connect.Runner do
       {:ok, _} = ok -> ok
       {:error, :timeout, _} -> on_timeout.("#{action} timed out.")
       {:error, status, output} -> failure(action, status, output)
+    end
+  end
+
+  def shell(opts, cwd, text, timeout) do
+    {module, arg} = Keyword.get(opts, :commands, {RunnerCommands.System, nil})
+
+    arg =
+      if module == RunnerCommands.System, do: Keyword.put(arg || [], :timeout, timeout), else: arg
+
+    case module.run(arg, "sh", ["-c", text], cwd) do
+      {:ok, _} ->
+        :ok
+
+      {:error, status, output} ->
+        result = if status == :timeout, do: "timed out", else: "failed (#{status})"
+        tail = output |> String.replace_invalid() |> String.trim() |> String.slice(-500..-1//1)
+        {:error, String.trim("#{inspect(text)} #{result}. #{tail}")}
     end
   end
 

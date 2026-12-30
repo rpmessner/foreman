@@ -55,8 +55,8 @@ defmodule Foreman.Connect.Session do
     do: GenServer.call(session, {:run_for_terminal, terminal})
 
   @doc false
-  def root_done(session, terminal, summary),
-    do: GenServer.call(session, {:root_done, terminal, summary}, :infinity)
+  def root_done(session, terminal, summary, checks \\ []),
+    do: GenServer.call(session, {:root_done, terminal, summary, checks}, :infinity)
 
   @doc false
   def lead_message(session, terminal, action),
@@ -130,12 +130,12 @@ defmodule Foreman.Connect.Session do
   def handle_call({:permit_merge, run}, {pid, _}, state),
     do: RunJobs.permit_merge(state, run, pid)
 
-  def handle_call({:root_done, terminal, summary}, _from, %{phase: :ready} = state)
+  def handle_call({:root_done, terminal, summary, checks}, _from, %{phase: :ready} = state)
       when is_binary(summary) and summary != "" do
     with {:ok, %{"runner_root" => true, "run" => run}} <- terminal_run(state, terminal),
          {:ok, id} <- allocate_id(state),
          {:ok, record} <-
-           MergeGate.begin(runs(state)[run], state.factory, terminal, id, summary),
+           MergeGate.begin(runs(state)[run], state.factory, terminal, id, summary, checks),
          :ok <- Runs.put(state.folder, record) do
       state = put_in(state.conversation.runs[run], record)
       state = RunJobs.committed(state, [{:persist, record}], [])
@@ -151,7 +151,7 @@ defmodule Foreman.Connect.Session do
     end
   end
 
-  def handle_call({:root_done, _, _}, _from, state),
+  def handle_call({:root_done, _, _, _}, _from, state),
     do: {:reply, {:error, "Foreman cannot finish until Docket completes hello."}, state}
 
   def handle_call({:record_workspace, run, workspace}, _from, state) do

@@ -146,15 +146,15 @@ defmodule Foreman.Runs do
 
   def valid_workspace?(_), do: false
 
-  defp valid_record?(%{"merge_approval" => approval, "execution" => _} = record, schemas),
-    do:
-      MergeGate.valid_approval?(approval) and
-        valid_record?(Map.delete(record, "merge_approval"), schemas)
-
   defp valid_record?(%{"merge" => gate} = record, schemas),
     do:
       is_map(gate) and valid_record?(Map.delete(record, "merge"), schemas) and
         MergeGate.valid?(record)
+
+  defp valid_record?(%{"merge_approval" => approval, "execution" => _} = record, schemas),
+    do:
+      MergeGate.valid_approval?(approval) and
+        valid_record?(Map.delete(record, "merge_approval"), schemas)
 
   defp valid_record?(
          %{"execution" => execution, "workspace" => %{"terminals" => terminals}} = record,

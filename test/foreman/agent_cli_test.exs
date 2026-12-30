@@ -211,7 +211,7 @@ defmodule Foreman.AgentCLITest do
     enter_stage(context)
     assert {1, "Only foreman can ask for merge approval."} = cli(context, ["ask", "merge"])
 
-    assert {1, "Use foreman done followed by one summary."} =
+    assert {1, "Only the lead worker can name merge checks."} =
              cli(context, ["done", "--outcome=merged", "Summary"])
 
     assert {:error, _} = Local.call(context.namespace, "t1", ["ask", "merge", %{}])
