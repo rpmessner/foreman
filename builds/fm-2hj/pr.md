@@ -1,39 +1,27 @@
 ## Summary
 
-Foreman no longer has a switch for the docket-uba.11 behaviour, and it now corrects a finish that docket refuses for missing after-merge steps instead of leaving it for a person. Owner instruction dd0da79179ac, parts 1 and 2.
+Clean-up after docket-uba.12 was installed: foreman reads the commands a refused finish is missing only from docket's `missing:` lines, and its copy of docket's recorded conversations is current again.
 
 ```diff
- settings
--  "docket_uba_11": true|false     # off: no checks, records or after_merge sent
-+  (key removed; foreman always sends checks, runs the records round and sends after_merge.
-+   A settings file that still has the key is refused, like any unknown key.)
+ Foreman.Connect.MissingCommands.read/1
+   trailing lines `missing: "<command>"`  -> the commands
+-  `Required after-merge commands not reported: {"a", "b"}.`  -> the commands (old docket)
++  anything else -> not a missing-commands refusal
 
- finish after a merge
--  sent -> run marked finished locally, approval dropped
--  refused (not_allowed, missing after-merge commands) -> shown on the console, nothing more
-+  sent -> the run stays open until docket acknowledges it
-+  refused (not_allowed) -> read the trailing `missing: "<command>"` lines
-+    run each missing command in the project checkout by the install's rules (30 min, never forced)
-+    new finish: new frame id, same approved head, after_merge = every command run so far
-+    at most two correction rounds; a repeated command or a third refusal is not retried
-+  a step fails, times out, or foreman was interrupted while it ran
-+    one owner question on the ticket: "A step after the merge could not be finished"
-+    then finish failed with the same words
+ priv/docket_connect/
+-  connect.conversations   # docket b0f0f671
++  connect.conversations   # docket c7df5355 (refusals carry missing: lines; an absent or empty after_merge is refused too)
+   connect.schema.json     # unchanged, still equal to docket's
 ```
-
-The reader also accepts docket's current message form (a Rust debug set) until docket-uba.12 is installed; that decoder is deleted afterwards.
 
 Tickets: fm-2hj
 
 ## Evidence
 
-- **Before:** a refused finish produced no corrected frame and foreman went on to clean the workspace; replaying docket's recorded corrected finish (`f-16`) was asserted impossible.
-  **After:** `mix precommit` at the head: 258 tests, 0 failures (run by the coordinator).
-- Real temporary git repos cover: the corrected finish with the cumulative list, the two-round cap, no repeat of a completed command, exit status and output tail, a timeout, an unrelated refusal, correction from an empty first list.
-- Restart tests cover: a saved first finish, a saved refusal before dispatch, a shell command in flight, the corrected finish, the owner question before and after its acknowledgement, and the failed finish.
-- Docket's recorded conversation with the refused and corrected finish replays in full.
-- `git grep docket_uba_11` finds the key only in round 16's build report.
-- Nothing can be tried by hand yet: foreman stays off. Not verified: a real `docket connect`, a live forge, a real project's install, a built release in Herdr.
+- **Before:** foreman's copy of the conversations differed from docket's main from line 98 on.
+  **After:** both files under `priv/docket_connect/` equal docket's at `c7df5355` byte for byte (compared by the coordinator), and `mix precommit` at the head passes: 257 tests, 0 failures (run by the coordinator).
+- Every recorded conversation replays, including a refused finish with an omitted and with an incomplete `after_merge`, and the corrected finish with its acknowledgement. Only test line indexes changed to fit the longer file.
+- Nothing can be tried by hand: foreman stays off. Not verified: a real `docket connect`.
 
 ## Merge Danger
 
@@ -41,6 +29,6 @@ Tickets: fm-2hj
 
 **Blast Radius:** foreman
 
-Foreman now runs command strings that docket names in a refusal, in the project's main checkout. It takes only exact JSON strings from the `missing:` lines and never anything else from the message.
+Foreman no longer understands the refusal wording of a docket older than docket-uba.12; that docket is no longer installed.
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)
