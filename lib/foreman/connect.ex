@@ -12,7 +12,7 @@ defmodule Foreman.Connect do
   repeat an outstanding frame, not a new local request with the same id.
   """
 
-  alias Foreman.Connect.{Execution, MergeGate, RunLife, Wire}
+  alias Foreman.Connect.{Execution, MergeGate, RecordsGate, RunLife, Wire}
   alias Foreman.Runs
 
   @doc "Uses one caller-selected default factory and the records read from the run store."
@@ -205,9 +205,11 @@ defmodule Foreman.Connect do
         record =
           case payload.context do
             %{merge_target: target} -> MergeGate.asked(record, frame, target)
+            %{records_target: target} -> RecordsGate.asked(record, frame, target)
             _ -> record
           end
 
+        ask = if frame["content"]["records"] == true, do: Map.put(ask, "records", true), else: ask
         send_record(state, put_in(record["asks"][frame["ask"]], ask), next, frame)
 
       {_, [blocked_ask: nil]} ->
@@ -375,12 +377,18 @@ defmodule Foreman.Connect do
           record
           | "status" => Atom.to_string(next),
             "asks" => asks,
-            "outbox" => outbox,
-            "last_outcome" => outcome
+            "outbox" => outbox
         }
 
         updated =
-          updated |> MergeGate.answered(frame, state.factory) |> Execution.answer(ask, frame)
+          if ask["records"] == true do
+            RecordsGate.answered(updated, frame)
+          else
+            updated
+            |> Map.put("last_outcome", outcome)
+            |> MergeGate.answered(frame, state.factory)
+            |> Execution.answer(ask, frame)
+          end
 
         save(state, updated, [reply], [{:answer, frame}])
 
@@ -406,13 +414,31 @@ defmodule Foreman.Connect do
   end
 
   defp stopped(record, next),
-    do: MergeGate.stop(%{record | "status" => Atom.to_string(next), "asks" => %{}})
+    do:
+      record
+      |> Map.merge(%{"status" => Atom.to_string(next), "asks" => %{}})
+      |> RecordsGate.stop()
+      |> MergeGate.stop()
 
   defp discard(state, record, frame, reply, message) do
     save(state, record, [reply], [problem_effect(:out_of_date, message, frame: frame)])
   end
 
   defp refuse_outgoing(state, id, frame) do
+    case Enum.find_value(state.runs, fn {_, record} ->
+           if RecordsGate.waiting?(record, id), do: record
+         end) do
+      nil ->
+        refuse_other(state, id, frame)
+
+      record ->
+        save(state, RecordsGate.refused(record, frame), [], [
+          {:refusal, frame, %{"run" => record["run"]}}
+        ])
+    end
+  end
+
+  defp refuse_other(state, id, frame) do
     case {frame["code"], pending(state, id)} do
       {"unavailable", {_, sent}} ->
         {state, [], [{:refusal, frame, sent}]}

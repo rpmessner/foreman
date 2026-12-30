@@ -151,6 +151,14 @@ defmodule Foreman.Connect.RunLife do
   ignore(:recover_workspace, from: [:working, :waiting])
   invalid(:recover_workspace, from: :unseen)
 
+  def allowed_ask?(
+        record,
+        %{origin: :foreman, frame: %{"content" => %{"records" => true}}} = payload
+      ),
+      do:
+        match?(%{"phase" => "publishing"}, Foreman.Connect.RecordsGate.gate(record)) and
+          is_map(payload.context[:records_target])
+
   def allowed_ask?(_record, %{origin: :foreman}), do: true
 
   def allowed_ask?(_record, %{origin: :agent, frame: %{"kind" => kind}}),
@@ -158,6 +166,10 @@ defmodule Foreman.Connect.RunLife do
 
   def matching_answer?(record, %{frame: %{"ask" => id, "outcome" => outcome} = frame}) do
     case record["asks"][id] do
+      %{"kind" => "merge", "records" => true, "commit" => pin} ->
+        (outcome == "approved" and frame["commit"] == pin) or
+          outcome in ~w(out_of_date unanswered merged withdrawn)
+
       %{"kind" => "merge", "commit" => pin}
       when outcome in ~w(approved merged out_of_date unanswered) ->
         frame["commit"] == pin
@@ -185,7 +197,10 @@ defmodule Foreman.Connect.RunLife do
     do: outcome in ~w(stopped failed)
 
   def unapproved_merge?(record, %{frame: %{"outcome" => "merged"} = frame}) do
-    not Foreman.Connect.MergeGate.approved_finish?(record, frame["commit"])
+    records = Foreman.Connect.RecordsGate.gate(record)
+
+    (records != nil and records["phase"] != "complete") or
+      not Foreman.Connect.MergeGate.approved_finish?(record, frame["commit"])
   end
 
   def unapproved_merge?(_record, _payload), do: false
