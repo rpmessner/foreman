@@ -12,7 +12,7 @@ defmodule Foreman.Connect do
   repeat an outstanding frame, not a new local request with the same id.
   """
 
-  alias Foreman.Connect.{Execution, MergeGate, RecordsGate, RunLife, Wire}
+  alias Foreman.Connect.{Execution, MergeGate, QuietAgent, RecordsGate, RunLife, Wire}
   alias Foreman.Runs
 
   @doc "Uses one caller-selected default factory and the records read from the run store."
@@ -89,7 +89,7 @@ defmodule Foreman.Connect do
          {:ok, event} <- request_event(frame),
          nil <- pending(state, frame["id"]),
          {:ok, record} <- Map.fetch(state.runs, frame["run"]),
-         :ok <- authorize(record, origin, context) do
+         :ok <- authorize(record, origin, frame, context) do
       payload = %{
         frame: frame,
         origin: origin,
@@ -130,26 +130,31 @@ defmodule Foreman.Connect do
     end
   end
 
-  defp authorize(record, origin, context) do
+  defp authorize(record, origin, frame, context) do
     if record["status"] != "finished" and finish_pending?(record),
       do: :merge_pending,
-      else: authorize_worker(record, origin, context)
+      else: authorize_worker(record, origin, frame, context)
   end
 
   @doc false
   def finish_pending?(record), do: Enum.any?(record["outbox"], &(&1["type"] == "finish"))
 
-  defp authorize_worker(%{"execution" => _} = record, :agent, %{terminal_workspace: {terminal, _}}) do
+  defp authorize_worker(%{"execution" => _} = record, :agent, frame, %{
+         terminal_workspace: {terminal, _}
+       }) do
+    active? = Execution.active?(record, terminal)
+    quiet_abort? = frame["outcome"] == "stopped" and QuietAgent.can_abort?(record, terminal)
+
     cond do
-      not Execution.active?(record, terminal) -> :inactive_terminal
+      not (active? or quiet_abort?) -> :inactive_terminal
       record["merge"] -> :merge_pending
       Execution.blocking_notice?(record) -> :pending_notice
       true -> :ok
     end
   end
 
-  defp authorize_worker(%{"execution" => _}, :agent, _context), do: :inactive_terminal
-  defp authorize_worker(_record, _origin, _context), do: :ok
+  defp authorize_worker(%{"execution" => _}, :agent, _frame, _context), do: :inactive_terminal
+  defp authorize_worker(_record, _origin, _frame, _context), do: :ok
 
   defp request_event(%{"type" => "progress"}), do: {:ok, :progress}
   defp request_event(%{"type" => "ask"}), do: {:ok, :ask}
@@ -159,7 +164,7 @@ defmodule Foreman.Connect do
   defp send_event(state, record, event, payload) do
     case transition(record, event, payload) do
       {next, [record_stage: nil]} ->
-        record = %{record | "stage" => payload.frame["stage"]}
+        record = %{agent_progress(record, payload) | "stage" => payload.frame["stage"]}
 
         record =
           case payload.context do
@@ -207,6 +212,9 @@ defmodule Foreman.Connect do
             {kind, %{terminal_workspace: {terminal, _}}} when kind in ~w(question pictures) ->
               Map.put(ask, "terminal", terminal)
 
+            {"question", %{quiet_ask: {terminal, _}}} ->
+              Map.put(ask, "terminal", terminal)
+
             _ ->
               ask
           end
@@ -216,7 +224,8 @@ defmodule Foreman.Connect do
             %{merge_target: target} -> MergeGate.asked(record, frame, target)
             %{records_target: target} -> RecordsGate.asked(record, frame, target)
             %{closeout_report?: true} -> MergeGate.report_asked(record, frame["ask"])
-            _ -> record
+            %{quiet_ask: {terminal, attempt}} -> QuietAgent.track(record, terminal, attempt)
+            _ -> agent_progress(record, payload)
           end
 
         ask = if frame["content"]["records"] == true, do: Map.put(ask, "records", true), else: ask
@@ -293,6 +302,11 @@ defmodule Foreman.Connect do
         )
     end
   end
+
+  defp agent_progress(record, %{origin: :agent, context: %{terminal_workspace: {terminal, _}}}),
+    do: QuietAgent.track(record, terminal, nil)
+
+  defp agent_progress(record, _), do: record
 
   @doc false
   def workspace_recovery(record) do

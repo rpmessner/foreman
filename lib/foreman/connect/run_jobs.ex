@@ -4,11 +4,13 @@ defmodule Foreman.Connect.RunJobs do
   alias Foreman.{Connect, Runs}
 
   alias Foreman.Connect.{
+    Blueprint,
     Closeout,
     Execution,
     MergeGate,
     MergedWorkspace,
     PullRequest,
+    QuietAgent,
     Records,
     RecordsCheckout,
     RecordsGate,
@@ -38,7 +40,8 @@ defmodule Foreman.Connect.RunJobs do
       for {run, record} <- (state.conversation && state.conversation.runs) || %{},
           entries = agents_to_check(state, run, record),
           entries != [],
-          do: {run, Enum.map(entries, & &1["terminal"])}
+          do:
+            {run, record, Enum.map(entries, & &1["terminal"]), quiet_terminal(state, run, record)}
 
     case candidates do
       [] ->
@@ -50,14 +53,9 @@ defmodule Foreman.Connect.RunJobs do
 
         probe =
           spawn_monitor(fn ->
-            for {run, terminals} <- candidates, Process.alive?(session) do
-              case probe_run(state.runner, state.cwd, terminals) do
-                nil ->
-                  :ok
-
-                {result, terminal} ->
-                  send(session, {:agent_lookup, self(), run, terminal, result})
-              end
+            for {run, record, terminals, quiet} <- candidates, Process.alive?(session) do
+              {health, done} = probe_run(state.runner, state.cwd, terminals, quiet)
+              send(session, {:agent_lookup, self(), run, health, {record, quiet, done}})
             end
           end)
 
@@ -66,19 +64,34 @@ defmodule Foreman.Connect.RunJobs do
   end
 
   # A live sibling must not reset the warning while another lookup still times out.
-  defp probe_run(runner, cwd, terminals) do
-    Enum.reduce_while(terminals, nil, fn terminal, result ->
-      case {Runner.terminal_status(runner, cwd, terminal), result} do
-        {:ended, _} -> {:halt, {:ended, terminal}}
-        {:timeout, {:timeout, _}} -> {:cont, result}
-        {:timeout, _} -> {:cont, {:timeout, terminal}}
-        {:live, nil} -> {:cont, {:live, terminal}}
-        _ -> {:cont, result}
+  defp probe_run(runner, cwd, terminals, quiet) do
+    Enum.reduce_while(terminals, {nil, nil}, fn terminal, {health, done} ->
+      case Runner.agent_status(runner, cwd, terminal) do
+        :ended ->
+          {:halt, {{:ended, terminal}, nil}}
+
+        :timeout ->
+          warning = if match?({:timeout, _}, health), do: health, else: {:timeout, terminal}
+          {:cont, {warning, done}}
+
+        :live ->
+          {:cont, {health || {:live, terminal}, done}}
+
+        {:done, _, _} = status ->
+          {:cont, {health || {:live, terminal}, if(terminal == quiet, do: status, else: done)}}
+
+        :unknown ->
+          {:cont, {health, done}}
       end
     end)
   end
 
-  def agent_lookup(state, run, terminal, result) do
+  def agent_lookup(state, run, health, quiet) do
+    state = if health, do: agent_health(state, run, health), else: state
+    observe_quiet(state, run, quiet)
+  end
+
+  defp agent_health(state, run, {result, terminal}) do
     record = record(state, run)
 
     case Enum.find(agents_to_check(state, run, record), &(&1["terminal"] == terminal)) do
@@ -101,6 +114,58 @@ defmodule Foreman.Connect.RunJobs do
         fail_agent(state, run, reason)
     end
   end
+
+  defp quiet_terminal(state, run, record) do
+    if is_nil(state.jobs[run]), do: QuietAgent.candidate(record)
+  end
+
+  defp observe_quiet(state, run, {snapshot, terminal, {:done, _, _} = marker})
+       when is_binary(terminal) do
+    record = record(state, run)
+
+    if record == snapshot and quiet_terminal(state, run, record) == terminal do
+      now = System.monotonic_time(:millisecond)
+
+      case state.agent_quiet[run] do
+        {^terminal, ^marker, since} when now - since >= state.agent_quiet_after ->
+          dispatch_quiet(forget_quiet(state, run), run, record, terminal, marker)
+
+        {^terminal, ^marker, _since} ->
+          state
+
+        _ ->
+          put_in(state.agent_quiet[run], {terminal, marker, now})
+      end
+    else
+      forget_quiet(state, run)
+    end
+  end
+
+  defp observe_quiet(state, run, _sample), do: forget_quiet(state, run)
+
+  defp dispatch_quiet(state, run, record, terminal, marker) do
+    case QuietAgent.action(record) do
+      {:send, target, text, attempt} ->
+        previous = Execution.top(record)["quiet"]
+
+        case save(state, run, QuietAgent.track(record, terminal, attempt)) do
+          {:ok, state} ->
+            job(state, run, {:quiet_notice, terminal, attempt, previous}, fn ->
+              Runner.quiet_notice(state.runner, state.cwd, terminal, marker, target, text)
+            end)
+
+          {:error, reason} ->
+            Logger.warning("Could not save the quiet-agent notice for #{run}: #{inspect(reason)}")
+            state
+        end
+
+      {:ask, content, attempt} ->
+        frame = %{"type" => "ask", "kind" => "question", "run" => run, "content" => content}
+        merge_request(state, run, frame, %{quiet_ask: {terminal, attempt}})
+    end
+  end
+
+  defp forget_quiet(state, run), do: update_in(state.agent_quiet, &Map.delete(&1, run))
 
   # A root that called done has handed off to the merge gate. A retiring
   # child has handed off its result and is being ended by Foreman itself.
@@ -148,7 +213,7 @@ defmodule Foreman.Connect.RunJobs do
 
     Enum.reduce(writes, state, fn
       {:persist, %{"run" => run}}, state ->
-        reconcile(state, run)
+        state |> forget_quiet(run) |> reconcile(run)
 
       _, state ->
         state
@@ -273,7 +338,12 @@ defmodule Foreman.Connect.RunJobs do
     end
   end
 
-  defp settle(state, run, {:launch, offer}, {:ok, workspace, stage}) do
+  defp settle(
+         state,
+         run,
+         {:launch, offer},
+         {:ok, %{"terminals" => [terminal]} = workspace, stage}
+       ) do
     case record(state, run) do
       %{"status" => "offered"} ->
         frame = %{
@@ -283,7 +353,13 @@ defmodule Foreman.Connect.RunJobs do
           "note" => "Agent started."
         }
 
-        case Session.workspace_request(state, frame, %{started_workspace: workspace, offer: offer}) do
+        context = %{
+          started_workspace: workspace,
+          offer: offer,
+          observation: {:agent_started, Blueprint.root_worker(state.factory), terminal}
+        }
+
+        case Session.workspace_request(state, frame, context) do
           {state, :ok} -> state
           {state, {:error, _}} -> reconcile(state, run, "Could not record the started agent.")
         end
@@ -304,9 +380,16 @@ defmodule Foreman.Connect.RunJobs do
   defp settle(state, run, {:launch, _}, {:error, reason, :no_terminal}),
     do: reconcile(state, run, {reason, false})
 
-  defp settle(state, run, kind, {:ok, terminal}) when kind in [:launch_child, :attach_child],
-    do:
-      update_execution(state, run, &Execution.attached(&1, terminal), {:child_started, terminal})
+  defp settle(state, run, kind, {:ok, terminal}) when kind in [:launch_child, :attach_child] do
+    worker = Execution.top(record(state, run))["worker"]
+
+    update_execution(
+      state,
+      run,
+      &Execution.attached(&1, terminal),
+      {:agent_started, worker, terminal}
+    )
+  end
 
   defp settle(state, run, :find_child, {:ok, [terminal]}),
     do: settle(state, run, :attach_child, {:ok, terminal})
@@ -321,6 +404,22 @@ defmodule Foreman.Connect.RunJobs do
 
   defp settle(state, run, :end_child, :ok),
     do: update_execution(state, run, &Execution.returned/1)
+
+  defp settle(state, run, {:quiet_notice, terminal, attempt, previous}, :changed) do
+    record = record(state, run)
+
+    if match?(%{"terminal" => ^terminal, "quiet" => ^attempt}, Execution.top(record)),
+      do: update_execution(state, run, &QuietAgent.track(&1, terminal, previous)),
+      else: reconcile(state, run)
+  end
+
+  # No replay after an uncertain delivery: hc send has no idempotency key.
+  defp settle(state, run, {:quiet_notice, _, _, _}, result) do
+    if result != :ok,
+      do: Logger.warning("Quiet-agent notice for #{run} was not confirmed: #{inspect(result)}")
+
+    reconcile(state, run)
+  end
 
   defp settle(state, run, {:notice, id}, :ok),
     do: update_execution(state, run, &Execution.drop_notice(&1, id))
@@ -985,7 +1084,8 @@ defmodule Foreman.Connect.RunJobs do
 
   defp save(state, run, record) do
     with :ok <- Runs.put(state.folder, record) do
-      {:ok, put_in(state.conversation.runs[run], record)}
+      state = put_in(state.conversation.runs[run], record)
+      {:ok, forget_quiet(state, run)}
     end
   end
 end

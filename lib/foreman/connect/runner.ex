@@ -241,13 +241,42 @@ defmodule Foreman.Connect.Runner do
   end
 
   def terminal_status(opts, cwd, terminal) do
+    case agent_status(opts, cwd, terminal) do
+      {:done, _, _} -> :live
+      status -> status
+    end
+  end
+
+  def quiet_notice(opts, cwd, source, expected, target, text) do
+    if agent_status(opts, cwd, source) == expected,
+      do: result(run(opts, cwd, "hc", ["send", "--json", target, text])),
+      else: :changed
+  end
+
+  def agent_status(opts, cwd, terminal) do
     if local_terminal?(terminal) do
       case command(opts, cwd, "hc", ["get", "--json", terminal]) do
         {:ok, output} ->
           case JSON.decode(output) do
-            {:ok, %{"address" => ^terminal, "state" => "finished"}} -> :ended
-            {:ok, %{"address" => ^terminal, "state" => "live"}} -> :live
-            _ -> :unknown
+            {:ok, %{"address" => ^terminal, "state" => "finished"}} ->
+              :ended
+
+            {:ok,
+             %{
+               "address" => ^terminal,
+               "state" => "live",
+               "status" => %{"state" => "done"},
+               "turn" => turn,
+               "status_ms" => timestamp
+             }}
+            when is_integer(turn) and is_integer(timestamp) ->
+              {:done, turn, timestamp}
+
+            {:ok, %{"address" => ^terminal, "state" => "live"}} ->
+              :live
+
+            _ ->
+              :unknown
           end
 
         {:error, 3, output} ->
