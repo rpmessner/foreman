@@ -130,6 +130,9 @@ defmodule Foreman.Connect.Session do
   def handle_call({:permit_merge, run}, {pid, _}, state),
     do: RunJobs.permit_merge(state, run, pid)
 
+  def handle_call({:permit_records_merge, run}, {pid, _}, state),
+    do: RunJobs.permit_records_merge(state, run, pid)
+
   def handle_call({:root_done, terminal, summary, checks}, _from, %{phase: :ready} = state)
       when is_binary(summary) and summary != "" do
     with {:ok, %{"runner_root" => true, "run" => run}} <- terminal_run(state, terminal),
@@ -290,6 +293,9 @@ defmodule Foreman.Connect.Session do
 
   def handle_info({:retry_workspace, run, summary}, state),
     do: {:noreply, state |> RunJobs.retry(run, summary) |> track_retries()}
+
+  def handle_info({:records_timeout, run, ask}, state),
+    do: {:noreply, RunJobs.records_timeout(state, run, ask)}
 
   def handle_info(_message, state), do: {:noreply, state}
 
@@ -601,8 +607,9 @@ defmodule Foreman.Connect.Session do
     end
   end
 
-  defp workspace_frame(frame, id, %{merge_target: _}),
-    do: Map.merge(frame, %{"id" => id, "ask" => id})
+  defp workspace_frame(frame, id, context)
+       when is_map_key(context, :merge_target) or is_map_key(context, :records_target),
+       do: Map.merge(frame, %{"id" => id, "ask" => id})
 
   defp workspace_frame(frame, id, _context), do: Map.put(frame, "id", id)
 

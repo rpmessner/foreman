@@ -49,9 +49,7 @@ defmodule Foreman.Connect.Closeout do
   defp read_blob(_git, _entry), do: {:error, "#{@declaration} is not a regular file."}
 
   def install(opts, checkout, oid, command) do
-    git = git(opts, checkout)
-
-    with :ok <- advance(git, oid) do
+    with :ok <- advance(opts, checkout, oid, "install") do
       case Runner.shell(opts, checkout, command, @install_timeout) do
         :ok -> :ok
         {:error, reason} -> {:error, "Install #{reason}"}
@@ -59,9 +57,23 @@ defmodule Foreman.Connect.Closeout do
     end
   end
 
-  defp advance(git, oid) do
+  def ready_to_advance(opts, checkout, oid, purpose) do
+    git = git(opts, checkout)
+
     with {:ok, "refs/heads/main\n"} <- git.(["symbolic-ref", "--quiet", "HEAD"]),
-         {:ok, _} <- git.(["merge-base", "--is-ancestor", "HEAD", oid]),
+         {:ok, _} <- git.(["merge-base", "--is-ancestor", "HEAD", oid]) do
+      :ok
+    else
+      _ ->
+        {:error,
+         "Could not fast-forward for #{purpose}: the checkout must be on main at the target or an ancestor."}
+    end
+  end
+
+  def advance(opts, checkout, oid, purpose) do
+    git = git(opts, checkout)
+
+    with :ok <- ready_to_advance(opts, checkout, oid, purpose),
          {:ok, _} <-
            git.([
              "-c",
@@ -77,11 +89,10 @@ defmodule Foreman.Connect.Closeout do
       :ok
     else
       {:error, reason} ->
-        {:error, "Could not fast-forward the project checkout for install: #{reason}"}
+        {:error, "Could not fast-forward the project checkout for #{purpose}: #{reason}"}
 
       _ ->
-        {:error,
-         "Install requires the project checkout on main at the merged commit or an ancestor."}
+        {:error, "The project checkout did not reach the expected commit for #{purpose}."}
     end
   end
 

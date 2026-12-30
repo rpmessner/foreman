@@ -28,7 +28,10 @@ defmodule Foreman.ConnectRunnerTest do
   end
 
   defmodule LookupObserver do
-    def handle({:agent_lookup_timeout, _} = event, test, ticket), do: send(test, {event, ticket})
+    def handle({kind, _} = event, test, ticket)
+        when kind in [:agent_lookup_timeout, :records_problem],
+        do: send(test, {event, ticket})
+
     def handle(_event, _test, _ticket), do: :ok
   end
 
@@ -48,16 +51,27 @@ defmodule Foreman.ConnectRunnerTest do
 
         result = Foreman.Connect.RunnerCommands.System.run(limits, program, args, cwd)
 
-        if program == "sh" and opts[:hold_shell_result] do
-          send(test, {:shell_result, self(), result})
+        cond do
+          program == "sh" and opts[:hold_shell_result] ->
+            send(test, {:shell_result, self(), result})
 
-          receive do
-            :release_shell_result -> result
-          after
-            5_000 -> result
-          end
-        else
-          result
+            receive do
+              :release_shell_result -> result
+            after
+              5_000 -> result
+            end
+
+          (program == "git" and opts[:hold_git]) && opts[:hold_git].(args, cwd) ->
+            send(test, {:held_git, self(), args, result})
+
+            receive do
+              :release_git_result -> result
+            after
+              5_000 -> result
+            end
+
+          true ->
+            result
         end
       else
         run(test, program, args, cwd)
@@ -344,7 +358,7 @@ defmodule Foreman.ConnectRunnerTest do
 
   @tag :tmp_dir
   test "only checks that pass at the current pull head can appear on its ask", %{tmp_dir: dir} do
-    {session, peer, path, branch, pin} = real_merge(dir)
+    {session, peer, path, branch, pin} = real_merge(dir, docket_uba_11: true)
     evidence = Path.join(dir, "checked")
     check = "git rev-parse HEAD >> '#{evidence}'; test -f ready"
 
@@ -370,7 +384,7 @@ defmodule Foreman.ConnectRunnerTest do
        %{tmp_dir: dir} do
     evidence = Path.join(dir, "installed")
     command = "git rev-parse HEAD >> '#{evidence}'"
-    {session, peer, path, branch, pin} = real_merge(dir)
+    {session, peer, path, branch, pin} = real_merge(dir, docket_uba_11: true)
     merged = verify_declared_merge(session, peer, dir, path, branch, pin, command)
 
     assert_receive {:frame, ^peer,
@@ -386,6 +400,312 @@ defmodule Foreman.ConnectRunnerTest do
     assert git!(dir, ["rev-parse", "HEAD"]) == merged
     kill(dir, "t123")
     await(fn -> not File.exists?(path) end)
+  end
+
+  @tag :tmp_dir
+  test "a verified work merge publishes the run's records and idle records before finish", %{
+    tmp_dir: dir
+  } do
+    {session, peer, path, branch, work_pin} = real_merge(dir, docket_uba_11: true)
+    File.write!(Path.join(dir, "tickets/test-1.md"), "run record\r\n")
+    File.write!(Path.join(dir, "tickets/other.md"), "idle update\n")
+    put_record(dir, "tickets/busy.md", "busy ticket\n")
+    put_record(dir, "builds/busy/deep/results.json", "busy build\n")
+    put_record(dir, "builds/test-1/gate-results.json", <<255, 0, 13, 10>>)
+    put_record(dir, "builds/test-1/ignored.txt", "ignored bytes")
+    File.write!(Path.join(dir, ".git/info/exclude"), "/builds/test-1/ignored.txt\n", [:append])
+    put_record(dir, "outside.md", "outside records scope")
+    {work_ask, work_merge} = declared_merge(session, peer, dir, path, branch, work_pin, nil)
+    start_other_build(session, peer, dir)
+    verified_pull(session, peer, path, branch, work_pin, work_ask, work_merge)
+
+    records_branch = "chore/test-1-records"
+    forge = Path.join(dir <> "-worktrees", "forge")
+
+    assert_receive {:command, job, "gh", ["pr", "list" | rest], records_tree}, 1_000
+    assert option(rest, "--head") == records_branch
+    records_pin = git!(forge, ["rev-parse", records_branch])
+    assert git!(forge, ["show", "#{records_pin}:tickets/test-1.md"]) == "run record"
+    assert git!(forge, ["show", "#{records_pin}:tickets/other.md"]) == "idle update"
+
+    assert git!(forge, ["diff", "--name-only", work_merge, records_pin]) ==
+             "builds/test-1/gate-results.json\ntickets/other.md\ntickets/test-1.md"
+
+    assert System.cmd("git", ["show", "#{records_pin}:builds/test-1/gate-results.json"],
+             cd: forge
+           ) ==
+             {<<255, 0, 13, 10>>, 0}
+
+    reply(job, {:ok, "[]"})
+
+    assert_receive {:command, job, "gh", ["pr", "create" | _], ^records_tree}, 1_000
+    reply(job, {:ok, "https://github.com/acme/app/pull/8\n"})
+
+    records_pull = %{
+      pull(records_branch, records_pin)
+      | "number" => 8,
+        "url" => "https://github.com/acme/app/pull/8"
+    }
+
+    records_list(records_tree, records_branch, [records_pull])
+    ask = records_ask(peer, records_pin)
+
+    answer_merge(session, peer, ask, "approved", commit: records_pin, id: "d-records-answer")
+    records_view(dir, records_pull)
+    assert_receive {:command, job, "gh", ["api" | args], ^dir}, 1_000
+    assert "sha=#{records_pin}" in args
+    refute "sha=#{work_pin}" in args
+    git!(forge, ["merge", "--no-ff", "--no-edit", records_branch])
+    merged = git!(forge, ["rev-parse", "HEAD"])
+    reply(job, {:ok, ""})
+    records_view(dir, %{records_pull | "state" => "MERGED", "mergeCommit" => %{"oid" => merged}})
+
+    assert_receive {:frame, ^peer,
+                    %{"type" => "finish", "outcome" => "merged", "commit" => ^work_pin}},
+                   1_000
+
+    assert git!(dir, ["rev-parse", "HEAD"]) == merged
+    assert File.read!(Path.join(dir, "tickets/test-1.md")) == "run record\r\n"
+    assert File.read!(Path.join(dir, "tickets/other.md")) == "idle update\n"
+    assert File.read!(Path.join(dir, "tickets/busy.md")) == "busy ticket\n"
+    assert File.read!(Path.join(dir, "builds/busy/deep/results.json")) == "busy build\n"
+    assert File.read!(Path.join(dir, "builds/test-1/ignored.txt")) == "ignored bytes"
+    assert File.read!(Path.join(dir, "outside.md")) == "outside records scope"
+    assert git!(forge, ["branch", "--list", records_branch]) == ""
+    refute File.exists?(records_tree)
+    kill(dir, "t123")
+    await(fn -> saved(dir)["workspace"]["terminals"] == [] end)
+  end
+
+  @tag :tmp_dir
+  test "no eligible records means no records PR, ask, or checkout update", %{tmp_dir: dir} do
+    {session, peer, path, branch, pin} = real_merge(dir, docket_uba_11: true)
+    base = git!(dir, ["rev-parse", "HEAD"])
+    put_record(dir, "other.md", "not a record")
+    verify_declared_merge(session, peer, dir, path, branch, pin, nil)
+
+    assert_receive {:frame, ^peer,
+                    %{"type" => "finish", "outcome" => "merged", "commit" => ^pin}},
+                   1_000
+
+    refute_received {:command, _, "gh", ["pr", "create" | _], _}
+    refute_received {:frame, ^peer, %{"type" => "ask"}}
+    assert git!(dir, ["rev-parse", "HEAD"]) == base
+    kill(dir, "t123")
+    await(fn -> saved(dir)["workspace"]["terminals"] == [] end)
+  end
+
+  for response <- ~w(unanswered out_of_date refusal) do
+    @tag :tmp_dir
+    test "#{response} records close without returning to build, then install and finish", %{
+      tmp_dir: dir
+    } do
+      reject_records(dir, unquote(response))
+    end
+  end
+
+  defp reject_records(dir, response) do
+    command = "touch installed"
+    {session, peer, path, branch, pin} = real_merge(dir, docket_uba_11: true)
+    put_record(dir, "tickets/test-1.md", "still local")
+    merged = verify_declared_merge(session, peer, dir, path, branch, pin, command)
+    {tree, forge, pull} = open_records(dir)
+    ask = records_ask(peer, pull["headRefOid"])
+
+    case response do
+      "refusal" ->
+        incoming(session, peer, %{"type" => "ack", "id" => ask})
+
+        incoming(session, peer, %{
+          "type" => "refusal",
+          "id" => ask,
+          "code" => "unavailable",
+          "message" => "Docket cannot verify the records pull request."
+        })
+
+      "out_of_date" ->
+        answer_merge(session, peer, ask, response, commit: @pin, id: "d-records-answer")
+
+      "unanswered" ->
+        answer_merge(session, peer, ask, response,
+          commit: pull["headRefOid"],
+          id: "d-records-answer"
+        )
+    end
+
+    records_view(dir, pull)
+
+    assert_receive {:command, job, "gh", ["pr", "close", "8", "--repo", "github.com/acme/app"],
+                    ^dir},
+                   1_000
+
+    reply(job, {:ok, ""})
+
+    assert_receive {:frame, ^peer,
+                    %{
+                      "type" => "finish",
+                      "outcome" => "merged",
+                      "commit" => ^pin,
+                      "after_merge" => [^command]
+                    }},
+                   1_000
+
+    refute_received {:frame, ^peer, %{"type" => "progress"}}
+    refute_received {:command, _, "hc", ["run" | _], _}
+    refute_received {:command, _, "gh", ["api" | _], _}
+    assert File.exists?(Path.join(dir, "installed"))
+    assert File.read!(Path.join(dir, "tickets/test-1.md")) == "still local"
+    assert git!(dir, ["rev-parse", "HEAD"]) == merged
+    assert git!(forge, ["branch", "--list", "chore/test-1-records"]) == ""
+    refute File.exists?(tree)
+    kill(dir, "t123")
+    await(fn -> saved(dir)["workspace"]["terminals"] == [] end)
+  end
+
+  @tag :tmp_dir
+  test "records edited after snapshot keep their exact bytes when fast-forward is blocked", %{
+    tmp_dir: dir
+  } do
+    {session, peer, path, branch, pin} =
+      real_merge(dir, docket_uba_11: true, handler: {LookupObserver, self()})
+
+    command = "touch installed"
+    put_record(dir, "tickets/other.md", "snapshot")
+    put_record(dir, "tickets/test-1.md", "first draft")
+    work_merge = verify_declared_merge(session, peer, dir, path, branch, pin, command)
+    {_tree, forge, pull} = open_records(dir)
+    ask = records_ask(peer, pull["headRefOid"])
+    new_bytes = "docket wrote these later\r\n"
+    put_record(dir, "tickets/test-1.md", new_bytes)
+    # Git would consider this clean and would overwrite it during an ordinary fast-forward.
+    put_record(dir, "tickets/other.md", "committed ticket\n")
+
+    answer_merge(session, peer, ask, "approved",
+      commit: pull["headRefOid"],
+      id: "d-records-answer"
+    )
+
+    records_view(dir, pull)
+    assert_receive {:command, job, "gh", ["api" | _], ^dir}, 1_000
+    git!(forge, ["merge", "--no-ff", "--no-edit", "chore/test-1-records"])
+    record_merge = git!(forge, ["rev-parse", "HEAD"])
+    reply(job, {:ok, ""})
+    records_view(dir, %{pull | "state" => "MERGED", "mergeCommit" => %{"oid" => record_merge}})
+    assert_receive {{:records_problem, reason}, "test-1"}, 1_000
+    assert reason =~ "Could not fast-forward"
+
+    assert_receive {:frame, ^peer,
+                    %{
+                      "type" => "finish",
+                      "outcome" => "merged",
+                      "commit" => ^pin,
+                      "after_merge" => [^command]
+                    }},
+                   1_000
+
+    assert git!(dir, ["rev-parse", "HEAD"]) == work_merge
+    assert File.exists?(Path.join(dir, "installed"))
+    assert File.read!(Path.join(dir, "tickets/test-1.md")) == new_bytes
+    assert File.read!(Path.join(dir, "tickets/other.md")) == "committed ticket\n"
+    assert reason =~ "tickets/other.md"
+    assert reason =~ "tickets/test-1.md"
+    assert git!(forge, ["show", "HEAD:tickets/other.md"]) == "snapshot"
+    kill(dir, "t123")
+    await(fn -> saved(dir)["workspace"]["terminals"] == [] end)
+  end
+
+  @tag :tmp_dir
+  test "records resume across the snapshot, push, PR, ask, merge dispatch, fast-forward and cleanup",
+       %{tmp_dir: dir} do
+    hold = fn args, cwd ->
+      (String.starts_with?(Path.basename(cwd), "records-") and
+         Enum.any?(args, &(&1 in ~w(commit push)))) or
+        "--ff-only" in args or
+        ("worktree" in args and "remove" in args and
+           Enum.any?(args, &String.contains?(&1, "/records-")))
+    end
+
+    opts = [real_git: true, docket_uba_11: true, hold_git: hold]
+    {session, peer, path, branch, work_pin} = real_merge(dir, opts)
+    put_record(dir, "tickets/test-1.md", "record bytes")
+    verify_declared_merge(session, peer, dir, path, branch, work_pin, nil)
+    {session, _} = restart_after_git(session, dir, opts, "commit")
+
+    assert_receive {:held_git, worker, push_args, {:ok, _}}, 1_000
+    assert "push" in push_args
+    crash(session)
+    send(worker, :release_git_result)
+    assert_receive {:command, old_job, "gh", ["pr", "list" | _], tree}, 1_000
+    reply(old_job, {:error, 1, "Client exited before opening the PR"})
+
+    {session, _} = start_runner(dir, opts)
+    records_branch = "chore/test-1-records"
+    forge = Path.join(dir <> "-worktrees", "forge")
+    record_pin = git!(forge, ["rev-parse", records_branch])
+    pull = records_pull(record_pin)
+    records_list(tree, records_branch, [])
+    assert_receive {:command, creator, "gh", ["pr", "create" | _], ^tree}, 1_000
+    crash(session)
+    reply(creator, {:ok, pull["url"]})
+    records_list(tree, records_branch, [pull])
+
+    {session, peer} = start_runner(dir, opts)
+    records_list(tree, records_branch, [pull])
+    ask = records_ask(peer, record_pin)
+    crash(session)
+    {session, peer} = start_runner(dir, opts)
+    assert records_ask(peer, record_pin) == ask
+    answer_merge(session, peer, ask, "approved", commit: record_pin, id: "d-records-answer")
+    assert_receive {:command, reader, "gh", ["pr", "view", "8" | _], ^dir}, 1_000
+
+    assert {:error, %{code: :not_allowed}} =
+             Session.request(
+               session,
+               {:send, :foreman,
+                %{
+                  "type" => "finish",
+                  "run" => "run-1",
+                  "outcome" => "merged",
+                  "commit" => record_pin,
+                  "summary" => "Wrong pin"
+                }}
+             )
+
+    assert Foreman.Connect.MergeGate.dispatch(saved(dir)) == {:error, :not_approved}
+    crash(session)
+    reply(reader, {:error, 1, "Client exited before dispatch"})
+
+    {session, _} = start_runner(dir, opts)
+    records_view(dir, pull)
+    assert_receive {:command, merger, "gh", ["api" | args], ^dir}, 1_000
+    assert "repos/acme/app/pulls/8/merge" in args
+    assert "sha=#{record_pin}" in args
+    refute "sha=#{work_pin}" in args
+    git!(forge, ["merge", "--no-ff", "--no-edit", records_branch])
+    merged = git!(forge, ["rev-parse", "HEAD"])
+    pull = %{pull | "state" => "MERGED", "mergeCommit" => %{"oid" => merged}}
+    crash(session)
+    reply(merger, {:ok, ""})
+    records_view(dir, pull)
+
+    {session, _} = start_runner(dir, opts)
+    records_view(dir, pull)
+    {session, _} = restart_after_git(session, dir, opts, "--ff-only")
+    {_, peer} = restart_after_git(session, dir, opts, "remove")
+
+    assert_receive {:frame, ^peer,
+                    %{"type" => "finish", "commit" => ^work_pin, "outcome" => "merged"}},
+                   1_000
+
+    assert git!(dir, ["rev-parse", "HEAD"]) == merged
+    refute File.exists?(tree)
+    assert git!(forge, ["branch", "--list", records_branch]) == ""
+    refute_received {:held_git, _, _, _}
+    refute_received {:command, _, "gh", ["pr", "create" | _], _}
+    refute_received {:command, _, "gh", ["api" | _], _}
+    refute_received {:frame, _, %{"type" => "ask"}}
+    kill(dir, "t123")
+    await(fn -> saved(dir)["workspace"]["terminals"] == [] end)
   end
 
   @tag :tmp_dir
@@ -455,16 +775,12 @@ defmodule Foreman.ConnectRunnerTest do
     merged = verify_declared_merge(session, peer, dir, path, branch, pin, command)
 
     assert_receive {:frame, ^peer,
-                    %{
-                      "type" => "finish",
-                      "outcome" => "merged",
-                      "commit" => ^pin,
-                      "after_merge" => [^command]
-                    }},
+                    %{"type" => "finish", "outcome" => "merged", "commit" => ^pin} = finish},
                    1_000
 
     assert git!(dir, ["rev-parse", "HEAD"]) == merged
     assert File.exists?(Path.join(dir, "installed"))
+    refute Map.has_key?(finish, "after_merge")
     assert File.read!(ticket) == ticket_text
     assert File.read!(build) == build_text
     kill(dir, "t123")
@@ -540,7 +856,7 @@ defmodule Foreman.ConnectRunnerTest do
   } do
     output =
       ExUnit.CaptureIO.capture_io(fn ->
-        opts = [real_git: true, handler: {Foreman.RunConsole, nil}]
+        opts = [real_git: true, docket_uba_11: true, handler: {Foreman.RunConsole, nil}]
         {session, peer, path, branch, pin} = real_merge(dir, opts)
         command = "echo once >> installed"
         verify_declared_merge(session, peer, dir, path, branch, pin, command)
@@ -1752,6 +2068,102 @@ defmodule Foreman.ConnectRunnerTest do
     reply(worker, {:ok, JSON.encode!(pulls)})
   end
 
+  defp restart_after_git(session, dir, opts, expected) do
+    assert_receive {:held_git, worker, args, {:ok, _}}, 1_000
+    assert expected in args
+    crash(session)
+    send(worker, :release_git_result)
+    start_runner(dir, opts)
+  end
+
+  defp put_record(checkout, path, bytes) do
+    file = Path.join(checkout, path)
+    File.mkdir_p!(Path.dirname(file))
+    File.write!(file, bytes)
+  end
+
+  defp start_other_build(session, peer, dir) do
+    incoming(session, peer, %{
+      "type" => "start",
+      "id" => "d-other",
+      "run" => "run-2",
+      "ticket" => "busy",
+      "title" => "Busy",
+      "body" => "",
+      "checkout" => dir,
+      "project" => "acme/app",
+      "base_commit" => @pin
+    })
+
+    assert_receive {:frame, ^peer, %{"type" => "ack", "id" => "d-other"}}
+    {worker, args} = launch_command()
+    reply(worker, live_terminal(args, "t456"))
+    assert_receive {:frame, ^peer, %{"type" => "progress", "run" => "run-2"}}, 1_000
+  end
+
+  defp open_records(dir) do
+    branch = "chore/test-1-records"
+    forge = Path.join(dir <> "-worktrees", "forge")
+    assert_receive {:command, job, "gh", ["pr", "list" | rest], tree}, 1_000
+    assert option(rest, "--head") == branch
+    pin = git!(forge, ["rev-parse", branch])
+    reply(job, {:ok, "[]"})
+    assert_receive {:command, job, "gh", ["pr", "create" | _], ^tree}, 1_000
+    reply(job, {:ok, "https://github.com/acme/app/pull/8\n"})
+    pull = records_pull(pin)
+    records_list(tree, branch, [pull])
+    {tree, forge, pull}
+  end
+
+  defp records_pull(pin),
+    do: %{
+      pull("chore/test-1-records", pin)
+      | "number" => 8,
+        "url" => "https://github.com/acme/app/pull/8"
+    }
+
+  defp records_list(path, branch, pulls) do
+    assert_receive {:command, worker, "gh",
+                    [
+                      "pr",
+                      "list",
+                      "--repo",
+                      "github.com/acme/app",
+                      "--state",
+                      "all",
+                      "--head",
+                      ^branch | _
+                    ], ^path},
+                   1_000
+
+    reply(worker, {:ok, JSON.encode!(pulls)})
+  end
+
+  defp records_ask(peer, pin) do
+    assert_receive {:frame, ^peer,
+                    %{
+                      "type" => "ask",
+                      "kind" => "merge",
+                      "ask" => ask,
+                      "content" => %{
+                        "pull" => "https://github.com/acme/app/pull/8",
+                        "commit" => ^pin,
+                        "records" => true
+                      }
+                    }},
+                   1_000
+
+    ask
+  end
+
+  defp records_view(path, entry) do
+    assert_receive {:command, worker, "gh",
+                    ["pr", "view", "8", "--repo", "github.com/acme/app", "--json", _], ^path},
+                   1_000
+
+    reply(worker, {:ok, JSON.encode!(entry)})
+  end
+
   defp local_head(path, branch, pin) do
     assert_receive {:command, worker, "git", ["symbolic-ref", "--quiet", "HEAD"], ^path}
     reply(worker, {:ok, "refs/heads/#{branch}\n"})
@@ -1978,7 +2390,8 @@ defmodule Foreman.ConnectRunnerTest do
         handler: Keyword.get(opts, :handler),
         runner: [
           commands: {Commands, if(opts[:real_git], do: {self(), dir, opts}, else: self())},
-          agent_args: Keyword.get(opts, :agent_args, %{})
+          agent_args: Keyword.get(opts, :agent_args, %{}),
+          docket_uba_11: Keyword.get(opts, :docket_uba_11, false)
         ]
       )
 

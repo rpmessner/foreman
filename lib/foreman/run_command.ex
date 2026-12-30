@@ -62,7 +62,8 @@ defmodule Foreman.RunCommand do
        %{
          factory: Path.expand(settings["factory"]),
          runs: Path.expand(settings["runs"]),
-         agent_args: Map.get(settings, "agent_args", %{})
+         agent_args: Map.get(settings, "agent_args", %{}),
+         docket_uba_11: Map.get(settings, "docket_uba_11", false)
        }}
     end
   end
@@ -80,7 +81,9 @@ defmodule Foreman.RunCommand do
             {:error, sentence} -> {:error, "#{file}: #{sentence}"}
           end
         else
-          _ -> {:error, "#{file}: use a JSON object with absolute paths for factory and runs."}
+          _ ->
+            {:error,
+             "#{file}: use a JSON object with absolute paths for factory and runs and a boolean docket_uba_11."}
         end
 
       {:error, :enoent} ->
@@ -94,6 +97,7 @@ defmodule Foreman.RunCommand do
   defp valid_setting?({key, <<"/", _::binary>> = path}) when key in ~w(factory runs),
     do: not String.contains?(path, <<0>>)
 
+  defp valid_setting?({"docket_uba_11", enabled}), do: is_boolean(enabled)
   defp valid_setting?(_), do: false
 
   defp validate_agent_args(args) do
@@ -155,8 +159,8 @@ defmodule Foreman.RunCommand do
     end
   end
 
-  defp runner_options(agent_args) do
-    opts = [agent_args: agent_args]
+  defp runner_options(settings) do
+    opts = [agent_args: settings.agent_args, docket_uba_11: settings.docket_uba_11]
 
     case System.get_env("RELEASE_ROOT") do
       nil -> opts
@@ -164,7 +168,7 @@ defmodule Foreman.RunCommand do
     end
   end
 
-  defp run(%{runs: folder, agent_args: agent_args}, factory) do
+  defp run(%{runs: folder} = settings, factory) do
     session = __MODULE__.Session
 
     children = [
@@ -174,7 +178,7 @@ defmodule Foreman.RunCommand do
        runs_folder: folder,
        factory: factory,
        cwd: File.cwd!(),
-       runner: runner_options(agent_args),
+       runner: runner_options(settings),
        handler: {RunConsole, nil}},
       Supervisor.child_spec({Local, session: session, singleton: true}, restart: :permanent)
     ]

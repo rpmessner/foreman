@@ -483,7 +483,7 @@ defmodule Foreman.Connect.Runner do
     end
   end
 
-  defp command(opts, cwd, program, args) do
+  def command(opts, cwd, program, args) do
     {module, arg} = Keyword.get(opts, :commands, {RunnerCommands.System, nil})
     module.run(arg, program, args, cwd)
   end

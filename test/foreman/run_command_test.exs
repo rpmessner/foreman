@@ -25,7 +25,8 @@ defmodule Foreman.RunCommandTest do
               %{
                 factory: Path.join(home, "dev/utils/skills/factory"),
                 runs: Path.join(home, ".local/state/foreman-run/runs"),
-                agent_args: %{}
+                agent_args: %{},
+                docket_uba_11: false
               }}
   end
 
@@ -44,7 +45,8 @@ defmodule Foreman.RunCommandTest do
               %{
                 factory: "/chosen/factory",
                 runs: Path.join(state, "foreman-run/runs"),
-                agent_args: %{}
+                agent_args: %{},
+                docket_uba_11: false
               }}
 
     File.write!(file, JSON.encode!(%{"runs" => "/chosen/runs"}))
@@ -54,13 +56,23 @@ defmodule Foreman.RunCommandTest do
               %{
                 factory: Path.join(home, "dev/utils/skills/factory"),
                 runs: "/chosen/runs",
-                agent_args: %{}
+                agent_args: %{},
+                docket_uba_11: false
               }}
 
     File.write!(file, ~s({"runs":"relative"}))
 
-    assert {:error, "#{file}: use a JSON object with absolute paths for factory and runs."} ==
-             RunCommand.settings(home, env)
+    assert {:error, sentence} = RunCommand.settings(home, env)
+    assert sentence =~ "#{file}: use a JSON object with absolute paths for factory and runs"
+  end
+
+  test "docket-uba.11 wire fields require an explicit boolean opt-in", %{home: home} do
+    env = %{"XDG_CONFIG_HOME" => Path.join(home, "config")}
+    configure(home, "/unused", %{"docket_uba_11" => true})
+    assert {:ok, %{docket_uba_11: true}} = RunCommand.settings(home, env)
+    configure(home, "/unused", %{"docket_uba_11" => "true"})
+    assert {:error, sentence} = RunCommand.settings(home, env)
+    assert sentence =~ "boolean docket_uba_11"
   end
 
   test "a malformed agent_args setting is refused at startup", %{home: home} do

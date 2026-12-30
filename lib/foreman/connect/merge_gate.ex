@@ -1,7 +1,7 @@
 defmodule Foreman.Connect.MergeGate do
   @moduledoc false
 
-  alias Foreman.Connect.{Blueprint, Execution, MergeLife, PullRequest}
+  alias Foreman.Connect.{Blueprint, Execution, MergeLife, PullRequest, RecordsGate}
 
   def begin(record, factory, terminal, id, summary, checks) do
     cond do
@@ -196,9 +196,14 @@ defmodule Foreman.Connect.MergeGate do
           valid_pin?(gate) and approved?(record)
 
         {phase, status}
-        when phase in ~w(verified installing closing) and status in ~w(working stopping) ->
-          PullRequest.valid_oid?(gate["pin"]) and PullRequest.valid_oid?(gate["merge_commit"]) and
-            approved_finish?(record, gate["pin"]) and valid_closeout?(phase, gate)
+        when phase in ~w(verified installing closing) and status in ~w(working waiting stopping) ->
+          records = gate["records"]
+
+          (status != "waiting" or (phase == "verified" and records["phase"] == "waiting")) and
+            (phase == "verified" or is_nil(records) or records["phase"] == "complete") and
+            RecordsGate.valid?(records, record) and PullRequest.valid_oid?(gate["pin"]) and
+            PullRequest.valid_oid?(gate["merge_commit"]) and approved_finish?(record, gate["pin"]) and
+            valid_closeout?(phase, Map.delete(gate, "records"))
 
         _ ->
           false

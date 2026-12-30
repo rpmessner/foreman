@@ -9,6 +9,9 @@ defmodule Foreman.Connect.RunJobs do
     MergeGate,
     MergedWorkspace,
     PullRequest,
+    Records,
+    RecordsCheckout,
+    RecordsGate,
     Runner,
     Session
   }
@@ -177,6 +180,33 @@ defmodule Foreman.Connect.RunJobs do
     end
   end
 
+  def permit_records_merge(state, run, pid) do
+    with :ready <- state.phase,
+         {^pid, _, {:records, :merge}} <- state.jobs[run],
+         record <- record(state, run),
+         :merge <- RecordsGate.effect(record),
+         false <- records_busy?(state, run),
+         {:ok, state} <- save(state, run, RecordsGate.dispatch(record)) do
+      {:reply, :ok, state}
+    else
+      true -> {:reply, {:error, "A snapshotted ticket now has an open build."}, state}
+      _ -> {:reply, {:error, "Could not save the records merge dispatch."}, state}
+    end
+  end
+
+  def records_timeout(state, run, ask) do
+    record = record(state, run)
+
+    case RecordsGate.expired(record, ask) do
+      ^record ->
+        schedule_records_timeout(record)
+        state
+
+      next ->
+        update_execution(state, run, fn _ -> next end)
+    end
+  end
+
   def result(state, run, pid, result) do
     case state.jobs[run] do
       {^pid, ref, kind} ->
@@ -298,13 +328,24 @@ defmodule Foreman.Connect.RunJobs do
 
   defp settle(state, run, :merge_gate, result), do: settle_merge(state, run, result)
 
+  defp settle(state, run, {:records, action}, result) do
+    record = record(state, run)
+    effect = RecordsGate.effect(record)
+
+    if effect == action or (action == :merge and effect == :verify) do
+      settle_records(state, run, record, action, effect, result)
+    else
+      reconcile(state, run)
+    end
+  end
+
   defp settle(state, run, :prepare_closeout, {:ok, nil}),
     do: closeout_result(state, run, %{"outcome" => "merged"})
 
   defp settle(state, run, :prepare_closeout, {:ok, command}) do
     record = record(state, run)
     checkout = Path.expand(record["execution"]["offer"]["checkout"])
-    oid = record["merge"]["merge_commit"]
+    oid = RecordsGate.gate(record)["advanced"] || record["merge"]["merge_commit"]
     session = self()
 
     case save(state, run, MergeGate.installing(record, command)) do
@@ -326,14 +367,77 @@ defmodule Foreman.Connect.RunJobs do
     end
   end
 
-  defp settle(state, run, {:install, command}, :ok),
-    do: closeout_result(state, run, %{"outcome" => "merged", "after_merge" => [command]})
+  defp settle(state, run, {:install, command}, :ok) do
+    result = %{"outcome" => "merged"}
+    result = if uba_11?(state), do: Map.put(result, "after_merge", [command]), else: result
+    closeout_result(state, run, result)
+  end
 
   defp settle(state, run, kind, {:error, reason})
        when kind == :prepare_closeout or elem(kind, 0) == :install,
        do: closeout_failed(state, run, reason)
 
   defp settle(state, run, _job, {:error, reason}), do: reconcile(state, run, reason)
+
+  defp settle_records(state, run, _record, :snapshot, _, {:ok, pin, paths}) do
+    owners = paths |> Enum.map(&Records.owner/1) |> Enum.reject(&is_nil/1) |> Enum.uniq()
+    excluded = open_tickets(state, run)
+
+    update_execution(state, run, fn record ->
+      if Enum.any?(owners, &(&1 in excluded)),
+        do: RecordsGate.clean(record, "A snapshotted ticket now has an open build."),
+        else: RecordsGate.snapshot_saved(record, pin, owners)
+    end)
+  end
+
+  defp settle_records(state, run, _, :snapshot, _, :empty),
+    do: update_execution(state, run, &RecordsGate.clean/1)
+
+  defp settle_records(state, run, _, :publish, _, {:ok, target}) do
+    if records_busy?(state, run) do
+      update_execution(
+        state,
+        run,
+        &RecordsGate.clean(&1, "A snapshotted ticket now has an open build.")
+      )
+    else
+      content = %{"pull" => target["url"], "commit" => target["commit"], "records" => true}
+      frame = %{"type" => "ask", "kind" => "merge", "run" => run, "content" => content}
+      merge_request(state, run, frame, %{records_target: target})
+    end
+  end
+
+  defp settle_records(state, run, _, action, _, {:merged, _, oid})
+       when action in [:merge, :verify],
+       do: update_execution(state, run, &RecordsGate.verified(&1, oid))
+
+  defp settle_records(state, run, _, :merge, :verify, _), do: reconcile(state, run)
+
+  defp settle_records(state, run, _, :sync, _, result),
+    do: update_execution(state, run, &RecordsGate.synced(&1, result))
+
+  defp settle_records(state, run, record, :cleanup, _, problems) do
+    gate = RecordsGate.gate(record)
+    problems = if is_list(problems), do: problems, else: [inspect(problems)]
+    notes = Enum.reject([gate["reason"] | problems], &is_nil/1)
+
+    observation =
+      cond do
+        notes != [] -> {:records_problem, Enum.join(notes, " ")}
+        gate["merged"] -> {:records_saved, gate["merged"]}
+        true -> nil
+      end
+
+    update_execution(state, run, &RecordsGate.complete/1, observation)
+  end
+
+  defp settle_records(state, run, _, _, _, {:error, reason}),
+    do: update_execution(state, run, &RecordsGate.clean(&1, reason_text(reason)))
+
+  defp reason_text(reason) when is_binary(reason),
+    do: if(String.valid?(reason), do: reason, else: inspect(reason))
+
+  defp reason_text(reason), do: inspect(reason)
 
   defp settle_merge(state, run, result) do
     case record(state, run) do
@@ -375,7 +479,10 @@ defmodule Foreman.Connect.RunJobs do
 
   defp ask_merge(state, run, target, checks) do
     content = %{"pull" => target["url"], "commit" => target["commit"]}
-    content = if checks == [], do: content, else: Map.put(content, "checks", checks)
+
+    content =
+      if checks != [] and uba_11?(state), do: Map.put(content, "checks", checks), else: content
+
     frame = %{"type" => "ask", "kind" => "merge", "run" => run, "content" => content}
 
     merge_request(state, run, frame, %{merge_target: target})
@@ -450,12 +557,99 @@ defmodule Foreman.Connect.RunJobs do
     end
   end
 
-  defp reconcile_merge(%{phase: :ready} = state, run, record, :prepare_closeout) do
+  defp prepare_closeout(state, run, record) do
     checkout = Path.expand(record["execution"]["offer"]["checkout"])
 
     job(state, run, :prepare_closeout, fn ->
       Closeout.declaration(state.runner, checkout, record["merge"]["merge_commit"])
     end)
+  end
+
+  defp reconcile_records(state, run, record) do
+    session = self()
+    action = RecordsGate.effect(record)
+    excluded = open_tickets(state, run)
+
+    job(state, run, {:records, action}, fn ->
+      case action do
+        :snapshot ->
+          Records.snapshot(state.runner, record, excluded)
+
+        :publish ->
+          Records.publish(state.runner, record)
+
+        action when action in [:merge, :verify] ->
+          Records.merge(state.runner, record, action, state.retry_interval, fn ->
+            GenServer.call(session, {:permit_records_merge, run}, :infinity)
+          end)
+
+        :sync ->
+          %{checkout: checkout} = Records.workspace(record)
+
+          :global.trans(
+            {{Closeout, checkout}, self()},
+            fn ->
+              RecordsCheckout.sync(state.runner, record, excluded)
+            end,
+            [node()]
+          )
+
+        :cleanup ->
+          Records.cleanup(state.runner, record)
+      end
+    end)
+  end
+
+  defp schedule_records_timeout(record) do
+    case RecordsGate.gate(record) do
+      %{"phase" => "waiting", "ask" => ask, "deadline" => deadline} ->
+        Process.send_after(
+          self(),
+          {:records_timeout, record["run"], ask},
+          max(0, deadline - System.system_time(:millisecond))
+        )
+
+      _ ->
+        :ok
+    end
+  end
+
+  defp open_tickets(state, run) do
+    checkout = record(state, run)["execution"]["offer"]["checkout"]
+
+    for {id, other} <- state.conversation.runs,
+        id != run,
+        other["status"] != "finished",
+        other_checkout =
+          other["execution"]["offer"]["checkout"] || other["launch"]["checkout"] || checkout,
+        Path.expand(other_checkout) == Path.expand(checkout),
+        do: other["ticket"]
+  end
+
+  defp records_busy?(state, run) do
+    excluded = open_tickets(state, run)
+    Enum.any?(RecordsGate.gate(record(state, run))["owners"] || [], &(&1 in excluded))
+  end
+
+  defp uba_11?(state), do: Keyword.get(state.runner, :docket_uba_11, false)
+
+  defp reconcile_merge(%{phase: :ready} = state, run, record, :prepare_closeout) do
+    case RecordsGate.gate(record) do
+      nil ->
+        if uba_11?(state) and record["status"] == "working",
+          do: update_execution(state, run, &RecordsGate.begin/1),
+          else: prepare_closeout(state, run, record)
+
+      %{"phase" => "complete"} ->
+        prepare_closeout(state, run, record)
+
+      %{"phase" => "waiting"} ->
+        schedule_records_timeout(record)
+        state
+
+      _ ->
+        reconcile_records(state, run, record)
+    end
   end
 
   defp reconcile_merge(%{phase: :ready} = state, run, record, :interrupted_install) do
