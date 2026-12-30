@@ -304,12 +304,12 @@ defmodule Foreman.Connect.Session do
   end
 
   defp open(state) do
-    case Runs.open(state.folder) do
-      {:ok, runs, problems} ->
+    case Runs.resumable(state.folder) do
+      {:ok, runs, problems, ended} ->
         Enum.each(problems, &notify(state, {:unreadable_run, &1}))
 
         reconnecting? = not is_nil(state.conversation)
-        state = %{state | conversation: Connect.new(state.factory, runs)}
+        state = %{state | conversation: Connect.new(state.factory, runs, ended)}
         state = if reconnecting?, do: state, else: RunJobs.recover(state)
 
         case state.transport.open(state.command, state.cwd) do

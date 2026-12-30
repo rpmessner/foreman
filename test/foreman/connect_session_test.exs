@@ -37,6 +37,28 @@ defmodule Foreman.ConnectSessionTest do
     expect_frame(connection, %{"type" => "hello", "version" => 2, "runs" => []})
   end
 
+  @tag :tmp_dir
+  test "ending a saved run omits it from the next hello and prevents it from being offered again",
+       %{tmp_dir: folder} do
+    seed_run(folder, "run-ended")
+    seed_run(folder, "run-kept")
+    {_, child} = start_session(folder)
+    expect_frame(child, hello(["run-ended", "run-kept"]))
+    assert :ok = stop_supervised(Session)
+
+    assert {:ok, _} =
+             Foreman.SavedRunsCommand.run(["end-run", "run-ended", "trial stopped"], folder,
+               lock_address: %{family: :local, path: <<0, "foreman.test.ended">>}
+             )
+
+    {session, child} = start_session(folder, handler: {Handler, {self(), :accept}})
+    expect_frame(child, hello(["run-kept"]))
+    receive_frame(session, child, hello([]))
+    receive_frame(session, child, Map.put(offer("run-ended"), "id", "d-reoffer"))
+    expect_frame(child, %{"type" => "ack", "id" => "d-reoffer"})
+    refute_received {:effect, {:start, _}}
+  end
+
   defmodule Handler do
     @behaviour Foreman.Connect.Handler
 
