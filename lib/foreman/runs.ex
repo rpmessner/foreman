@@ -5,13 +5,36 @@ defmodule Foreman.Runs do
 
   @doc "Opens or creates a folder, returning records and named read problems. No handle stays open."
   def open(folder) do
-    with :ok <- File.mkdir_p(folder),
-         {:ok, names} <- File.ls(folder) do
+    with {:ok, records, problems, _ended} <- resumable(folder), do: {:ok, records, problems}
+  end
+
+  @doc false
+  def resumable(folder) do
+    with :ok <- File.mkdir_p(folder), do: scan(folder, false)
+  end
+
+  @doc "Reads saved runs, including locally ended runs, without creating a folder."
+  def saved(folder) do
+    case scan(folder, true) do
+      {:error, :enoent} -> {:ok, %{}, [], MapSet.new()}
+      result -> result
+    end
+  end
+
+  defp scan(folder, include_ended?) do
+    with {:ok, names} <- File.ls(folder) do
       schemas = Wire.build()
+
+      ended =
+        for marker <- names, String.ends_with?(marker, ".json.ended"), into: MapSet.new() do
+          Path.rootname(marker, ".ended")
+        end
 
       {records, problems} =
         names
-        |> Enum.filter(&String.ends_with?(&1, ".json"))
+        |> Enum.filter(fn file ->
+          String.ends_with?(file, ".json") and (include_ended? or file not in ended)
+        end)
         |> Enum.sort()
         |> Enum.reduce({%{}, []}, fn name, {records, problems} ->
           case read(folder, name, schemas) do
@@ -20,25 +43,36 @@ defmodule Foreman.Runs do
           end
         end)
 
-      {:ok, records, Enum.reverse(problems)}
+      {:ok, records, Enum.reverse(problems), ended}
+    end
+  end
+
+  @doc false
+  def mark_ended(folder, file, reason) do
+    if file == Path.basename(file) and String.ends_with?(file, ".json") do
+      write(folder, file <> ".ended", %{"reason" => reason})
+    else
+      {:error, :invalid_filename}
     end
   end
 
   @doc "Replaces a run's snapshot. An error means the caller must not acknowledge the change."
   def put(folder, record) do
     if valid_record?(record, Wire.build()) do
-      destination = Path.join(folder, name(record["run"]))
-
-      temporary =
-        Path.join(
-          folder,
-          ".#{Base.url_encode64(:crypto.strong_rand_bytes(16), padding: false)}.tmp"
-        )
-
-      atomic_write(temporary, destination, JSON.encode!(record))
+      write(folder, filename(record["run"]), record)
     else
       {:error, :invalid_record}
     end
+  end
+
+  defp write(folder, file, data) do
+    temporary =
+      Path.join(
+        folder,
+        ".#{Base.url_encode64(:crypto.strong_rand_bytes(16), padding: false)}.tmp"
+      )
+
+    atomic_write(temporary, Path.join(folder, file), JSON.encode!(data))
   end
 
   defp atomic_write(temporary, destination, bytes) do
@@ -78,7 +112,7 @@ defmodule Foreman.Runs do
          true <- String.valid?(bytes),
          {:ok, record} <- JSON.decode(bytes),
          true <- valid_record?(record, schemas),
-         true <- name(record["run"]) == name do
+         true <- filename(record["run"]) == name do
       {:ok, record}
     else
       {:ok, %File.Stat{}} -> {:error, :not_a_regular_file}
@@ -88,7 +122,8 @@ defmodule Foreman.Runs do
   end
 
   # Run IDs come from the wire, not from the filesystem's filename alphabet.
-  defp name(run), do: Base.encode16(:crypto.hash(:sha256, run), case: :lower) <> ".json"
+  @doc false
+  def filename(run), do: Base.encode16(:crypto.hash(:sha256, run), case: :lower) <> ".json"
 
   @doc false
   def valid_workspace?(

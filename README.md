@@ -44,6 +44,9 @@ Keep the whole runs folder, including `.frame-id`, across restarts. Workers with
 
 Run `<release>/bin/foreman check <factory-folder>` to validate a factory without starting Foreman or connecting to Docket.
 
+- `foreman runs` lists saved runs and checks whether their worktrees and Herdr terminals still exist.
+- `foreman end-run <run-id> '<reason>'` ends a saved run and its live terminals. Stop `foreman run` first. For an unreadable record, use the filename shown by `foreman runs`. The command leaves Git and Docket alone.
+
 Use the release path in the agent's launch prompt. Agent commands work only from a Herdr terminal that belongs to the run:
 
 - `foreman stage <stage/path>` records the next stage and starts a child when another worker owns that stage.

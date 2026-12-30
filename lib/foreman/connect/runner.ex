@@ -1,7 +1,7 @@
 defmodule Foreman.Connect.Runner do
   @moduledoc false
 
-  alias Foreman.{Connect.Blueprint, Connect.RunnerCommands, Runs}
+  alias Foreman.{Connect.Blueprint, Connect.Execution, Connect.RunnerCommands, Runs}
 
   @default_agent {"pi", ["--model", "openai-codex/gpt-6.2-sol"]}
   @origin "refs/remotes/origin/main"
@@ -187,6 +187,53 @@ defmodule Foreman.Connect.Runner do
       if Enum.all?(terminals, &local_terminal?/1),
         do: {:ok, Enum.uniq(terminals)},
         else: {:error, "Herdr returned a non-local terminal."}
+    else
+      {:error, reason} when is_binary(reason) -> {:error, reason}
+      _ -> {:error, "Could not read Herdr's terminal list."}
+    end
+  end
+
+  def saved_terminals(opts, cwd, record) do
+    known = record["workspace"]["terminals"] || []
+
+    attempt =
+      case record["launch"] do
+        %{"terminal_requested" => true, "name" => name, "workspace" => %{"worktree" => path}} ->
+          find_attempt(opts, cwd, name, path)
+
+        _ ->
+          if Execution.child_effect(record) == :find_child,
+            do: child_attempt(opts, cwd, record),
+            else: {:ok, []}
+      end
+
+    with {:ok, extra} <- attempt, do: {:ok, Enum.uniq(known ++ extra)}
+  end
+
+  # Herdr kills dependent children when their parent ends. Its kill API has no
+  # non-cascading mode, so refuse if the live listing shows another run's child.
+  def check_saved_terminal_children(_opts, _cwd, [], _owned), do: :ok
+
+  def check_saved_terminal_children(opts, cwd, parents, owned) do
+    with {:ok, output} <- run(opts, cwd, "hc", ["ls", "--json"]),
+         {:ok, %{"terminals" => entries}} when is_list(entries) <- JSON.decode(output) do
+      child =
+        Enum.find(entries, fn
+          %{"parent" => parent, "address" => address} ->
+            parent in parents and address not in owned
+
+          _ ->
+            false
+        end)
+
+      case child do
+        nil ->
+          :ok
+
+        %{"parent" => parent, "address" => address} ->
+          {:error,
+           "Herdr terminal #{address} is a child of #{parent} but is not part of this run."}
+      end
     else
       {:error, reason} when is_binary(reason) -> {:error, reason}
       _ -> {:error, "Could not read Herdr's terminal list."}

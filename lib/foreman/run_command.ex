@@ -14,13 +14,8 @@ defmodule Foreman.RunCommand do
   def main([], lock_address) do
     Process.flag(:trap_exit, true)
 
-    with {:ok, lock} <- acquire_lock(lock_address) do
-      try do
-        start()
-      after
-        :socket.close(lock)
-      end
-    else
+    case with_lock(&start/0, lock_address) do
+      {:error, :already_running} -> refuse("Foreman is already running.")
       {:error, sentence} -> refuse(sentence)
     end
   end
@@ -129,6 +124,17 @@ defmodule Foreman.RunCommand do
     end
   end
 
+  @doc false
+  def with_lock(fun, address) do
+    with {:ok, lock} <- acquire_lock(address || @lock_address) do
+      try do
+        fun.()
+      after
+        :socket.close(lock)
+      end
+    end
+  end
+
   # The Linux kernel holds this name until the process exits, including after SIGKILL.
   # It is independent of the settings, runs folder, and agent socket namespace.
   defp acquire_lock(address) do
@@ -144,7 +150,7 @@ defmodule Foreman.RunCommand do
     end
     |> case do
       {:ok, _socket} = ok -> ok
-      {:error, :eaddrinuse} -> {:error, "Foreman is already running."}
+      {:error, :eaddrinuse} -> {:error, :already_running}
       {:error, reason} -> {:error, "Could not lock foreman: #{inspect(reason)}."}
     end
   end

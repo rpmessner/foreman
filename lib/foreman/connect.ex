@@ -13,10 +13,11 @@ defmodule Foreman.Connect do
   """
 
   alias Foreman.Connect.{Execution, MergeGate, RunLife, Wire}
+  alias Foreman.Runs
 
   @doc "Uses one caller-selected default factory and the records read from the run store."
-  def new(factory, runs \\ %{}),
-    do: %{factory: factory, runs: runs, schemas: Wire.build(), peer_version: nil}
+  def new(factory, runs \\ %{}, ended \\ MapSet.new()),
+    do: %{factory: factory, runs: runs, ended: ended, schemas: Wire.build(), peer_version: nil}
 
   @doc """
   Steps an incoming JSON line, `{:overlong, limit}` for a line discarded by the reader,
@@ -325,6 +326,7 @@ defmodule Foreman.Connect do
     cond do
       handled?(state, id) -> emit(state, [ack(id)], [])
       Map.has_key?(state.runs, run) -> emit(state, [ack(id)], [])
+      Runs.filename(run) in state.ended -> emit(state, [ack(id)], [])
       true -> start(state, offer, Map.get(context, :decline))
     end
   end
