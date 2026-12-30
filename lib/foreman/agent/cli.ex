@@ -66,8 +66,10 @@ defmodule Foreman.Agent.CLI do
 
   defp parse(["ask", "merge" | _]), do: {:error, "Only foreman can ask for merge approval."}
   defp parse(["ask" | _]), do: {:error, "Use foreman ask question or foreman ask pictures."}
-  defp parse(["done", summary]) when summary != "", do: {:ok, ["done", summary]}
-  defp parse(["done" | _]), do: {:error, "Use foreman done followed by one summary."}
+  defp parse(["done", summary | _] = action) when summary != "", do: {:ok, action}
+
+  defp parse(["done" | _]),
+    do: {:error, "Use foreman done '<summary>' ['<check command>' ...]."}
 
   defp parse(["abort", reason]) do
     if String.trim(reason) == "",
