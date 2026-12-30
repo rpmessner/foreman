@@ -67,7 +67,12 @@ defmodule Foreman.Agent.Commands do
     submit(session, frame, context, sentence)
   end
 
-  defp perform(_session, _run, _action, _context), do: {:error, "Use stage, ask or done."}
+  defp perform(session, run, ["abort", reason], context) when is_binary(reason) do
+    frame = %{"type" => "finish", "run" => run, "outcome" => "stopped", "summary" => reason}
+    submit(session, frame, context, "Run stopped.")
+  end
+
+  defp perform(_session, _run, _action, _context), do: {:error, "Use stage, ask, done or abort."}
 
   defp finish(session, run, summary, context, facts, workspace) do
     case facts.check(workspace) do

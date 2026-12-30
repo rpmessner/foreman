@@ -7,6 +7,7 @@
 | discovering | stop | stay | drop_intent() |
 | waiting | reconcile | ignored |  |
 | waiting | ask | invalid |  |
+| waiting | answer [sent_back?] | stay | return_to_build() |
 | waiting | answer | -> checking |  |
 | waiting | dispatch | invalid |  |
 | waiting | stop | stay | drop_intent() |

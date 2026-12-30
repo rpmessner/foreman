@@ -42,6 +42,24 @@ defmodule Foreman.Connect.Blueprint do
 
   def stage(factory, path), do: scope_at(factory.manifest["blueprint"], path)
 
+  def retry_stage(factory, [_ | _] = path) do
+    {name, parent} = List.pop_at(path, -1)
+
+    routes =
+      targets(stage(factory, path)["to"])
+      |> Enum.reject(&(&1 in ["end", name]))
+      |> Enum.map(&(parent ++ [&1]))
+      |> Enum.filter(&is_map(stage(factory, &1)))
+      |> Enum.uniq()
+
+    case routes do
+      [retry] -> retry
+      _ -> nil
+    end
+  end
+
+  def retry_stage(_factory, _path), do: nil
+
   # For a managed terminal, only expand inline groups. A foreign group is an
   # atomic stage to its caller; only its child terminal can see its entry routes.
   def scoped_next(factory, boundary, worker, current, returned?) do

@@ -22,6 +22,7 @@ defmodule Foreman.Connect.RunLife do
   guard(:allowed_stage?)
   guard(:allowed_ask?)
   guard(:agent_only_done?)
+  guard(:agent_stops?)
   guard(:matching_answer?)
   guard(:can_decline_offer?)
   guard(:unapproved_merge?)
@@ -93,6 +94,13 @@ defmodule Foreman.Connect.RunLife do
   )
 
   transition(:finish,
+    from: :working,
+    to: :finished,
+    guard: :agent_stops?,
+    do: [record_finish: nil]
+  )
+
+  transition(:finish,
     from: :finishable,
     to: :stay,
     guard: :agent_only_done?,
@@ -150,7 +158,8 @@ defmodule Foreman.Connect.RunLife do
 
   def matching_answer?(record, %{frame: %{"ask" => id, "outcome" => outcome} = frame}) do
     case record["asks"][id] do
-      %{"kind" => "merge", "commit" => pin} when outcome in ~w(approved merged out_of_date) ->
+      %{"kind" => "merge", "commit" => pin}
+      when outcome in ~w(approved merged out_of_date unanswered) ->
         frame["commit"] == pin
 
       %{} ->
@@ -165,6 +174,12 @@ defmodule Foreman.Connect.RunLife do
     do: outcome != "done"
 
   def agent_only_done?(_data, _payload), do: false
+
+  def agent_stops?(_data, %{origin: :agent, frame: %{"outcome" => "stopped", "summary" => reason}})
+      when is_binary(reason),
+      do: String.trim(reason) != ""
+
+  def agent_stops?(_data, _payload), do: false
 
   def can_decline_offer?(_data, %{frame: %{"outcome" => outcome}}),
     do: outcome in ~w(stopped failed)

@@ -233,7 +233,10 @@ defmodule Foreman.Connect do
         send_record(state, record, next, payload.frame)
 
       {_, [foreman_only_finish: nil]} ->
-        problem(state, :not_allowed, "An agent may only send a done finish.",
+        problem(
+          state,
+          :not_allowed,
+          "An agent can only finish with done, or stop a working run with a reason.",
           frame: payload.frame
         )
 
@@ -361,17 +364,22 @@ defmodule Foreman.Connect do
   defp receive_event(state, record, event, frame, reply) do
     case transition(record, event, %{frame: frame}) do
       {next, [deliver_answer: nil]} ->
-        {ask, asks} = Map.pop(record["asks"], frame["ask"])
+        ask_id = frame["ask"]
+        {ask, asks} = Map.pop(record["asks"], ask_id)
         outcome = Map.take(frame, ~w(type ask outcome commit text option))
+        outbox = Enum.reject(record["outbox"], &match?(%{"type" => "ask", "ask" => ^ask_id}, &1))
 
         updated = %{
           record
           | "status" => Atom.to_string(next),
             "asks" => asks,
+            "outbox" => outbox,
             "last_outcome" => outcome
         }
 
-        updated = updated |> MergeGate.answered(frame) |> Execution.answer(ask, frame)
+        updated =
+          updated |> MergeGate.answered(frame, state.factory) |> Execution.answer(ask, frame)
+
         save(state, updated, [reply], [{:answer, frame}])
 
       {next, [stop_run: nil]} ->

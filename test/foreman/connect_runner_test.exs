@@ -144,7 +144,7 @@ defmodule Foreman.ConnectRunnerTest do
       "summary" => "Not a child result."
     }
 
-    assert {:error, %{message: "An agent may only send a done finish."}} =
+    assert {:error, %{code: :not_allowed}} =
              Session.request(session, {:send, :agent, frame}, terminal_context(session, "t125"))
 
     assert {:ok, "Child result recorded."} = agent(session, "t125", ["done", "Looks good"])
@@ -331,7 +331,7 @@ defmodule Foreman.ConnectRunnerTest do
     refute_received {:command, _, "gh", ["api" | _], _}
   end
 
-  for outcome <- ~w(answered withdrawn unanswered) do
+  for outcome <- ~w(answered withdrawn) do
     @tag :tmp_dir
     test "#{outcome} releases the root worker without merging", %{tmp_dir: dir} do
       {session, peer, _path, _branch, ask} = waiting_merge(dir)
@@ -340,6 +340,24 @@ defmodule Foreman.ConnectRunnerTest do
       refute_received {:command, _, "gh", _, _}
       refute_received {:frame, ^peer, %{"type" => "finish"}}
     end
+  end
+
+  @tag :tmp_dir
+  test "a sent-back answer must match the old pin and does not invent a retry route", %{
+    tmp_dir: dir
+  } do
+    {session, peer, _path, _branch, ask} = waiting_merge(dir)
+
+    answer_merge(session, peer, ask, "unanswered",
+      id: "d-other-head",
+      commit: String.duplicate("b", 40)
+    )
+
+    assert saved(dir)["status"] == "waiting"
+    answer_merge(session, peer, ask, "unanswered")
+    deliver(dir, "t123", "The blueprint does not name a single retry stage.")
+    assert saved(dir)["stage"] == ["handoff"]
+    refute_received {:command, _, "gh", _, _}
   end
 
   for outcome <- ~w(out_of_date approved) do
@@ -847,42 +865,149 @@ defmodule Foreman.ConnectRunnerTest do
     refute_received {:command, _, "hc", ["send" | _], _}
   end
 
+  for action <- [:continue, :stop] do
+    @tag :tmp_dir
+    test "a child can #{action} after a set-aside question survives restart and replay", %{
+      tmp_dir: dir
+    } do
+      factory = nested_factory()
+      {session, peer} = start_runner(dir, factory: factory)
+      start_agent(session, peer, dir)
+      assert {:ok, _} = agent(session, "t123", ["stage", "build"])
+      start_child(session, "t123", "t124")
+      ask = ask_question(session, peer, "t124", ack?: false)
+      detail = if unquote(action) == :continue, do: "Not deciding this now.\nThanks."
+      answer = unanswered(ask, detail, nil)
+      checkpoint(session, peer, answer)
+      refute_received {:command, _, "hc", ["send" | _], _}
+
+      {session, peer} = start_runner(dir, factory: factory)
+      replay_answer(session, peer, answer)
+      text = deliver(dir, "t124", "The owner set the question aside.")
+      refute_received {:frame, ^peer, %{"type" => "ask", "ask" => ^ask}}
+      assert text =~ ~s(Foreman notice "answer/#{ask}")
+      assert text =~ "your recommendation"
+      assert text =~ "stop"
+      if detail, do: assert(text =~ JSON.encode!(detail))
+      await(fn -> saved(dir)["execution"]["notices"] == [] end)
+      GenServer.stop(session)
+      {session, peer} = start_runner(dir, factory: factory)
+      replay_answer(session, peer, answer)
+      refute_received {:command, _, "hc", ["send" | _], _}
+
+      case unquote(action) do
+        :continue ->
+          assert {:ok, _} = agent(session, "t124", ["stage", "build/work"])
+          next = ask_question(session, peer, "t124")
+          assert next != ask
+          answer_merge(session, peer, next, "answered", id: "d-next", commit: nil)
+          deliver(dir, "t124", "Owner question outcome: answered")
+          await(fn -> saved(dir)["execution"]["notices"] == [] end)
+          assert {:ok, _} = agent(session, "t124", ["stage", "build/review"])
+          start_child(session, "t124", "t125")
+          assert {:ok, _} = agent(session, "t125", ["done", "Reviewed"])
+          kill(dir, "t125")
+          deliver(dir, "t124", "Reviewed")
+          await(fn -> saved(dir)["execution"]["notices"] == [] end)
+          assert {:ok, "Child result recorded."} = agent(session, "t124", ["done", "Built"])
+          kill(dir, "t124")
+          deliver(dir, "t123", "Built")
+          refute_received {:frame, ^peer, %{"type" => "finish"}}
+
+        :stop ->
+          assert {:ok, _} = agent(session, "t124", ["abort", "I cannot choose the wording."])
+
+          assert_receive {:frame, ^peer,
+                          %{
+                            "type" => "finish",
+                            "outcome" => "stopped",
+                            "summary" => "I cannot choose the wording."
+                          }}
+
+          kill(dir, "t124")
+          kill(dir, "t123")
+          await(fn -> saved(dir)["workspace"]["terminals"] == [] end)
+      end
+    end
+  end
+
   @tag :tmp_dir
-  test "restart after saving an answer but before Herdr sees it sends one original notice", %{
-    tmp_dir: dir
-  } do
-    {session, peer} = start_runner(dir)
+  test "a sent-back pull restarts the blueprint's child stage at most once and needs a new ask",
+       %{tmp_dir: dir} do
+    factory = retry_factory("implementer")
+    {session, peer} = start_runner(dir, factory: factory)
     start_agent(session, peer, dir)
+    start_child(session, "t123", "t124")
+    finish_build(session, peer, dir, "t124")
+    workspace = saved(dir)["workspace"]
+    %{"worktree" => path, "branch" => branch} = workspace
+    discover_pull(path, branch)
+    ask = merge_ask(peer, @pin)
+    reason = "Sent back by the owner: Please fix the smoke test.\nChecks failed: smoke"
+    answer = unanswered(ask, reason, @pin)
+    checkpoint(session, peer, answer)
 
-    assert {:ok, _} =
-             agent(session, "t123", [
-               "ask",
-               "question",
-               %{"title" => "Pick", "text" => "Proceed?"}
-             ])
-
-    assert_receive {:frame, ^peer, %{"type" => "ask", "ask" => ask}}
-
-    incoming(session, peer, %{
-      "type" => "answer",
-      "id" => "d-checkpoint",
-      "run" => "run-1",
-      "ask" => ask,
-      "outcome" => "unanswered"
-    })
-
-    assert_receive {:frame, ^peer, %{"type" => "ack", "id" => "d-checkpoint"}}
-    crash(session)
-    refute_received {:command, _, "hc", ["send" | _], _}
-
-    {session, _} = start_runner(dir)
-    text = deliver(dir, "t123", "Owner question outcome: unanswered")
-    assert text =~ ~s(Foreman notice "answer/#{ask}")
-    await(fn -> saved(dir)["execution"]["notices"] == [] end)
+    {session, peer} = start_runner(dir, factory: factory)
+    replay_answer(session, peer, answer)
+    {worker, args} = launch_command()
+    assert option(args, "--parent") == "t123"
+    assert List.last(args) =~ "Initial stage: repair"
+    assert List.last(args) =~ JSON.encode!(reason)
+    reply(worker, live_terminal(args, "t126"))
+    assert {:ok, %{"child" => true}} = await_terminal(session, "t126")
     GenServer.stop(session)
-    {session, _} = start_runner(dir)
-    assert {:ok, _} = Session.run_for_terminal(session, "t123")
+    {session, peer} = start_runner(dir, factory: factory)
+    replay_answer(session, peer, answer)
     refute_received {:command, _, "hc", ["send" | _], _}
+    refute_received {:command, _, "hc", ["run" | _], _}
+    refute_received {:command, _, "gh", _, _}
+    refute_received {:frame, ^peer, %{"type" => "finish"}}
+
+    finish_build(session, peer, dir, "t126")
+    new_head = String.duplicate("b", 40)
+    discover_pulls(path, branch, [pull(branch, new_head)])
+    local_head(path, branch, new_head)
+    new_ask = merge_ask(peer, new_head, ask)
+    answer_merge(session, peer, ask, "approved", id: "d-late-approval")
+    assert saved(dir)["status"] == "waiting"
+    assert Map.has_key?(saved(dir)["asks"], new_ask)
+    refute_received {:command, _, "gh", ["api" | _], _}
+  end
+
+  @tag :tmp_dir
+  test "a sent-back pull notifies the root if it owns the build stage", %{tmp_dir: dir} do
+    factory = retry_factory("lead")
+    {session, peer} = start_runner(dir, factory: factory)
+    start_agent(session, peer, dir)
+    assert {:ok, _} = agent(session, "t123", ["stage", "handoff"])
+    assert {:ok, _} = agent(session, "t123", ["done", "Ready to land"])
+    %{"worktree" => path, "branch" => branch} = saved(dir)["workspace"]
+    discover_pull(path, branch)
+    ask = merge_ask(peer, @pin)
+    answer = unanswered(ask, "Fix the smoke test.", @pin)
+    checkpoint(session, peer, answer)
+
+    {session, peer} = start_runner(dir, factory: factory)
+    replay_answer(session, peer, answer)
+    text = deliver(dir, "t123", "Fix the smoke test.")
+    assert text =~ "repair"
+    await(fn -> saved(dir)["execution"]["notices"] == [] end)
+    replay_answer(session, peer, answer)
+    refute_received {:command, _, "hc", ["send" | _], _}
+
+    assert {:error, "Done requires a factory exit."} =
+             agent(session, "t123", ["done", "Cannot skip repair"])
+
+    assert {:ok, _} = agent(session, "t123", ["stage", "handoff"])
+    next = ask_question(session, peer, "t123")
+    answer_merge(session, peer, next, "answered", id: "d-next", commit: nil)
+    deliver(dir, "t123", "Owner question outcome: answered")
+    await(fn -> saved(dir)["execution"]["notices"] == [] end)
+    assert {:ok, _} = agent(session, "t123", ["done", "Nothing changed"])
+    discover_pull(path, branch)
+    deliver(dir, "t123", "The pull request is still at the sent-back head.")
+    refute_received {:frame, ^peer, %{"type" => "ask", "kind" => "merge"}}
+    refute_received {:command, _, "gh", ["api" | _], _}
   end
 
   @tag :tmp_dir
@@ -1469,6 +1594,71 @@ defmodule Foreman.ConnectRunnerTest do
 
     factory = put_in(factory.manifest["blueprint"], blueprint)
     put_in(factory.workers["reviewer"], %{frontmatter: %{}, prompt: "Review the work."})
+  end
+
+  defp retry_factory(worker) do
+    {:ok, factory} = FactorySpec.load(@factory)
+
+    put_in(factory.manifest["blueprint"], %{
+      "worker" => "lead",
+      "start" => %{"to" => "repair"},
+      "stages" => %{
+        "repair" => %{"worker" => worker, "to" => "handoff"},
+        "handoff" => %{
+          "worker" => "lead",
+          "to" => [%{"stage" => "end"}, %{"stage" => "handoff"}, %{"stage" => "repair"}]
+        }
+      }
+    })
+  end
+
+  defp finish_build(session, peer, dir, terminal) do
+    assert {:ok, _} = agent(session, terminal, ["done", "Built"])
+    kill(dir, terminal)
+    deliver(dir, "t123", "Built")
+    await(fn -> saved(dir)["execution"]["notices"] == [] end)
+    assert {:ok, _} = agent(session, "t123", ["stage", "handoff"])
+    assert_receive {:frame, ^peer, %{"type" => "progress", "stage" => ["handoff"]}}
+    assert {:ok, _} = agent(session, "t123", ["done", "Ready to land"])
+  end
+
+  defp ask_question(session, peer, terminal, opts \\ []) do
+    assert {:ok, _} =
+             agent(session, terminal, [
+               "ask",
+               "question",
+               %{"title" => "Wording", "text" => "What should the button say?"}
+             ])
+
+    assert_receive {:frame, ^peer, %{"type" => "ask", "id" => id, "ask" => ask}}
+    if Keyword.get(opts, :ack?, true), do: incoming(session, peer, %{"type" => "ack", "id" => id})
+    ask
+  end
+
+  defp unanswered(ask, text, commit) do
+    %{
+      "type" => "answer",
+      "id" => "d-checkpoint",
+      "run" => "run-1",
+      "ask" => ask,
+      "outcome" => "unanswered",
+      "text" => text,
+      "option" => nil,
+      "commit" => commit
+    }
+  end
+
+  defp checkpoint(session, peer, answer) do
+    incoming(session, peer, answer)
+    assert_receive {:frame, ^peer, %{"type" => "ack", "id" => "d-checkpoint"}}
+    crash(session)
+  end
+
+  defp replay_answer(session, peer, answer) do
+    incoming(session, peer, answer)
+    assert_receive {:frame, ^peer, %{"type" => "ack", "id" => "d-checkpoint"}}
+    send(session, :resume_write)
+    assert {:ok, _} = Session.run_for_terminal(session, "t123")
   end
 
   defp start_child(session, parent, address) do
