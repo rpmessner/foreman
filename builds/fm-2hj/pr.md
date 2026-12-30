@@ -1,44 +1,44 @@
 ## Summary
 
-Third slice of the new runner (fm-2hj): the process that holds the connection to docket. Nothing starts it yet, so foreman still starts no agent and merges nothing. The old runner is untouched.
+A set-aside question and a sent-back pull request now return a foreman run to work. Before, the run stayed `waiting` for good. Docket's half is docket-uba.10; both arrive on the existing `answer` frame with outcome `unanswered`, so the wire stays at version 2.
 
-```text
-Foreman.Connect.Session (not started by anything yet)
-  open the runs folder, start the child: docket connect
-  send hello, wait for docket's hello, then replay what was never acknowledged
-  for each line from docket
-    Foreman.Connect.step
-    save every changed run          (a failed save sends nothing, acknowledges nothing)
-    adopt the new state, write the lines, hand the other effects to the handler
-  child exits -> runs untouched, start it again after a growing delay (250 ms to 30 s)
-  unacknowledged frame -> repeated every 5 s until docket acknowledges or refuses it
-  a start is accepted only if the handler says so; otherwise declined with failed
+```diff
+ answer(unanswered) on a question ask
+-  agent told "outcome: unanswered"
++  agent told: the owner set it aside; go on with your recommendation,
++  or `foreman abort '<reason>'`
+
+ answer(unanswered) on a merge ask
+-  run fails: "Merge approval ended with unanswered"
++  no merge is attempted; merge intent and any saved approval are dropped
++  run re-enters the blueprint's one retry stage with the owner's comments
++    root owns the stage  -> notice to the root
++    child owns the stage -> comments in the child's saved start prompt
++    no single route      -> root is told to choose or abort
++  next merge ask: new ask id, refused while the head is the sent-back one
+
+ agent commands
+   stage | ask | done
++  abort '<reason>'   # active worker only; finish with outcome stopped
 ```
 
-Two fixes to slice 2's code from its review:
-
-- A local request that reuses an id still in the outbox is refused instead of queued twice.
-- A `merged` finish is refused unless the last answer was `approved` or `merged` for that same commit.
+Tickets: fm-2hj
 
 ## Evidence
 
-- **Before:** nothing in foreman can hold docket's connection.
-  **After:** `mix test` on the five connection test files: 43 tests, 0 failures, each new test seen failing first. Docket's three recorded conversations run end to end through the session with the store reopened between connections. No test waits on real time.
-- Moving the write ahead of the save made the "failed save sends nothing" test fail, and restoring the order made it pass.
-- The real child-program transport is exercised against `head -n 1`.
-- `mix precommit` passed on `84e9ae1` when run with `--max-cases 1`. The first parallel run had one failure in an existing slice 1 test that shares Mix's build lock with another test; that flake is older than this change.
-- Nothing to try: no command or screen changes, and nothing starts the session.
-- Not verified: a live `docket connect`, starting an agent, a merge, power loss, two writers on one runs folder, a child that never reads its input.
-- Still on connection version 1. Docket's merged version 2 (with foreman's refusals) is the next slice and must land before foreman connects to a real docket.
+- **Before:** on `origin/main`, `mix test test/foreman/{connect_runner,agent_cli}_test.exs` with the new tests: 5 failures (question notice had no instructions, no local stop command, a send-back gave the root a generic error).
+  **After:** `mix precommit` at the head: 206 tests, 0 failures (run by the coordinator).
+- The session tests crash the runner after the answer is saved and before any agent delivery, reconnect and replay, then restart again after delivery. A replayed answer gets only an acknowledgement.
+- A test proves an `unanswered` merge answer, and a late approval of the old ask, never lead to a merge.
+- Nothing can be tried by hand yet: foreman stays off until the next trial, and docket-uba.10 has not merged. Not verified: a real run against docket, GitHub or Herdr.
+- Known gap: a crash during the `hc send` itself can repeat one notice as a labelled reminder, because Herdr has no idempotency key. This was already so.
 
 ## Merge Danger
 
 **Door:** two-way
 
-New modules and tests, plus two small guards in code that nothing calls yet. Reverting removes them.
+**Blast Radius:** foreman
 
-**Blast Radius:** none
-
-Not in the supervisor, the release commands or any mix task.
+Foreman is not running for everyday use. After docket-uba.10 merges, `priv/docket_connect/connect.conversations` must be re-copied from docket and the line-indexed replay tests updated.
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)
