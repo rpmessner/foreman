@@ -25,8 +25,7 @@ defmodule Foreman.RunCommandTest do
               %{
                 factory: Path.join(home, "dev/utils/skills/factory"),
                 runs: Path.join(home, ".local/state/foreman-run/runs"),
-                agent_args: %{},
-                docket_uba_11: false
+                agent_args: %{}
               }}
   end
 
@@ -45,8 +44,7 @@ defmodule Foreman.RunCommandTest do
               %{
                 factory: "/chosen/factory",
                 runs: Path.join(state, "foreman-run/runs"),
-                agent_args: %{},
-                docket_uba_11: false
+                agent_args: %{}
               }}
 
     File.write!(file, JSON.encode!(%{"runs" => "/chosen/runs"}))
@@ -56,23 +54,21 @@ defmodule Foreman.RunCommandTest do
               %{
                 factory: Path.join(home, "dev/utils/skills/factory"),
                 runs: "/chosen/runs",
-                agent_args: %{},
-                docket_uba_11: false
+                agent_args: %{}
               }}
 
     File.write!(file, ~s({"runs":"relative"}))
 
     assert {:error, sentence} = RunCommand.settings(home, env)
-    assert sentence =~ "#{file}: use a JSON object with absolute paths for factory and runs"
+    assert sentence =~ "#{file}: use a JSON object with factory, runs, or agent_args only"
+    assert sentence =~ "Paths must be absolute."
   end
 
-  test "docket-uba.11 wire fields require an explicit boolean opt-in", %{home: home} do
+  test "unknown settings are refused", %{home: home} do
     env = %{"XDG_CONFIG_HOME" => Path.join(home, "config")}
-    configure(home, "/unused", %{"docket_uba_11" => true})
-    assert {:ok, %{docket_uba_11: true}} = RunCommand.settings(home, env)
-    configure(home, "/unused", %{"docket_uba_11" => "true"})
+    configure(home, "/unused", %{"unknown" => true})
     assert {:error, sentence} = RunCommand.settings(home, env)
-    assert sentence =~ "boolean docket_uba_11"
+    assert sentence =~ "factory, runs, or agent_args only"
   end
 
   test "a malformed agent_args setting is refused at startup", %{home: home} do

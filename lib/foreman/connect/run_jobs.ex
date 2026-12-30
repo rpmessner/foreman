@@ -18,6 +18,8 @@ defmodule Foreman.Connect.RunJobs do
 
   require Logger
 
+  @unknown_correction "Foreman was interrupted while it ran, so the result is unknown."
+
   def schedule_agent_check(%{runner: nil}), do: :ok
 
   def schedule_agent_check(state),
@@ -240,6 +242,7 @@ defmodule Foreman.Connect.RunJobs do
 
         case summary do
           {:closeout_result, result} -> closeout_result(state, run, result)
+          {:correction_result, command, result} -> correction_result(state, run, command, result)
           _ -> reconcile(state, run, summary)
         end
 
@@ -344,34 +347,18 @@ defmodule Foreman.Connect.RunJobs do
 
   defp settle(state, run, :prepare_closeout, {:ok, command}) do
     record = record(state, run)
-    checkout = Path.expand(record["execution"]["offer"]["checkout"])
-    oid = RecordsGate.gate(record)["advanced"] || record["merge"]["merge_commit"]
-    session = self()
 
     case save(state, run, MergeGate.installing(record, command)) do
-      {:ok, state} ->
-        job(state, run, {:install, command}, fn ->
-          :global.trans(
-            {{Closeout, checkout}, self()},
-            fn ->
-              if Process.alive?(session),
-                do: Closeout.install(state.runner, checkout, oid, command),
-                else: {:error, "Foreman ended before install."}
-            end,
-            [node()]
-          )
-        end)
-
-      {:error, reason} ->
-        retry_later(state, run, nil, reason)
+      {:ok, state} -> checkout_command(state, run, {:install, command}, &Closeout.install/4)
+      {:error, reason} -> retry_later(state, run, nil, reason)
     end
   end
 
-  defp settle(state, run, {:install, command}, :ok) do
-    result = %{"outcome" => "merged"}
-    result = if uba_11?(state), do: Map.put(result, "after_merge", [command]), else: result
-    closeout_result(state, run, result)
-  end
+  defp settle(state, run, {:install, command}, :ok),
+    do: closeout_result(state, run, %{"outcome" => "merged", "after_merge" => [command]})
+
+  defp settle(state, run, {:correction, command}, result),
+    do: correction_result(state, run, command, result)
 
   defp settle(state, run, kind, {:error, reason})
        when kind == :prepare_closeout or elem(kind, 0) == :install,
@@ -480,8 +467,7 @@ defmodule Foreman.Connect.RunJobs do
   defp ask_merge(state, run, target, checks) do
     content = %{"pull" => target["url"], "commit" => target["commit"]}
 
-    content =
-      if checks != [] and uba_11?(state), do: Map.put(content, "checks", checks), else: content
+    content = if checks != [], do: Map.put(content, "checks", checks), else: content
 
     frame = %{"type" => "ask", "kind" => "merge", "run" => run, "content" => content}
 
@@ -503,6 +489,41 @@ defmodule Foreman.Connect.RunJobs do
     end
   end
 
+  defp correction_result(state, run, command, result) do
+    record = record(state, run)
+
+    next =
+      case result do
+        :ok -> MergeGate.correction_passed(record, command)
+        {:error, message, output} -> MergeGate.correction_failed(record, command, message, output)
+        {:error, _} -> MergeGate.correction_failed(record, command, @unknown_correction, "")
+      end
+
+    case save(state, run, next) do
+      {:ok, state} -> reconcile(state, run)
+      {:error, reason} -> retry_later(state, run, {:correction_result, command, result}, reason)
+    end
+  end
+
+  defp checkout_command(state, run, {_, command} = kind, execute) do
+    record = record(state, run)
+    checkout = Path.expand(record["execution"]["offer"]["checkout"])
+    oid = RecordsGate.gate(record)["advanced"] || record["merge"]["merge_commit"]
+    session = self()
+
+    job(state, run, kind, fn ->
+      :global.trans(
+        {{Closeout, checkout}, self()},
+        fn ->
+          if Process.alive?(session),
+            do: execute.(state.runner, checkout, oid, command),
+            else: {:error, "Foreman ended before the command started."}
+        end,
+        [node()]
+      )
+    end)
+  end
+
   defp merge_request(state, run, frame, context) do
     case Session.workspace_request(state, frame, context) do
       {state, :ok} -> state
@@ -512,11 +533,11 @@ defmodule Foreman.Connect.RunJobs do
   end
 
   defp reconcile(state, run, summary \\ "Foreman could not complete the interrupted start.") do
-    if Map.has_key?(state.jobs, run) do
+    record = record(state, run)
+
+    if Map.has_key?(state.jobs, run) or pending_closeout?(record) do
       state
     else
-      record = record(state, run)
-
       case {MergeGate.effect(record), record && Connect.workspace_recovery(record)} do
         {action, _} when not is_nil(action) ->
           reconcile_merge(state, run, record, action)
@@ -631,12 +652,15 @@ defmodule Foreman.Connect.RunJobs do
     Enum.any?(RecordsGate.gate(record(state, run))["owners"] || [], &(&1 in excluded))
   end
 
-  defp uba_11?(state), do: Keyword.get(state.runner, :docket_uba_11, false)
+  defp pending_closeout?(%{"merge" => _, "status" => status} = record) when status != "finished",
+    do: Connect.finish_pending?(record)
+
+  defp pending_closeout?(_), do: false
 
   defp reconcile_merge(%{phase: :ready} = state, run, record, :prepare_closeout) do
     case RecordsGate.gate(record) do
       nil ->
-        if uba_11?(state) and record["status"] == "working",
+        if record["status"] == "working",
           do: update_execution(state, run, &RecordsGate.begin/1),
           else: prepare_closeout(state, run, record)
 
@@ -662,6 +686,51 @@ defmodule Foreman.Connect.RunJobs do
     )
   end
 
+  defp reconcile_merge(%{phase: :ready} = state, run, record, :correct_closeout) do
+    case MergeGate.correction_command(record) do
+      nil ->
+        closeout_result(state, run, record["merge"]["result"])
+
+      command ->
+        case save(state, run, MergeGate.run_correction(record)) do
+          {:ok, state} ->
+            checkout_command(state, run, {:correction, command}, &Closeout.correct/4)
+
+          {:error, reason} ->
+            retry_later(state, run, nil, reason)
+        end
+    end
+  end
+
+  defp reconcile_merge(%{phase: :ready} = state, run, record, :interrupted_correction) do
+    correction_result(
+      state,
+      run,
+      MergeGate.correction_command(record),
+      {:error, @unknown_correction, ""}
+    )
+  end
+
+  defp reconcile_merge(
+         %{phase: :ready} = state,
+         run,
+         %{"status" => "stopping"} = record,
+         :report_closeout
+       ) do
+    Session.observe(state, {:merge_problem, record["merge"]["result"]["summary"]}, run)
+    update_execution(state, run, &MergeGate.settle_report/1)
+  end
+
+  defp reconcile_merge(%{phase: :ready} = state, run, record, :report_closeout) do
+    content = %{
+      "title" => "A step after the merge could not be finished",
+      "text" => record["merge"]["result"]["summary"]
+    }
+
+    frame = %{"type" => "ask", "kind" => "question", "run" => run, "content" => content}
+    merge_request(state, run, frame, %{closeout_report?: true})
+  end
+
   defp reconcile_merge(%{phase: :ready} = state, run, record, :finish_closeout) do
     gate = record["merge"]
 
@@ -674,6 +743,8 @@ defmodule Foreman.Connect.RunJobs do
 
     merge_request(state, run, Map.merge(frame, gate["result"]), %{})
   end
+
+  defp reconcile_merge(state, _run, _record, :blocked_closeout), do: state
 
   defp reconcile_merge(%{phase: :ready} = state, run, record, action) do
     session = self()

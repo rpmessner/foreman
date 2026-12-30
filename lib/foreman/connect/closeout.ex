@@ -57,6 +57,28 @@ defmodule Foreman.Connect.Closeout do
     end
   end
 
+  def correct(opts, checkout, oid, command) do
+    case advance(opts, checkout, oid, "the after-merge step") do
+      :ok ->
+        case Runner.shell_result(opts, checkout, command, @install_timeout) do
+          {:ok, _} ->
+            :ok
+
+          {:error, :timeout, output} ->
+            {:error, "It ran out of time after 30 minutes.", output}
+
+          {:error, status, output} when is_integer(status) ->
+            {:error, "It failed (exit #{status}).", output}
+
+          {:error, status, output} ->
+            {:error, "Foreman could not run it (#{inspect(status)}).", output}
+        end
+
+      {:error, reason} ->
+        {:error, "Foreman could not get the project checkout to the merged commit.", reason}
+    end
+  end
+
   def ready_to_advance(opts, checkout, oid, purpose) do
     git = git(opts, checkout)
 

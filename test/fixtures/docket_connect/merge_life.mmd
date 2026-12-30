@@ -6,14 +6,28 @@ stateDiagram-v2
     verified --> verified: reconcile / prepare_closeout()
     installing --> installing: reconcile / interrupted_install()
     closing --> closing: reconcile / finish_closeout()
-    fsm_set_7 --> waiting: ask
+    correcting --> correcting: reconcile / correct_closeout()
+    running_correction --> running_correction: reconcile / interrupted_correction()
+    reporting --> reporting: reconcile / report_closeout()
+    blocked --> blocked: reconcile / blocked_closeout()
+    fsm_set_12 --> waiting: ask
     waiting --> waiting: answer [sent_back?] / return_to_build()
     waiting --> checking: answer
     checking --> dispatched: dispatch
-    fsm_set_14 --> verified: verified
+    fsm_set_19 --> verified: verified
     verified --> installing: install
-    fsm_set_18 --> closing: close
+    fsm_set_23 --> closing: close
+    closing --> correcting: correct
+    correcting --> running_correction: run_command
+    running_correction --> correcting: command_passed
+    fsm_set_31 --> reporting: report_failure
+    reporting --> report_waiting: ask_owner
+    fsm_set_35 --> closing: report_settled
+    closing --> blocked: block_finish
     checking --> checking: stop [already_merged?]
-    state "discovering, checking" as fsm_set_7
-    state "discovering, checking, dispatched" as fsm_set_14
-    state "verified, installing" as fsm_set_18
+    report_waiting --> closing: stop / cancel_report()
+    state "discovering, checking" as fsm_set_12
+    state "discovering, checking, dispatched" as fsm_set_19
+    state "verified, installing, correcting" as fsm_set_23
+    state "closing, running_correction" as fsm_set_31
+    state "reporting, report_waiting" as fsm_set_35

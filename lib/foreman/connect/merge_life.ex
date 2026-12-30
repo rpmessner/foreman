@@ -10,6 +10,11 @@ defmodule Foreman.Connect.MergeLife do
   state(:verified)
   state(:installing)
   state(:closing)
+  state(:correcting)
+  state(:running_correction)
+  state(:reporting)
+  state(:report_waiting)
+  state(:blocked)
 
   event(:reconcile)
   event(:ask)
@@ -18,6 +23,13 @@ defmodule Foreman.Connect.MergeLife do
   event(:verified)
   event(:install)
   event(:close)
+  event(:correct)
+  event(:run_command)
+  event(:command_passed)
+  event(:report_failure)
+  event(:ask_owner)
+  event(:report_settled)
+  event(:block_finish)
   event(:stop)
 
   guard(:already_merged?)
@@ -31,7 +43,12 @@ defmodule Foreman.Connect.MergeLife do
     :return_to_build,
     :prepare_closeout,
     :interrupted_install,
-    :finish_closeout
+    :finish_closeout,
+    :correct_closeout,
+    :interrupted_correction,
+    :report_closeout,
+    :cancel_report,
+    :blocked_closeout
   ])
 
   transition(:reconcile, from: :discovering, to: :stay, do: [discover_pull: nil])
@@ -41,6 +58,11 @@ defmodule Foreman.Connect.MergeLife do
   transition(:reconcile, from: :verified, to: :stay, do: [prepare_closeout: nil])
   transition(:reconcile, from: :installing, to: :stay, do: [interrupted_install: nil])
   transition(:reconcile, from: :closing, to: :stay, do: [finish_closeout: nil])
+  transition(:reconcile, from: :correcting, to: :stay, do: [correct_closeout: nil])
+  transition(:reconcile, from: :running_correction, to: :stay, do: [interrupted_correction: nil])
+  transition(:reconcile, from: :reporting, to: :stay, do: [report_closeout: nil])
+  ignore(:reconcile, from: :report_waiting)
+  transition(:reconcile, from: :blocked, to: :stay, do: [blocked_closeout: nil])
 
   transition(:ask, from: [:discovering, :checking], to: :waiting)
   invalid(:ask, from: :any)
@@ -61,12 +83,40 @@ defmodule Foreman.Connect.MergeLife do
   invalid(:verified, from: :any)
   transition(:install, from: :verified, to: :installing)
   invalid(:install, from: :any)
-  transition(:close, from: [:verified, :installing], to: :closing)
+  transition(:close, from: [:verified, :installing, :correcting], to: :closing)
   invalid(:close, from: :any)
+  transition(:correct, from: :closing, to: :correcting)
+  invalid(:correct, from: :any)
+  transition(:run_command, from: :correcting, to: :running_correction)
+  invalid(:run_command, from: :any)
+  transition(:command_passed, from: :running_correction, to: :correcting)
+  invalid(:command_passed, from: :any)
+  transition(:report_failure, from: [:closing, :running_correction], to: :reporting)
+  invalid(:report_failure, from: :any)
+  transition(:ask_owner, from: :reporting, to: :report_waiting)
+  invalid(:ask_owner, from: :any)
+  transition(:report_settled, from: [:reporting, :report_waiting], to: :closing)
+  invalid(:report_settled, from: :any)
+  transition(:block_finish, from: :closing, to: :blocked)
+  invalid(:block_finish, from: :any)
 
   transition(:stop, from: :checking, to: :stay, guard: :already_merged?)
   transition(:stop, from: [:discovering, :waiting, :checking], to: :stay, do: [drop_intent: nil])
-  ignore(:stop, from: [:dispatched, :verified, :installing, :closing])
+
+  transition(:stop, from: :report_waiting, to: :closing, do: [cancel_report: nil])
+
+  ignore(:stop,
+    from: [
+      :dispatched,
+      :verified,
+      :installing,
+      :closing,
+      :correcting,
+      :running_correction,
+      :reporting,
+      :blocked
+    ]
+  )
 
   def sent_back?(_data, %{"outcome" => "unanswered"}), do: true
   def sent_back?(_data, _answer), do: false
