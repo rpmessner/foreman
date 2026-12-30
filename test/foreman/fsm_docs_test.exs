@@ -10,6 +10,13 @@ defmodule Foreman.FsmDocsTest do
     refute text =~ "live --> live"
   end
 
+  test "the records machine diagram and matrix match the compiled table" do
+    path = Path.expand("../../docs/machines/records_life.md", __DIR__)
+
+    assert File.read!(path) ==
+             Foreman.Fsm.Renderer.document(Foreman.Connect.RecordsLife, "records_life")
+  end
+
   test "matrix includes guarded fallbacks and ordered state effects" do
     text = FsmProbe.matrix()
 

@@ -14,8 +14,7 @@ defmodule Foreman.Connect.PullRequest do
   defp discover(run, workspace, previously_approved?) do
     %{"branch" => branch, "base_commit" => base} = workspace
 
-    with {:ok, remote} <- run.("git", ["config", "--local", "--get-all", "remote.origin.url"]),
-         {:ok, repo} <- repository(remote),
+    with {:ok, repo} <- origin_repository(run),
          {:ok, pulls} <-
            json(run, [
              "pr",
@@ -41,6 +40,84 @@ defmodule Foreman.Connect.PullRequest do
         target ->
           ready(run, branch, target)
       end
+    end
+  end
+
+  def origin_repository(run) do
+    with {:ok, remote} <- run.("git", ["config", "--local", "--get-all", "remote.origin.url"]),
+         do: repository(remote)
+  end
+
+  def records_target(run, branch, pin) do
+    with {:ok, repo} <- origin_repository(run),
+         {:ok, pulls} <-
+           json(run, [
+             "pr",
+             "list",
+             "--repo",
+             "github.com/#{repo}",
+             "--state",
+             "all",
+             "--head",
+             branch,
+             "--json",
+             @fields
+           ]),
+         true <- is_list(pulls) do
+      case Enum.filter(pulls, &match?(%{"headRefOid" => ^pin}, &1)) do
+        [] ->
+          {:ok, repo, nil, nil}
+
+        [entry] ->
+          with {:ok, target, state} <- parse(entry, repo, branch), do: {:ok, repo, target, state}
+
+        _ ->
+          {:error, "Multiple pull requests match the records commit."}
+      end
+    else
+      false -> {:error, "GitHub returned an invalid records pull list."}
+      error -> error
+    end
+  end
+
+  def check_records(run, branch, target, delay, permit) do
+    case view(run, branch, target) do
+      {:ok, ^target, "OPEN"} ->
+        with :ok <- permit.(), do: merge(run, branch, target, delay)
+
+      {:ok, ^target, {:merged, oid}} ->
+        {:merged, target["commit"], oid}
+
+      {:ok, ^target, :unconfirmed} ->
+        verify(run, branch, target, delay)
+
+      {:ok, _, _} ->
+        {:error, "The records pull request is no longer open at the approved head."}
+
+      error ->
+        error
+    end
+  end
+
+  def close_records(run, branch, target) do
+    case view(run, branch, target) do
+      {:ok, _, "OPEN"} ->
+        case run.("gh", [
+               "pr",
+               "close",
+               to_string(target["number"]),
+               "--repo",
+               "github.com/#{target["repo"]}"
+             ]) do
+          {:ok, _} -> :ok
+          error -> error
+        end
+
+      {:ok, _, _} ->
+        :ok
+
+      error ->
+        error
     end
   end
 

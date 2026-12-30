@@ -1,9 +1,8 @@
 # Docket connection fixtures
 
-`connect.schema.json` is byte-identical to the version 2 wire schema in the
-`rpmessner/docket` draft for `docket-uba.11`, commit
-`82cb6a0c7d4525bffe3ad867e07a8bd3d59897ac`. Copy it again from the merged
-revision when the draft lands. `docket connect --schema` outputs the schema.
+Both fixtures are byte-identical to `rpmessner/docket` at
+`b0f0f6713fa66582fec9266d96adad01f9d4062e` (wire version 2, including
+`docket-uba.10` and `docket-uba.11`).
 
-`connect.conversations` is unchanged from `rpmessner/docket` PR 658, commit
-`2efa72828a76411028ecc1288cda4533bf172933` (unchanged at merge).
+- `connect.schema.json`: output of `docket connect --schema`.
+- `connect.conversations`: `crates/docket-cli/tests/fixtures/connect.conversations`.
