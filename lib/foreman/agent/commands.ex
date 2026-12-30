@@ -18,13 +18,16 @@ defmodule Foreman.Agent.Commands do
       context = %{terminal_workspace: {terminal, workspace}}
 
       case action do
-        ["done", summary] when is_binary(summary) and summary != "" ->
+        ["done", summary | checks] when is_binary(summary) and summary != "" ->
           cond do
+            identity["runner_root"] ->
+              Session.root_done(session, terminal, summary, checks)
+
+            checks != [] ->
+              {:error, "Only the lead worker can name merge checks."}
+
             identity["child"] ->
               submit(session, finish_frame(run, summary), context, "Child result recorded.")
-
-            identity["runner_root"] ->
-              Session.root_done(session, terminal, summary)
 
             true ->
               finish(session, run, summary, context, facts, workspace)

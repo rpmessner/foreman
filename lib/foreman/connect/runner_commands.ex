@@ -4,6 +4,24 @@ defmodule Foreman.Connect.RunnerCommands do
   @callback run(term(), String.t(), [String.t()], Path.t()) ::
               {:ok, String.t()} | {:error, non_neg_integer() | atom(), String.t()}
 
+  defmodule OutputTail do
+    @moduledoc false
+    defstruct []
+
+    defimpl Collectable do
+      def into(_tail), do: {"", &collect/2}
+
+      defp collect(tail, {:cont, bytes}) do
+        output = tail <> bytes
+        size = byte_size(output)
+        binary_part(output, max(0, size - 8_192), min(size, 8_192)) |> :binary.copy()
+      end
+
+      defp collect(tail, :done), do: tail
+      defp collect(_tail, :halt), do: :ok
+    end
+  end
+
   defmodule System do
     @moduledoc false
     @behaviour Foreman.Connect.RunnerCommands
@@ -17,7 +35,8 @@ defmodule Foreman.Connect.RunnerCommands do
       with {:program, executable} when is_binary(executable) <-
              {:program, Elixir.System.find_executable(program)},
            timeout when is_binary(timeout) <- Elixir.System.find_executable("timeout") do
-        timed(timeout, executable, argv, cwd, env, limit)
+        output = if program == "sh", do: %OutputTail{}, else: ""
+        timed(timeout, executable, argv, cwd, env, limit, output)
       else
         {:program, nil} -> {:error, :enoent, ""}
         nil -> {:error, :missing_timeout, ""}
@@ -27,13 +46,18 @@ defmodule Foreman.Connect.RunnerCommands do
       ArgumentError -> {:error, :invalid_arguments, ""}
     end
 
-    defp timed(timeout, executable, argv, cwd, env, limit) do
+    defp timed(timeout, executable, argv, cwd, env, limit, output) do
       seconds = :erlang.float_to_binary(limit / 1000, decimals: 3)
       # GNU timeout puts the command in its own process group. Kill the whole
       # group at once so a shell exiting cannot spare a child that ignores TERM.
       args = ["--signal=KILL", seconds, executable | argv]
 
-      case Elixir.System.cmd(timeout, args, cd: cwd, stderr_to_stdout: true, env: env) do
+      case Elixir.System.cmd(timeout, args,
+             cd: cwd,
+             stderr_to_stdout: true,
+             env: env,
+             into: output
+           ) do
         {output, 0} -> {:ok, output}
         {output, 137} -> {:error, :timeout, output}
         {output, status} -> {:error, status, output}

@@ -3,7 +3,7 @@ defmodule Foreman.Connect.MergeGate do
 
   alias Foreman.Connect.{Blueprint, Execution, MergeLife, PullRequest}
 
-  def begin(record, factory, terminal, id, summary) do
+  def begin(record, factory, terminal, id, summary, checks) do
     cond do
       is_nil(record["execution"]) or Execution.child?(record) or
           not Execution.active?(record, terminal) ->
@@ -15,9 +15,13 @@ defmodule Foreman.Connect.MergeGate do
       :end not in Execution.allowed(record, factory) ->
         {:error, "Done requires a factory exit."}
 
+      not valid_checks?(checks) ->
+        {:error, "Name each check as one nonempty, single-line shell command."}
+
       true ->
-        {:ok,
-         Map.put(record, "merge", %{"phase" => "discovering", "id" => id, "summary" => summary})}
+        gate = %{"phase" => "discovering", "id" => id, "summary" => summary}
+        gate = if checks == [], do: gate, else: Map.put(gate, "checks", checks)
+        {:ok, Map.put(record, "merge", gate)}
     end
   end
 
@@ -123,6 +127,23 @@ defmodule Foreman.Connect.MergeGate do
 
   def valid_approval?(_), do: false
 
+  def verified(record, pin, oid) do
+    record
+    |> move(:verified)
+    |> update_in(["merge"], fn gate ->
+      gate |> Map.take(~w(phase id summary)) |> Map.merge(%{"pin" => pin, "merge_commit" => oid})
+    end)
+  end
+
+  def installing(record, command),
+    do: record |> move(:install) |> put_in(["merge", "install"], command)
+
+  def close(record, result) do
+    record
+    |> move(:close)
+    |> update_in(["merge"], &(&1 |> Map.delete("install") |> Map.put("result", result)))
+  end
+
   def approved_finish?(record, pin),
     do: covers?(record["last_outcome"], pin) or covers?(record["merge_approval"]["answer"], pin)
 
@@ -157,9 +178,10 @@ defmodule Foreman.Connect.MergeGate do
 
   def valid?(%{"execution" => %{"stack" => [_]}, "status" => status, "merge" => gate} = record) do
     valid_text?(gate["id"]) and valid_text?(gate["summary"]) and
+      valid_checks?(Map.get(gate, "checks", [])) and
       case {gate["phase"], status} do
         {"discovering", "working"} ->
-          map_size(gate) == 3
+          map_size(Map.delete(gate, "checks")) == 3
 
         {"waiting", "waiting"} ->
           valid_pin?(gate) and
@@ -173,6 +195,11 @@ defmodule Foreman.Connect.MergeGate do
         {"dispatched", status} when status in ~w(working stopping) ->
           valid_pin?(gate) and approved?(record)
 
+        {phase, status}
+        when phase in ~w(verified installing closing) and status in ~w(working stopping) ->
+          PullRequest.valid_oid?(gate["pin"]) and PullRequest.valid_oid?(gate["merge_commit"]) and
+            approved_finish?(record, gate["pin"]) and valid_closeout?(phase, gate)
+
         _ ->
           false
       end
@@ -180,10 +207,33 @@ defmodule Foreman.Connect.MergeGate do
 
   def valid?(_), do: false
 
+  defp valid_closeout?("verified", gate), do: map_size(gate) == 5
+
+  defp valid_closeout?("installing", gate),
+    do: map_size(gate) == 6 and valid_text?(gate["install"])
+
+  defp valid_closeout?("closing", gate) do
+    map_size(gate) == 6 and
+      case gate["result"] do
+        %{"outcome" => "merged", "after_merge" => [command]} -> valid_text?(command)
+        %{"outcome" => "merged"} = result -> map_size(result) == 1
+        %{"outcome" => "failed", "summary" => reason} -> valid_text?(reason)
+        _ -> false
+      end
+  end
+
   defp valid_pin?(gate),
     do:
-      map_size(gate) == 5 and valid_text?(gate["ask"]) and
+      map_size(Map.delete(gate, "checks")) == 5 and valid_text?(gate["ask"]) and
         PullRequest.valid_target?(gate["target"])
+
+  defp valid_checks?(checks) do
+    is_list(checks) and
+      Enum.all?(checks, fn check ->
+        valid_text?(check) and String.trim(check) != "" and
+          not Regex.match?(~r/[\x00-\x1f\x7f]/, check)
+      end)
+  end
 
   defp valid_text?(term), do: is_binary(term) and term != "" and String.valid?(term)
 

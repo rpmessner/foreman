@@ -2,7 +2,17 @@ defmodule Foreman.Connect.RunJobs do
   @moduledoc false
 
   alias Foreman.{Connect, Runs}
-  alias Foreman.Connect.{Execution, MergeGate, MergedWorkspace, PullRequest, Runner, Session}
+
+  alias Foreman.Connect.{
+    Closeout,
+    Execution,
+    MergeGate,
+    MergedWorkspace,
+    PullRequest,
+    Runner,
+    Session
+  }
+
   require Logger
 
   def schedule_agent_check(%{runner: nil}), do: :ok
@@ -195,8 +205,16 @@ defmodule Foreman.Connect.RunJobs do
 
   def retry(state, run, summary) do
     case state.jobs[run] do
-      :retry -> reconcile(drop(state, run), run, summary)
-      _ -> state
+      :retry ->
+        state = drop(state, run)
+
+        case summary do
+          {:closeout_result, result} -> closeout_result(state, run, result)
+          _ -> reconcile(state, run, summary)
+        end
+
+      _ ->
+        state
     end
   end
 
@@ -280,32 +298,62 @@ defmodule Foreman.Connect.RunJobs do
 
   defp settle(state, run, :merge_gate, result), do: settle_merge(state, run, result)
 
+  defp settle(state, run, :prepare_closeout, {:ok, nil}),
+    do: closeout_result(state, run, %{"outcome" => "merged"})
+
+  defp settle(state, run, :prepare_closeout, {:ok, command}) do
+    record = record(state, run)
+    checkout = Path.expand(record["execution"]["offer"]["checkout"])
+    oid = record["merge"]["merge_commit"]
+    session = self()
+
+    case save(state, run, MergeGate.installing(record, command)) do
+      {:ok, state} ->
+        job(state, run, {:install, command}, fn ->
+          :global.trans(
+            {{Closeout, checkout}, self()},
+            fn ->
+              if Process.alive?(session),
+                do: Closeout.install(state.runner, checkout, oid, command),
+                else: {:error, "Foreman ended before install."}
+            end,
+            [node()]
+          )
+        end)
+
+      {:error, reason} ->
+        retry_later(state, run, nil, reason)
+    end
+  end
+
+  defp settle(state, run, {:install, command}, :ok),
+    do: closeout_result(state, run, %{"outcome" => "merged", "after_merge" => [command]})
+
+  defp settle(state, run, kind, {:error, reason})
+       when kind == :prepare_closeout or elem(kind, 0) == :install,
+       do: closeout_failed(state, run, reason)
+
   defp settle(state, run, _job, {:error, reason}), do: reconcile(state, run, reason)
 
   defp settle_merge(state, run, result) do
     case record(state, run) do
-      %{"merge" => gate, "status" => "stopping"} ->
+      %{"merge" => _, "status" => "stopping"} ->
         case result do
-          {:merged, pin} -> merge_finish(state, run, gate, pin)
+          {:merged, pin, oid} -> update_execution(state, run, &MergeGate.verified(&1, pin, oid))
           {:verify_later, reason} -> retry_later(state, run, nil, reason)
           _ -> update_execution(state, run, &MergeGate.clear/1)
         end
 
-      %{"merge" => gate, "status" => "working"} = record ->
-        sent_back_head = record["execution"]["sent_back_head"]
-
+      %{"merge" => gate, "status" => "working"} ->
         case result do
-          {:ask, %{"commit" => ^sent_back_head}} ->
-            merge_problem(state, run, "The pull request is still at the sent-back head.")
-
-          {:ask, target} ->
-            ask_merge(state, run, target)
+          {:ask, target, checks} ->
+            ask_merge(state, run, target, checks)
 
           :done ->
-            merge_finish(state, run, gate, nil)
+            finish_done(state, run, gate)
 
-          {:merged, pin} ->
-            merge_finish(state, run, gate, pin)
+          {:merged, pin, oid} ->
+            update_execution(state, run, &MergeGate.verified(&1, pin, oid))
 
           :defer ->
             reconcile(state, run)
@@ -325,29 +373,26 @@ defmodule Foreman.Connect.RunJobs do
   defp merge_problem(state, run, reason),
     do: update_execution(state, run, &MergeGate.fail(&1, reason), {:merge_problem, reason})
 
-  defp ask_merge(state, run, target) do
-    frame = %{
-      "type" => "ask",
-      "kind" => "merge",
-      "run" => run,
-      "content" => %{"pull" => target["url"], "commit" => target["commit"]}
-    }
+  defp ask_merge(state, run, target, checks) do
+    content = %{"pull" => target["url"], "commit" => target["commit"]}
+    content = if checks == [], do: content, else: Map.put(content, "checks", checks)
+    frame = %{"type" => "ask", "kind" => "merge", "run" => run, "content" => content}
 
     merge_request(state, run, frame, %{merge_target: target})
   end
 
-  defp merge_finish(state, run, gate, pin) do
-    frame = %{
-      "type" => "finish",
-      "run" => run,
-      "outcome" => if(pin, do: "merged", else: "done"),
-      "summary" => gate["summary"]
-    }
+  defp finish_done(state, run, gate) do
+    frame = %{"type" => "finish", "run" => run, "outcome" => "done", "summary" => gate["summary"]}
+    merge_request(state, run, frame, %{unmerged_commits?: false, open_pull_request?: false})
+  end
 
-    if pin do
-      merge_request(state, run, Map.put(frame, "commit", pin), %{})
-    else
-      merge_request(state, run, frame, %{unmerged_commits?: false, open_pull_request?: false})
+  defp closeout_failed(state, run, reason),
+    do: closeout_result(state, run, %{"outcome" => "failed", "summary" => reason})
+
+  defp closeout_result(state, run, result) do
+    case save(state, run, MergeGate.close(record(state, run), result)) do
+      {:ok, state} -> reconcile(state, run)
+      {:error, reason} -> retry_later(state, run, {:closeout_result, result}, reason)
     end
   end
 
@@ -405,6 +450,37 @@ defmodule Foreman.Connect.RunJobs do
     end
   end
 
+  defp reconcile_merge(%{phase: :ready} = state, run, record, :prepare_closeout) do
+    checkout = Path.expand(record["execution"]["offer"]["checkout"])
+
+    job(state, run, :prepare_closeout, fn ->
+      Closeout.declaration(state.runner, checkout, record["merge"]["merge_commit"])
+    end)
+  end
+
+  defp reconcile_merge(%{phase: :ready} = state, run, record, :interrupted_install) do
+    command = inspect(record["merge"]["install"])
+
+    closeout_failed(
+      state,
+      run,
+      "Install #{command} was interrupted. Its result is unknown; Foreman did not retry it."
+    )
+  end
+
+  defp reconcile_merge(%{phase: :ready} = state, run, record, :finish_closeout) do
+    gate = record["merge"]
+
+    frame = %{
+      "type" => "finish",
+      "run" => run,
+      "commit" => gate["pin"],
+      "summary" => gate["summary"]
+    }
+
+    merge_request(state, run, Map.merge(frame, gate["result"]), %{})
+  end
+
   defp reconcile_merge(%{phase: :ready} = state, run, record, action) do
     session = self()
     workspace = record["workspace"]
@@ -423,20 +499,46 @@ defmodule Foreman.Connect.RunJobs do
     end
 
     job(state, run, :merge_gate, fn ->
-      case action do
-        :discover_pull ->
-          case MergeGate.approval_target(record) do
-            nil -> PullRequest.discover(cmd, workspace)
-            previous -> PullRequest.resume(cmd, workspace, previous, delay)
+      result =
+        case action do
+          :discover_pull ->
+            case MergeGate.approval_target(record) do
+              nil -> PullRequest.discover(cmd, workspace)
+              previous -> PullRequest.resume(cmd, workspace, previous, delay)
+            end
+
+          :check_answer ->
+            PullRequest.check(
+              cmd,
+              workspace["branch"],
+              target,
+              record["last_outcome"],
+              delay,
+              fn ->
+                GenServer.call(session, {:permit_merge, run}, :infinity)
+              end
+            )
+
+          :verify_dispatch ->
+            PullRequest.verify(cmd, workspace["branch"], target, delay)
+        end
+
+      sent_back_head = record["execution"]["sent_back_head"]
+
+      case result do
+        {:ask, %{"commit" => ^sent_back_head}} ->
+          {:error, "The pull request is still at the sent-back head."}
+
+        {:ask, %{"commit" => pin} = target} ->
+          checks = record["merge"]["checks"] || []
+          check = &Runner.shell(state.runner, workspace["worktree"], &1, 15 * 60_000)
+
+          with :ok <- PullRequest.run_checks(cmd, workspace, pin, checks, check) do
+            {:ask, target, checks}
           end
 
-        :check_answer ->
-          PullRequest.check(cmd, workspace["branch"], target, record["last_outcome"], delay, fn ->
-            GenServer.call(session, {:permit_merge, run}, :infinity)
-          end)
-
-        :verify_dispatch ->
-          PullRequest.verify(cmd, workspace["branch"], target, delay)
+        _ ->
+          result
       end
     end)
   end
@@ -447,10 +549,11 @@ defmodule Foreman.Connect.RunJobs do
          opts,
          %{
            "status" => "finished",
-           "last_outcome" => %{"outcome" => "merged"},
+           "last_outcome" => %{"outcome" => outcome, "commit" => pin},
            "execution" => _
          } = record
-       ),
+       )
+       when outcome in ~w(merged failed) and is_binary(pin),
        do: {:merged_workspace, MergedWorkspace.remove(opts, record)}
 
   defp cleanup_merged_workspace(_opts, _record), do: :ok
