@@ -291,8 +291,13 @@ defmodule Foreman.Connect.RunJobs do
           _ -> update_execution(state, run, &MergeGate.clear/1)
         end
 
-      %{"merge" => gate, "status" => "working"} ->
+      %{"merge" => gate, "status" => "working"} = record ->
+        sent_back_head = record["execution"]["sent_back_head"]
+
         case result do
+          {:ask, %{"commit" => ^sent_back_head}} ->
+            merge_problem(state, run, "The pull request is still at the sent-back head.")
+
           {:ask, target} ->
             ask_merge(state, run, target)
 
@@ -309,13 +314,16 @@ defmodule Foreman.Connect.RunJobs do
             retry_later(state, run, nil, reason)
 
           {:error, reason} ->
-            update_execution(state, run, &MergeGate.fail(&1, reason), {:merge_problem, reason})
+            merge_problem(state, run, reason)
         end
 
       _ ->
         reconcile(state, run)
     end
   end
+
+  defp merge_problem(state, run, reason),
+    do: update_execution(state, run, &MergeGate.fail(&1, reason), {:merge_problem, reason})
 
   defp ask_merge(state, run, target) do
     frame = %{

@@ -1,7 +1,7 @@
 defmodule Foreman.Connect.MergeGate do
   @moduledoc false
 
-  alias Foreman.Connect.{Execution, MergeLife}
+  alias Foreman.Connect.{Blueprint, Execution, MergeLife, PullRequest}
 
   def begin(record, factory, terminal, id, summary) do
     cond do
@@ -37,10 +37,46 @@ defmodule Foreman.Connect.MergeGate do
     |> put_in(["merge", "ask"], frame["ask"])
   end
 
-  def answered(%{"merge" => %{"ask" => ask}} = record, %{"ask" => ask}),
-    do: record |> remember_approval() |> drop_ask_frame() |> move(:answer)
+  def answered(%{"merge" => %{"ask" => ask} = gate} = record, %{"ask" => ask} = frame, factory) do
+    case step(gate, {:answer, frame}) do
+      {phase, []} ->
+        record
+        |> remember_approval()
+        |> put_in(["merge", "phase"], to_string(phase))
 
-  def answered(record, _frame), do: record
+      {_, [return_to_build: nil]} ->
+        send_back(record, factory, gate, frame["text"])
+    end
+  end
+
+  def answered(record, _frame, _factory), do: record
+
+  defp send_back(record, factory, gate, text) do
+    details = if text, do: " Details: #{JSON.encode!(text)}", else: ""
+    message = "The pull request was sent back. No merge was attempted.#{details}"
+    notice_id = "merge/#{gate["ask"]}"
+
+    record =
+      record
+      |> clear()
+      |> Map.delete("merge_approval")
+      |> put_in(["execution", "sent_back_head"], gate["target"]["commit"])
+
+    case Blueprint.retry_stage(factory, record["stage"]) do
+      nil ->
+        Execution.notice(
+          record,
+          notice_id,
+          Execution.top(record)["terminal"],
+          "#{message} The blueprint does not name a single retry stage. " <>
+            "Choose the route back to build, or stop with a reason."
+        )
+
+      stage ->
+        message = "#{message} Returned to #{Enum.join(stage, "/")}."
+        Execution.reenter(record, factory, stage, notice_id, message)
+    end
+  end
 
   def refused(
         %{"merge" => %{"phase" => "waiting", "ask" => id}} = record,
@@ -81,7 +117,7 @@ defmodule Foreman.Connect.MergeGate do
   def approval_target(record), do: record["merge_approval"]["target"]
 
   def valid_approval?(%{"target" => target, "answer" => answer} = approval) do
-    map_size(approval) == 2 and Foreman.Connect.PullRequest.valid_target?(target) and
+    map_size(approval) == 2 and PullRequest.valid_target?(target) and
       covers?(answer, target["commit"])
   end
 
@@ -147,7 +183,7 @@ defmodule Foreman.Connect.MergeGate do
   defp valid_pin?(gate),
     do:
       map_size(gate) == 5 and valid_text?(gate["ask"]) and
-        Foreman.Connect.PullRequest.valid_target?(gate["target"])
+        PullRequest.valid_target?(gate["target"])
 
   defp valid_text?(term), do: is_binary(term) and term != "" and String.valid?(term)
 

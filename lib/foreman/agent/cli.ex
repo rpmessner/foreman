@@ -68,5 +68,13 @@ defmodule Foreman.Agent.CLI do
   defp parse(["ask" | _]), do: {:error, "Use foreman ask question or foreman ask pictures."}
   defp parse(["done", summary]) when summary != "", do: {:ok, ["done", summary]}
   defp parse(["done" | _]), do: {:error, "Use foreman done followed by one summary."}
-  defp parse(_), do: {:error, "Use stage, ask or done."}
+
+  defp parse(["abort", reason]) do
+    if String.trim(reason) == "",
+      do: {:error, "Use foreman abort followed by one reason."},
+      else: {:ok, ["abort", reason]}
+  end
+
+  defp parse(["abort" | _]), do: {:error, "Use foreman abort followed by one reason."}
+  defp parse(_), do: {:error, "Use stage, ask, done or abort."}
 end
