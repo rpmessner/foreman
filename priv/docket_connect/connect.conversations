@@ -95,9 +95,11 @@ docket {"type":"ack","id":"f-24"}
 foreman {"type":"ask","id":"f-25","run":"run-13","ask":"work","kind":"merge","content":{"pull":"https://github.com/example/demo/pull/13","commit":"8888888888888888888888888888888888888888","checks":["mix precommit"]}}
 docket {"type":"ack","id":"f-25"}
 
-# A completion report must account for the declared install. The run can retry.
+# A completion report must account for the declared install, even when after_merge is omitted. The run can retry.
+foreman {"type":"finish","id":"f-27","run":"run-9","outcome":"merged","summary":"Merged.","commit":"9999999999999999999999999999999999999999"}
+docket {"type":"refusal","id":"f-27","code":"not_allowed","message":"Required after-merge commands not reported.\nmissing: \"task install\""}
 foreman {"type":"finish","id":"f-15","run":"run-9","outcome":"merged","summary":"Installed.","commit":"9999999999999999999999999999999999999999","after_merge":["true"]}
-docket {"type":"refusal","id":"f-15","code":"not_allowed","message":"Required after-merge commands not reported: {\"task install\"}."}
+docket {"type":"refusal","id":"f-15","code":"not_allowed","message":"Required after-merge commands not reported.\nmissing: \"task install\""}
 foreman {"type":"finish","id":"f-16","run":"run-9","outcome":"merged","summary":"Installed.","commit":"9999999999999999999999999999999999999999","after_merge":["task install"]}
 docket {"type":"ack","id":"f-16"}
 

@@ -148,24 +148,29 @@ defmodule Foreman.ConnectConversationsTest do
     end
   end
 
-  test "replays refusal of an incomplete finish, the corrected finish, and its ack" do
+  test "replays refusal of omitted and incomplete attestations before the corrected finish" do
     replayed =
-      replay(96..102, session(approved_run("run-9")), %{
+      replay(99..104, session(approved_run("run-9")), %{
         99 => {:send, :foreman},
-        101 => {:send, :foreman}
+        101 => {:send, :foreman},
+        103 => {:send, :foreman}
       })
 
     assert %{
              "status" => "finished",
              "outbox" => [],
-             "refusals" => [%{"id" => "f-15", "code" => "not_allowed", "type" => "finish"}]
+             "refusals" => [
+               %{"id" => "f-15", "code" => "not_allowed", "type" => "finish"},
+               %{"id" => "f-27", "code" => "not_allowed", "type" => "finish"}
+             ]
            } = replayed.state.runs["run-9"]
 
+    refute Map.has_key?(replayed.sent["f-27"], "after_merge")
     assert %{"after_merge" => ["task install"]} = replayed.sent["f-16"]
   end
 
   test "replays a failed install without an install attestation" do
-    replayed = replay(105..106, session(approved_run("run-14")), %{105 => {:send, :foreman}})
+    replayed = replay(107..108, session(approved_run("run-14")), %{107 => {:send, :foreman}})
 
     assert %{"outcome" => "failed", "summary" => "Install failed."} =
              replayed.state.runs["run-14"]["last_outcome"]
@@ -173,11 +178,11 @@ defmodule Foreman.ConnectConversationsTest do
 
   test "owner stop and unknown run refusal" do
     drivers = %{
-      111 => {:send, :foreman, finish("f-6", "run-3", "stopped", "Stopped by the owner.")},
-      113 => :probe_missing
+      113 => {:send, :foreman, finish("f-6", "run-3", "stopped", "Stopped by the owner.")},
+      115 => :probe_missing
     }
 
-    replayed = replay(109..114, session(working("run-3")), drivers)
+    replayed = replay(111..116, session(working("run-3")), drivers)
     assert Enum.any?(replayed.effects, &match?({:stop, %{"run" => "run-3"}}, &1))
 
     assert Enum.any?(
@@ -190,10 +195,10 @@ defmodule Foreman.ConnectConversationsTest do
     s = session(working("run-1"))
 
     replayed =
-      replay(117..119, s, %{
-        117 => {:with_facts, "{", %{line_number: 2}},
-        118 => {:with_facts, ~s({"type":"start","id":"d-2"}), %{line_number: 3}},
-        119 => ~s({"type":"hello","version":3,"runs":[]})
+      replay(119..121, s, %{
+        119 => {:with_facts, "{", %{line_number: 2}},
+        120 => {:with_facts, ~s({"type":"start","id":"d-2"}), %{line_number: 3}},
+        121 => ~s({"type":"hello","version":3,"runs":[]})
       })
 
     assert [
