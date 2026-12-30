@@ -467,21 +467,27 @@ defmodule Foreman.Connect.Runner do
   end
 
   def shell(opts, cwd, text, timeout) do
-    {module, arg} = Keyword.get(opts, :commands, {RunnerCommands.System, nil})
-
-    arg =
-      if module == RunnerCommands.System, do: Keyword.put(arg || [], :timeout, timeout), else: arg
-
-    case module.run(arg, "sh", ["-c", text], cwd) do
+    case shell_result(opts, cwd, text, timeout) do
       {:ok, _} ->
         :ok
 
       {:error, status, output} ->
         result = if status == :timeout, do: "timed out", else: "failed (#{status})"
-        tail = output |> String.replace_invalid() |> String.trim() |> String.slice(-500..-1//1)
-        {:error, String.trim("#{inspect(text)} #{result}. #{tail}")}
+        {:error, String.trim("#{inspect(text)} #{result}. #{output_tail(output)}")}
     end
   end
+
+  def shell_result(opts, cwd, text, timeout) do
+    {module, arg} = Keyword.get(opts, :commands, {RunnerCommands.System, nil})
+
+    arg =
+      if module == RunnerCommands.System, do: Keyword.put(arg || [], :timeout, timeout), else: arg
+
+    module.run(arg, "sh", ["-c", text], cwd)
+  end
+
+  def output_tail(output),
+    do: output |> String.replace_invalid() |> String.trim() |> String.slice(-500..-1//1)
 
   def command(opts, cwd, program, args) do
     {module, arg} = Keyword.get(opts, :commands, {RunnerCommands.System, nil})

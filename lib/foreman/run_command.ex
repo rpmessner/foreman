@@ -62,8 +62,7 @@ defmodule Foreman.RunCommand do
        %{
          factory: Path.expand(settings["factory"]),
          runs: Path.expand(settings["runs"]),
-         agent_args: Map.get(settings, "agent_args", %{}),
-         docket_uba_11: Map.get(settings, "docket_uba_11", false)
+         agent_args: Map.get(settings, "agent_args", %{})
        }}
     end
   end
@@ -83,7 +82,7 @@ defmodule Foreman.RunCommand do
         else
           _ ->
             {:error,
-             "#{file}: use a JSON object with absolute paths for factory and runs and a boolean docket_uba_11."}
+             "#{file}: use a JSON object with factory, runs, or agent_args only. Paths must be absolute."}
         end
 
       {:error, :enoent} ->
@@ -97,7 +96,6 @@ defmodule Foreman.RunCommand do
   defp valid_setting?({key, <<"/", _::binary>> = path}) when key in ~w(factory runs),
     do: not String.contains?(path, <<0>>)
 
-  defp valid_setting?({"docket_uba_11", enabled}), do: is_boolean(enabled)
   defp valid_setting?(_), do: false
 
   defp validate_agent_args(args) do
@@ -160,7 +158,7 @@ defmodule Foreman.RunCommand do
   end
 
   defp runner_options(settings) do
-    opts = [agent_args: settings.agent_args, docket_uba_11: settings.docket_uba_11]
+    opts = [agent_args: settings.agent_args]
 
     case System.get_env("RELEASE_ROOT") do
       nil -> opts
