@@ -4,6 +4,7 @@ defmodule Foreman.Connect.RunJobs do
   alias Foreman.{Connect, Runs}
 
   alias Foreman.Connect.{
+    Blueprint,
     Closeout,
     Execution,
     MergeGate,
@@ -337,7 +338,12 @@ defmodule Foreman.Connect.RunJobs do
     end
   end
 
-  defp settle(state, run, {:launch, offer}, {:ok, workspace, stage}) do
+  defp settle(
+         state,
+         run,
+         {:launch, offer},
+         {:ok, %{"terminals" => [terminal]} = workspace, stage}
+       ) do
     case record(state, run) do
       %{"status" => "offered"} ->
         frame = %{
@@ -347,7 +353,13 @@ defmodule Foreman.Connect.RunJobs do
           "note" => "Agent started."
         }
 
-        case Session.workspace_request(state, frame, %{started_workspace: workspace, offer: offer}) do
+        context = %{
+          started_workspace: workspace,
+          offer: offer,
+          observation: {:agent_started, Blueprint.root_worker(state.factory), terminal}
+        }
+
+        case Session.workspace_request(state, frame, context) do
           {state, :ok} -> state
           {state, {:error, _}} -> reconcile(state, run, "Could not record the started agent.")
         end
@@ -368,9 +380,16 @@ defmodule Foreman.Connect.RunJobs do
   defp settle(state, run, {:launch, _}, {:error, reason, :no_terminal}),
     do: reconcile(state, run, {reason, false})
 
-  defp settle(state, run, kind, {:ok, terminal}) when kind in [:launch_child, :attach_child],
-    do:
-      update_execution(state, run, &Execution.attached(&1, terminal), {:child_started, terminal})
+  defp settle(state, run, kind, {:ok, terminal}) when kind in [:launch_child, :attach_child] do
+    worker = Execution.top(record(state, run))["worker"]
+
+    update_execution(
+      state,
+      run,
+      &Execution.attached(&1, terminal),
+      {:agent_started, worker, terminal}
+    )
+  end
 
   defp settle(state, run, :find_child, {:ok, [terminal]}),
     do: settle(state, run, :attach_child, {:ok, terminal})

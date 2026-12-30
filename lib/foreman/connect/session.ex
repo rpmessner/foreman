@@ -580,8 +580,13 @@ defmodule Foreman.Connect.Session do
         end)
 
         if outgoing && lines != [] && not List.keymember?(remaining, :problem, 0) do
-          {frame, workspace} = outgoing
-          observe(state, {:outgoing, frame, workspace, send_now? and written == :ok}, run)
+          {frame, observation} = outgoing
+
+          observe(
+            state,
+            observation || {:outgoing, frame, nil, send_now? and written == :ok},
+            run
+          )
         end
 
         state =
@@ -615,7 +620,7 @@ defmodule Foreman.Connect.Session do
     with {:ok, id} <- allocate_id(state),
          frame <- workspace_frame(frame, id, context),
          {:ok, result} <- step(state, {:send, :foreman, frame}, context) do
-      commit(state, result, :workspace, {frame, context[:started_workspace]})
+      commit(state, result, :workspace, {frame, context[:observation]})
     else
       {:error, _} = failure -> {state, failure}
     end
