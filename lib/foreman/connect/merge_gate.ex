@@ -9,7 +9,7 @@ defmodule Foreman.Connect.MergeGate do
           not Execution.active?(record, terminal) ->
         {:error, "Only the active root worker can finish the run."}
 
-      record["merge"] || record["status"] != "working" || Execution.pending_notice(record) ->
+      record["merge"] || record["status"] != "working" || Execution.blocking_notice?(record) ->
         {:error, "Wait for Foreman to finish the pending step or deliver its notice."}
 
       :end not in Execution.allowed(record, factory) ->

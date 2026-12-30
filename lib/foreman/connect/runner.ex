@@ -1,7 +1,7 @@
 defmodule Foreman.Connect.Runner do
   @moduledoc false
 
-  alias Foreman.{Connect.Blueprint, Connect.RunnerCommands, Runs}
+  alias Foreman.{Connect.Blueprint, Connect.Execution, Connect.RunnerCommands, Runs}
 
   @default_agent {"pi", ["--model", "openai-codex/gpt-6.2-sol"]}
   @origin "refs/remotes/origin/main"
@@ -193,6 +193,53 @@ defmodule Foreman.Connect.Runner do
     end
   end
 
+  def saved_terminals(opts, cwd, record) do
+    known = record["workspace"]["terminals"] || []
+
+    attempt =
+      case record["launch"] do
+        %{"terminal_requested" => true, "name" => name, "workspace" => %{"worktree" => path}} ->
+          find_attempt(opts, cwd, name, path)
+
+        _ ->
+          if Execution.child_effect(record) == :find_child,
+            do: child_attempt(opts, cwd, record),
+            else: {:ok, []}
+      end
+
+    with {:ok, extra} <- attempt, do: {:ok, Enum.uniq(known ++ extra)}
+  end
+
+  # Herdr kills dependent children when their parent ends. Its kill API has no
+  # non-cascading mode, so refuse if the live listing shows another run's child.
+  def check_saved_terminal_children(_opts, _cwd, [], _owned), do: :ok
+
+  def check_saved_terminal_children(opts, cwd, parents, owned) do
+    with {:ok, output} <- run(opts, cwd, "hc", ["ls", "--json"]),
+         {:ok, %{"terminals" => entries}} when is_list(entries) <- JSON.decode(output) do
+      child =
+        Enum.find(entries, fn
+          %{"parent" => parent, "address" => address} ->
+            parent in parents and address not in owned
+
+          _ ->
+            false
+        end)
+
+      case child do
+        nil ->
+          :ok
+
+        %{"parent" => parent, "address" => address} ->
+          {:error,
+           "Herdr terminal #{address} is a child of #{parent} but is not part of this run."}
+      end
+    else
+      {:error, reason} when is_binary(reason) -> {:error, reason}
+      _ -> {:error, "Could not read Herdr's terminal list."}
+    end
+  end
+
   def terminal_status(opts, cwd, terminal) do
     if local_terminal?(terminal) do
       case command(opts, cwd, "hc", ["get", "--json", terminal]) do
@@ -346,12 +393,17 @@ defmodule Foreman.Connect.Runner do
     push this run's branch and open a pull request into main in its origin repo first.
     Make sure the pull request head matches this worktree's HEAD. Foreman checks the
     branch, asks for approval of that exact commit in Docket, and handles the merge.
-    Wait for Foreman; it will finish the run or tell you what needs attention.
+    Wait for Foreman without editing; it will finish the run or tell you what needs attention.
+    If a sent-back pull request restarts a child, wait for that child's result before editing.
     """
 
   defp role_instructions(:child, cli),
-    do:
-      "Work only within your initial stage. At its exit, use `#{cli} done '<summary>'`; Foreman ends this terminal and gives your result to the parent, not Docket."
+    do: """
+    Work only within your initial stage. At its exit, use `#{cli} done '<summary>'`;
+    Foreman ends this terminal and gives your result to the parent, not Docket.
+    Use `#{cli} ask-lead '<question>'` to ask your lead about files, publishing or who edits what.
+    You can keep working or wait. You are the only worker who may edit while you own the active stage.
+    """
 
   defp prompt(opts, factory, offer, checkout, workspace, stage, worker, role) do
     cli = opts |> Keyword.get(:agent_cli, "foreman") |> shell_word()
@@ -382,8 +434,13 @@ defmodule Foreman.Connect.Runner do
     `#{cli} ask question '<question>'` or `#{cli} ask pictures <choices.json>`.
     If you cannot continue, use `#{cli} abort '<reason>'` to stop the run.
     #{path_note}#{role_instructions(role, cli)}
-    Foreman starts a child when you enter a stage owned by a different worker.
-    Wait for its result, then choose the outgoing route from that stage.
+    Stop editing before entering a stage owned by a different worker: Foreman starts a child.
+    Do not edit the worktree while your child runs.
+    You may edit again only after Foreman returns the child's result.
+    Then choose the outgoing route from that stage.
+    Answer your child's routine questions yourself with `#{cli} answer-child <question-id> '<answer>'`.
+    Only send a question to the owner when the owner has a real choice to make.
+    If your child is active, tell it to use `#{cli} ask question` for that choice.
     Wait for Foreman's owner answer after asking; act only once per notice ID.
     Do not use Docket directly, start child agents yourself, bypass a gate,
     or merge from this terminal.

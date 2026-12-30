@@ -76,5 +76,23 @@ defmodule Foreman.Agent.CLI do
   end
 
   defp parse(["abort" | _]), do: {:error, "Use foreman abort followed by one reason."}
-  defp parse(_), do: {:error, "Use stage, ask, done or abort."}
+
+  defp parse(["ask-lead", question]) do
+    if String.trim(question) == "",
+      do: parse(["ask-lead"]),
+      else: {:ok, ["ask-lead", question]}
+  end
+
+  defp parse(["ask-lead" | _]), do: {:error, "Use foreman ask-lead followed by one question."}
+
+  defp parse(["answer-child", id, answer]) do
+    if String.trim(id) == "" or String.trim(answer) == "",
+      do: parse(["answer-child"]),
+      else: {:ok, ["answer-child", id, answer]}
+  end
+
+  defp parse(["answer-child" | _]),
+    do: {:error, "Use foreman answer-child followed by the question ID and one answer."}
+
+  defp parse(_), do: {:error, "Use stage, ask, ask-lead, answer-child, done or abort."}
 end

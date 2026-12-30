@@ -58,6 +58,10 @@ defmodule Foreman.Connect.Session do
   def root_done(session, terminal, summary),
     do: GenServer.call(session, {:root_done, terminal, summary}, :infinity)
 
+  @doc false
+  def lead_message(session, terminal, action),
+    do: GenServer.call(session, {:lead_message, terminal, action}, :infinity)
+
   @impl true
   def init(opts) do
     Process.flag(:trap_exit, true)
@@ -103,6 +107,21 @@ defmodule Foreman.Connect.Session do
   @impl true
   def handle_call({:run_for_terminal, terminal}, _from, state) do
     {:reply, terminal_run(state, terminal), state}
+  end
+
+  def handle_call({:lead_message, terminal, action}, _from, state) do
+    with {:ok, %{"run" => run}} <- terminal_run(state, terminal),
+         %{"status" => status} = record when status in ~w(working waiting) <- runs(state)[run],
+         {:ok, next, sentence} <- Execution.lead_message(record, terminal, action),
+         :ok <- Runs.put(state.folder, next) do
+      state = put_in(state.conversation.runs[run], next)
+      {:reply, {:ok, sentence}, RunJobs.committed(state, [{:persist, next}], [])}
+    else
+      {:error, %{message: sentence}} -> {:reply, {:error, sentence}, state}
+      {:error, sentence} when is_binary(sentence) -> {:reply, {:error, sentence}, state}
+      {:error, _} -> {:reply, {:error, "Foreman could not save the message."}, state}
+      _ -> {:reply, {:error, "This run is no longer working."}, state}
+    end
   end
 
   def handle_call({:permit_terminal, run}, {pid, _}, state),
@@ -170,10 +189,16 @@ defmodule Foreman.Connect.Session do
     with :ok <- check_terminal(state, frame["run"], context),
          {:ok, id} <- allocate_id(state),
          frame = Map.put(frame, "id", id),
-         {:ok, result} <- step(state, {:send, origin, frame}, context) do
+         {:ok, {next, _, _} = result} <- step(state, {:send, origin, frame}, context) do
       case commit(state, result, nil, {frame, nil}) do
         {state, :ok} ->
-          {state, {:ok, id}}
+          reply =
+            if context[:stage_command?] &&
+                 Execution.child_effect(next.runs[frame["run"]]) == :launch_child,
+               do: {:ok, id, :starting_child},
+               else: {:ok, id}
+
+          {state, reply}
 
         {state, {:error, %{operation: :write} = problem}} ->
           {state, {:error, Map.merge(problem, %{id: id, queued?: true})}}
@@ -279,12 +304,12 @@ defmodule Foreman.Connect.Session do
   end
 
   defp open(state) do
-    case Runs.open(state.folder) do
-      {:ok, runs, problems} ->
+    case Runs.resumable(state.folder) do
+      {:ok, runs, problems, ended} ->
         Enum.each(problems, &notify(state, {:unreadable_run, &1}))
 
         reconnecting? = not is_nil(state.conversation)
-        state = %{state | conversation: Connect.new(state.factory, runs)}
+        state = %{state | conversation: Connect.new(state.factory, runs, ended)}
         state = if reconnecting?, do: state, else: RunJobs.recover(state)
 
         case state.transport.open(state.command, state.cwd) do

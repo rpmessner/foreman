@@ -123,4 +123,6 @@ Names are at most 32 characters (`hc run --help`). In the slice 8 release check,
 
 `hc get --json <address>` on scratch terminal `t10dd` exited 0 and reported `address: "t10dd", state: "live"`. After `hc kill --json t10dd`, the same lookup returned the same address with `state: "finished", reason: "killed"`. After `hc rm t10dd`, it exited 3 with JSON `error.kind: "not_found"`. Foreman checks the recorded address directly; an omitted listing entry or any other error cannot establish that a terminal ended.
 
+On `hc 0.1.23`, `hc kill --json` on scratch parent `t10jm` also killed its scratch child `t10jn`, even though only the parent address was passed. `hc ls --json` gives live child addresses and their `parent`; `hc get --json` exposes `die_with_parent` (`false` on a scratch child launched with `--outlive-parent`). `hc kill` has no option to skip dependent children.
+
 `PATH=/scratch/bin:$PATH hc run -- /bin/sh -c 'printf "%s\n" "$PATH"'` printed the daemon's `PATH`, without `/scratch/bin`. `hc run --help` lists no environment override. Run prompts use the release's absolute `bin/foreman` path so the worker does not call another `foreman` on the daemon's `PATH`.
