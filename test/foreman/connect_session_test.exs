@@ -430,7 +430,7 @@ defmodule Foreman.ConnectSessionTest do
   test "replays the recorded changed PR head and answers at both pins", %{tmp_dir: folder} do
     {session, child} = resume_working_run(folder, "run-2")
 
-    for {ask_line, ack_line, answer_line, reply_line} <- [{23, 24, 25, 26}, {27, 28, 29, 30}] do
+    for {ask_line, ack_line, answer_line, reply_line} <- [{63, 64, 65, 66}, {67, 68, 69, 70}] do
       id = request_recorded(session, child, :foreman, ask_line)
       receive_frame(session, child, %{recorded(ack_line) | "id" => id})
       answer = recorded(answer_line)
@@ -447,26 +447,26 @@ defmodule Foreman.ConnectSessionTest do
               }
             }, []} = Runs.open(folder)
 
-    assert pin == recorded(29)["commit"]
+    assert pin == recorded(69)["commit"]
     refute_received {:written, _, _}
   end
 
   @tag :tmp_dir
   test "replays the recorded stop and unknown-run refusal", %{tmp_dir: folder} do
     {session, child} = resume_working_run(folder, "run-3")
-    stop = recorded(33)
+    stop = recorded(109)
     receive_frame(session, child, stop)
-    expect_frame(child, recorded(34))
+    expect_frame(child, recorded(110))
     assert_received {:effect, {:stop, ^stop}}
-    id = request_recorded(session, child, :foreman, 35)
-    receive_frame(session, child, %{recorded(36) | "id" => id})
+    id = request_recorded(session, child, :foreman, 111)
+    receive_frame(session, child, %{recorded(112) | "id" => id})
 
-    # The missing-run probe in line 37 represents a sender other than Session:
+    # The missing-run probe represents a sender other than Session:
     # this session refuses it locally before Docket can see it.
     assert {:error, %{code: :unknown_run, message: "Foreman does not hold this run."}} =
-             Session.request(session, {:send, :foreman, Map.delete(recorded(37), "id")})
+             Session.request(session, {:send, :foreman, Map.delete(recorded(113), "id")})
 
-    refusal = recorded(38)
+    refusal = recorded(114)
     receive_frame(session, child, refusal)
     assert_received {:effect, {:refusal, ^refusal, nil}}
     assert {:ok, %{"run-3" => %{"status" => "finished", "outbox" => []}}, []} = Runs.open(folder)
@@ -477,7 +477,7 @@ defmodule Foreman.ConnectSessionTest do
   test "replays the recorded refusals without consuming a rejected answer", %{tmp_dir: folder} do
     {session, child} = start_session_with_hello(folder, handler: {Handler, {self(), :accept}})
     bytes(session, child, "{\n")
-    expect_frame(child, recorded(41))
+    expect_frame(child, recorded(117))
     assert_received {:effect, {:problem, %{code: :invalid, line_number: 2}}}
 
     receive_frame(session, child, recorded(5))
@@ -492,7 +492,7 @@ defmodule Foreman.ConnectSessionTest do
 
     answer = recorded(13)
     receive_frame(session, child, %{answer | "outcome" => "future_answer"})
-    expect_frame(child, recorded(42))
+    expect_frame(child, recorded(118))
     assert_received {:effect, {:problem, %{code: :invalid}}}
     refute_received {:effect, {:answer, _}}
     refute_received {:written, _, _}
@@ -509,7 +509,7 @@ defmodule Foreman.ConnectSessionTest do
                     when elem(event, 0) in [:written, :closed] and elem(event, 1) == connection
 
     assert {:written, ^connection, line} = event
-    assert JSON.decode!(line) == recorded(43)
+    assert JSON.decode!(line) == recorded(119)
     assert_closed(child)
     assert_received {:effect, {:problem, %{code: :out_of_date}}}
     assert {:ok, ^waiting, []} = Runs.open(folder)
