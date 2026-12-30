@@ -909,7 +909,7 @@ defmodule Foreman.ConnectRunnerTest do
     crash(session)
     {session, peer} = start_runner(dir, opts ++ [handler: {RefusalCheckpoint, self()}])
     assert_receive {:frame, ^peer, ^finish}, 1_000
-    refuse_finish(session, peer, id, [missing])
+    missing_lines(session, peer, finish, [missing])
     assert_receive :saved_refusal
     assert saved(dir)["status"] == "working"
     assert File.read!(Path.join(dir, "installed")) == "install\n"
@@ -926,7 +926,7 @@ defmodule Foreman.ConnectRunnerTest do
                    1_000
 
     assert corrected != id
-    refuse_finish(session, peer, id, [missing])
+    missing_lines(session, peer, finish, [missing])
     crash(session)
     {session, peer} = start_runner(dir, opts)
     assert_receive {:frame, ^peer, ^retry}, 1_000
@@ -1141,18 +1141,7 @@ defmodule Foreman.ConnectRunnerTest do
       "type" => "refusal",
       "id" => frame["id"],
       "code" => "not_allowed",
-      "message" => "These commands were not reported:\n" <> suffix
-    })
-  end
-
-  defp refuse_finish(session, peer, id, commands) do
-    names = Enum.map_join(commands, ", ", &JSON.encode!/1)
-
-    incoming(session, peer, %{
-      "type" => "refusal",
-      "id" => id,
-      "code" => "not_allowed",
-      "message" => "Required after-merge commands not reported: {#{names}}."
+      "message" => "Required after-merge commands not reported.\n" <> suffix
     })
   end
 

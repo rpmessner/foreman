@@ -454,19 +454,19 @@ defmodule Foreman.ConnectSessionTest do
   @tag :tmp_dir
   test "replays the recorded stop and unknown-run refusal", %{tmp_dir: folder} do
     {session, child} = resume_working_run(folder, "run-3")
-    stop = recorded(109)
+    stop = recorded(111)
     receive_frame(session, child, stop)
-    expect_frame(child, recorded(110))
+    expect_frame(child, recorded(112))
     assert_received {:effect, {:stop, ^stop}}
-    id = request_recorded(session, child, :foreman, 111)
-    receive_frame(session, child, %{recorded(112) | "id" => id})
+    id = request_recorded(session, child, :foreman, 113)
+    receive_frame(session, child, %{recorded(114) | "id" => id})
 
     # The missing-run probe represents a sender other than Session:
     # this session refuses it locally before Docket can see it.
     assert {:error, %{code: :unknown_run, message: "Foreman does not hold this run."}} =
-             Session.request(session, {:send, :foreman, Map.delete(recorded(113), "id")})
+             Session.request(session, {:send, :foreman, Map.delete(recorded(115), "id")})
 
-    refusal = recorded(114)
+    refusal = recorded(116)
     receive_frame(session, child, refusal)
     assert_received {:effect, {:refusal, ^refusal, nil}}
     assert {:ok, %{"run-3" => %{"status" => "finished", "outbox" => []}}, []} = Runs.open(folder)
@@ -477,7 +477,7 @@ defmodule Foreman.ConnectSessionTest do
   test "replays the recorded refusals without consuming a rejected answer", %{tmp_dir: folder} do
     {session, child} = start_session_with_hello(folder, handler: {Handler, {self(), :accept}})
     bytes(session, child, "{\n")
-    expect_frame(child, recorded(117))
+    expect_frame(child, recorded(119))
     assert_received {:effect, {:problem, %{code: :invalid, line_number: 2}}}
 
     receive_frame(session, child, recorded(5))
@@ -492,7 +492,7 @@ defmodule Foreman.ConnectSessionTest do
 
     answer = recorded(13)
     receive_frame(session, child, %{answer | "outcome" => "future_answer"})
-    expect_frame(child, recorded(118))
+    expect_frame(child, recorded(120))
     assert_received {:effect, {:problem, %{code: :invalid}}}
     refute_received {:effect, {:answer, _}}
     refute_received {:written, _, _}
@@ -509,7 +509,7 @@ defmodule Foreman.ConnectSessionTest do
                     when elem(event, 0) in [:written, :closed] and elem(event, 1) == connection
 
     assert {:written, ^connection, line} = event
-    assert JSON.decode!(line) == recorded(119)
+    assert JSON.decode!(line) == recorded(121)
     assert_closed(child)
     assert_received {:effect, {:problem, %{code: :out_of_date}}}
     assert {:ok, ^waiting, []} = Runs.open(folder)
