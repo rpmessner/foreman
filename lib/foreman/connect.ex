@@ -133,7 +133,7 @@ defmodule Foreman.Connect do
     cond do
       not Execution.active?(record, terminal) -> :inactive_terminal
       record["merge"] -> :merge_pending
-      Execution.pending_notice(record) -> :pending_notice
+      Execution.blocking_notice?(record) -> :pending_notice
       true -> :ok
     end
   end
