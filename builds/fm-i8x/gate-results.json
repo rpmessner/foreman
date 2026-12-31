@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "records": [
+    {
+      "pull": "https://github.com/rpmessner/foreman/pull/58",
+      "head": "f89f779dc53d2debaedee79e074626c8b433f738",
+      "result": "pass",
+      "commands": [
+        "mix precommit"
+      ],
+      "at": "2026-12-30T02:17:37.129819919Z"
+    },
+    {
+      "pull": "https://github.com/rpmessner/foreman/pull/58",
+      "head": "f4abbc7d9de6b937b1b6e00604452d35da2ca1cd",
+      "result": "pass",
+      "commands": [
+        "mix precommit"
+      ],
+      "at": "2026-12-30T20:22:06.656004147Z"
+    }
+  ]
+}
