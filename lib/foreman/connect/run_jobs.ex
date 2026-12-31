@@ -448,7 +448,7 @@ defmodule Foreman.Connect.RunJobs do
     record = record(state, run)
 
     case save(state, run, MergeGate.installing(record, command)) do
-      {:ok, state} -> checkout_command(state, run, {:install, command}, &Closeout.install/4)
+      {:ok, state} -> checkout_command(state, run, {:install, command}, &Closeout.install/5)
       {:error, reason} -> retry_later(state, run, nil, reason)
     end
   end
@@ -615,7 +615,14 @@ defmodule Foreman.Connect.RunJobs do
         {{Closeout, checkout}, self()},
         fn ->
           if Process.alive?(session),
-            do: execute.(state.runner, checkout, oid, command),
+            do:
+              execute.(
+                state.runner,
+                checkout,
+                Runs.base_branch(record["workspace"]),
+                oid,
+                command
+              ),
             else: {:error, "Foreman ended before the command started."}
         end,
         [node()]
@@ -793,7 +800,7 @@ defmodule Foreman.Connect.RunJobs do
       command ->
         case save(state, run, MergeGate.run_correction(record)) do
           {:ok, state} ->
-            checkout_command(state, run, {:correction, command}, &Closeout.correct/4)
+            checkout_command(state, run, {:correction, command}, &Closeout.correct/5)
 
           {:error, reason} ->
             retry_later(state, run, nil, reason)
@@ -848,6 +855,7 @@ defmodule Foreman.Connect.RunJobs do
   defp reconcile_merge(%{phase: :ready} = state, run, record, action) do
     session = self()
     workspace = record["workspace"]
+    branches = {workspace["branch"], Runs.base_branch(workspace)}
     target = record["merge"]["target"]
     delay = state.retry_interval
 
@@ -874,7 +882,7 @@ defmodule Foreman.Connect.RunJobs do
           :check_answer ->
             PullRequest.check(
               cmd,
-              workspace["branch"],
+              branches,
               target,
               record["last_outcome"],
               delay,
@@ -884,7 +892,7 @@ defmodule Foreman.Connect.RunJobs do
             )
 
           :verify_dispatch ->
-            PullRequest.verify(cmd, workspace["branch"], target, delay)
+            PullRequest.verify(cmd, branches, target, delay)
         end
 
       sent_back_head = record["execution"]["sent_back_head"]

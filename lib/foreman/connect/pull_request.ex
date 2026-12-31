@@ -13,6 +13,7 @@ defmodule Foreman.Connect.PullRequest do
 
   defp discover(run, workspace, previously_approved?) do
     %{"branch" => branch, "base_commit" => base} = workspace
+    branches = {branch, Foreman.Runs.base_branch(workspace)}
 
     with {:ok, repo} <- origin_repository(run),
          {:ok, pulls} <-
@@ -28,7 +29,7 @@ defmodule Foreman.Connect.PullRequest do
              "--json",
              @fields
            ]),
-         {:ok, target} <- select(pulls, repo, branch) do
+         {:ok, target} <- select(pulls, repo, branches) do
       case target do
         nil when not previously_approved? ->
           no_pull(run, branch, base)
@@ -38,7 +39,7 @@ defmodule Foreman.Connect.PullRequest do
            "The approved pull request closed without a merge. Open a new pull request for this branch."}
 
         target ->
-          ready(run, branch, target)
+          ready(run, branches, target)
       end
     end
   end
@@ -48,7 +49,7 @@ defmodule Foreman.Connect.PullRequest do
          do: repository(remote)
   end
 
-  def records_target(run, branch, pin) do
+  def records_target(run, {branch, _} = branches, pin) do
     with {:ok, repo} <- origin_repository(run),
          {:ok, pulls} <-
            json(run, [
@@ -69,7 +70,8 @@ defmodule Foreman.Connect.PullRequest do
           {:ok, repo, nil, nil}
 
         [entry] ->
-          with {:ok, target, state} <- parse(entry, repo, branch), do: {:ok, repo, target, state}
+          with {:ok, target, state} <- parse(entry, repo, branches),
+               do: {:ok, repo, target, state}
 
         _ ->
           {:error, "Multiple pull requests match the records commit."}
@@ -122,7 +124,7 @@ defmodule Foreman.Connect.PullRequest do
   end
 
   def resume(run, workspace, target, delay) do
-    branch = workspace["branch"]
+    branch = {workspace["branch"], Foreman.Runs.base_branch(workspace)}
 
     case view(run, branch, target) do
       {:ok, ^target, {:merged, oid}} ->
@@ -271,7 +273,7 @@ defmodule Foreman.Connect.PullRequest do
     end)
   end
 
-  defp ready(run, branch, target) do
+  defp ready(run, {branch, _}, target) do
     with :ok <- matching_head(run, branch, target["commit"]), do: {:ask, target}
   end
 
@@ -340,13 +342,13 @@ defmodule Foreman.Connect.PullRequest do
            "number" => number,
            "url" => url,
            "state" => state,
-           "baseRefName" => "main",
+           "baseRefName" => base,
            "headRefName" => branch,
            "headRefOid" => pin,
            "isCrossRepository" => false
          },
          repo,
-         branch
+         {branch, base}
        )
        when is_integer(number) and number > 0 and is_binary(url) and is_binary(pin) and
               state in ~w(OPEN CLOSED MERGED) do
@@ -359,9 +361,10 @@ defmodule Foreman.Connect.PullRequest do
     end
   end
 
-  defp parse(_, _, _),
+  defp parse(_, _, {_, base}),
     do:
-      {:error, "The pull request must be from the run branch into main in its origin repository."}
+      {:error,
+       "The pull request must be from the run branch into #{base} in its origin repository."}
 
   def valid_target?(%{"repo" => repo, "number" => number, "url" => url, "commit" => pin} = target)
       when is_binary(repo) and is_integer(number) and number > 0 and is_binary(url) and

@@ -8,6 +8,7 @@ defmodule Foreman.Connect.Records do
 
     %{
       checkout: checkout,
+      base: Foreman.Runs.base_branch(record["workspace"]),
       branch: "chore/#{record["ticket"]}-records",
       tree: Path.join(checkout <> "-worktrees", "records-#{token}"),
       token: token
@@ -70,15 +71,17 @@ defmodule Foreman.Connect.Records do
   defp ensure_tree(opts, ws, work_merge, git) do
     case File.lstat(ws.tree) do
       {:error, :enoent} ->
+        origin = "refs/remotes/origin/#{ws.base}"
+
         with {:ok, _} <-
                git.([
                  "fetch",
                  "--no-tags",
                  "--no-write-fetch-head",
                  "origin",
-                 "+refs/heads/main:refs/remotes/origin/main"
+                 "+refs/heads/#{ws.base}:#{origin}"
                ]),
-             {:ok, base} <- oid(git.(["rev-parse", "refs/remotes/origin/main"])),
+             {:ok, base} <- oid(git.(["rev-parse", origin])),
              {:ok, _} <- git.(["merge-base", "--is-ancestor", work_merge, base]),
              {:ok, _} <- git.(["worktree", "add", "--detach", ws.tree, base]),
              do: :ok
@@ -143,7 +146,7 @@ defmodule Foreman.Connect.Records do
              {:ok, bytes, mode} <- RecordsCheckout.read(ws.checkout, path),
              :ok <- File.write(tempfile, bytes),
              {:ok, blob} <- oid(git.(["hash-object", "-w", "--no-filters", "--", tempfile])),
-             :ok <- safe_to_stage(git, drift, path, mode, blob),
+             :ok <- safe_to_stage(git, drift, path, mode, blob, ws.base),
              {:ok, _} <- git.(["update-index", "--add", "--cacheinfo", "#{mode},#{blob},#{path}"]) do
           :ok
         else
@@ -159,7 +162,7 @@ defmodule Foreman.Connect.Records do
     end)
   end
 
-  defp safe_to_stage(git, drift, path, mode, blob) do
+  defp safe_to_stage(git, drift, path, mode, blob, base) do
     if path in drift do
       expected = "#{mode} #{blob} 0\t#{path}" <> <<0>>
 
@@ -169,7 +172,7 @@ defmodule Foreman.Connect.Records do
 
         _ ->
           {:error,
-           "origin/main also changed this path; reconcile it in the project checkout first."}
+           "origin/#{base} also changed this path; reconcile it in the project checkout first."}
       end
     else
       :ok
@@ -185,7 +188,7 @@ defmodule Foreman.Connect.Records do
 
     with {:ok, repo} <- PullRequest.origin_repository(run),
          :ok <- push(opts, ws, pin),
-         {:ok, ^repo, target, state} <- PullRequest.records_target(run, ws.branch, pin) do
+         {:ok, ^repo, target, state} <- PullRequest.records_target(run, branches(ws), pin) do
       case {target, state} do
         {nil, nil} -> open(run, ws, pin, repo)
         {target, "OPEN"} -> {:ok, target}
@@ -203,7 +206,7 @@ defmodule Foreman.Connect.Records do
         "--repo",
         "github.com/#{repo}",
         "--base",
-        "main",
+        ws.base,
         "--head",
         ws.branch,
         "--title",
@@ -212,7 +215,7 @@ defmodule Foreman.Connect.Records do
         "Save ticket and build records from the project checkout."
       ])
 
-    case PullRequest.records_target(run, ws.branch, pin) do
+    case PullRequest.records_target(run, branches(ws), pin) do
       {:ok, ^repo, target, "OPEN"} -> {:ok, target}
       _ when elem(created, 0) == :error -> created
       _ -> {:error, "GitHub did not confirm creation of the records pull request."}
@@ -254,8 +257,8 @@ defmodule Foreman.Connect.Records do
     end
 
     case action do
-      :merge -> PullRequest.check_records(cmd, ws.branch, target, delay, permit)
-      :verify -> PullRequest.verify(cmd, ws.branch, target, delay)
+      :merge -> PullRequest.check_records(cmd, branches(ws), target, delay, permit)
+      :verify -> PullRequest.verify(cmd, branches(ws), target, delay)
     end
   end
 
@@ -277,15 +280,17 @@ defmodule Foreman.Connect.Records do
     run = commands(opts, ws.checkout)
 
     if gate["target"] do
-      PullRequest.close_records(run, ws.branch, gate["target"])
+      PullRequest.close_records(run, branches(ws), gate["target"])
     else
-      case PullRequest.records_target(run, ws.branch, gate["pin"]) do
-        {:ok, _, target, "OPEN"} -> PullRequest.close_records(run, ws.branch, target)
+      case PullRequest.records_target(run, branches(ws), gate["pin"]) do
+        {:ok, _, target, "OPEN"} -> PullRequest.close_records(run, branches(ws), target)
         {:ok, _, _, _} -> :ok
         error -> error
       end
     end
   end
+
+  defp branches(ws), do: {ws.branch, ws.base}
 
   defp delete_branch(git, ws, pin) do
     case remote_ref(git, ws) do
