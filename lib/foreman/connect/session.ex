@@ -508,27 +508,38 @@ defmodule Foreman.Connect.Session do
 
   # Preview the pure result to consult the handler only for a genuinely new,
   # valid offer. :offer is a decision; :start is the saved, committed effect.
-  defp decide_offer(%{runner: runner}, _line, result) when is_list(runner), do: {:ok, result}
-
   defp decide_offer(state, line, {_, _, effects} = result) do
     case List.keyfind(effects, :start, 0) do
-      {:start, offer} ->
-        case notify(state, {:offer, offer}) do
-          {:ok, :accept} -> {:ok, result}
-          {:ok, _} -> decline(state, line)
-          :error -> {:error, issue(:unavailable, "The offer handler failed.")}
-        end
-
-      nil ->
-        {:ok, result}
+      {:start, offer} -> decide_start(state, line, result, offer)
+      nil -> {:ok, result}
     end
   end
 
-  defp decline(state, line) do
+  defp decide_start(state, line, result, %{"ticket" => ticket} = offer) do
+    live? =
+      Enum.any?(runs(state), fn {_, run} ->
+        run["ticket"] == ticket and run["status"] != "finished"
+      end)
+
+    cond do
+      live? ->
+        decline(state, line, "stopped", "Foreman already has a live run for #{ticket}.")
+
+      is_list(state.runner) ->
+        {:ok, result}
+
+      true ->
+        case notify(state, {:offer, offer}) do
+          {:ok, :accept} -> {:ok, result}
+          {:ok, _} -> decline(state, line, "failed", "No Foreman handler accepted the run.")
+          :error -> {:error, issue(:unavailable, "The offer handler failed.")}
+        end
+    end
+  end
+
+  defp decline(state, line, outcome, summary) do
     with {:ok, id} <- allocate_id(state) do
-      step(state, line, %{
-        decline: %{id: id, outcome: "failed", summary: "No Foreman handler accepted the run."}
-      })
+      step(state, line, %{decline: %{id: id, outcome: outcome, summary: summary}})
     end
   end
 

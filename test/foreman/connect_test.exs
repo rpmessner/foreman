@@ -241,7 +241,20 @@ defmodule Foreman.ConnectTest do
     assert JSON.decode!(ack) == %{"type" => "ack", "id" => "d-2"}
   end
 
-  test "grant diagnostics with a null id are recorded separately from answers" do
+  test "an obsolete legacy slot refusal does not change the connection or a run" do
+    state = working()
+
+    frame = %{
+      "type" => "refusal",
+      "id" => nil,
+      "code" => "not_allowed",
+      "message" => "test-1: this resume belongs to the legacy build, not Foreman."
+    }
+
+    assert {^state, [], []} = Connect.step(state, JSON.encode!(frame))
+  end
+
+  test "an offer setup error with a null id is surfaced without changing a run" do
     state = working()
     {state, [], _} = Connect.step(state, ~s({"type":"ack","id":"f-1"}))
     {state, [], []} = Connect.step(state, ~s({"type":"hello","version":2,"runs":[]}))
@@ -250,7 +263,7 @@ defmodule Foreman.ConnectTest do
       "type" => "refusal",
       "id" => nil,
       "code" => "unavailable",
-      "message" => "Grant rejected."
+      "message" => "test-1: cannot pin the checkout's work branch"
     }
 
     assert {^state, [], [{:grant_diagnostic, ^frame}]} = Connect.step(state, JSON.encode!(frame))
