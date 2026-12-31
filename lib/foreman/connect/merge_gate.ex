@@ -99,7 +99,10 @@ defmodule Foreman.Connect.MergeGate do
     record
     |> Map.put("status", "working")
     |> Map.put("asks", %{})
-    |> fail("Docket refused the merge request (#{refusal["code"]}).")
+    |> fail(
+      "Docket refused the merge request (#{refusal["code"]}). #{refusal["message"]} " <>
+        "If you ask the owner, quote Docket's message."
+    )
   end
 
   def refused(record, _refusal), do: record
@@ -140,7 +143,7 @@ defmodule Foreman.Connect.MergeGate do
   def finish_refused(%{"merge" => %{"phase" => "closing"}} = record, sent, refusal) do
     case {sent["outcome"], MissingCommands.read(refusal)} do
       {"merged", {:ok, commands}} ->
-        correct(record, commands)
+        correct(record, commands, refusal["message"])
 
       _ ->
         move(record, :block_finish)
@@ -149,8 +152,9 @@ defmodule Foreman.Connect.MergeGate do
 
   def finish_refused(record, _sent, _refusal), do: record
 
-  defp correct(record, commands) do
-    correction = record["merge"]["correction"]
+  defp correct(record, commands, message) do
+    correction = Map.put(record["merge"]["correction"] || %{}, "refusal_message", message)
+    record = put_in(record, ["merge", "correction"], correction)
     seen = correction["seen"] || []
     rounds = correction["rounds"] || 0
     completed = record["merge"]["result"]["after_merge"] || []
@@ -180,7 +184,8 @@ defmodule Foreman.Connect.MergeGate do
         |> put_in(["merge", "correction"], %{
           "seen" => seen ++ commands,
           "remaining" => commands,
-          "rounds" => rounds + 1
+          "rounds" => rounds + 1,
+          "refusal_message" => message
         })
     end
   end
@@ -200,6 +205,12 @@ defmodule Foreman.Connect.MergeGate do
     reason =
       "#{record["ticket"]} merged, but this step did not finish: #{inspect(command, limit: :infinity, printable_limit: :infinity)}. " <>
         "#{details} Foreman will not try it again by itself."
+
+    reason =
+      case record["merge"]["correction"]["refusal_message"] do
+        nil -> reason
+        message -> "Docket refused the finish:\n#{message}\n\n#{reason}"
+      end
 
     tail = Runner.output_tail(output)
     reason = if tail == "", do: reason, else: "#{reason}\n\nEnd of output:\n#{tail}"
@@ -346,7 +357,10 @@ defmodule Foreman.Connect.MergeGate do
           not Map.has_key?(gate, "correction")
 
         {phase, %{"seen" => seen, "remaining" => remaining, "rounds" => rounds} = correction} ->
-          map_size(correction) == 3 and rounds in 1..@max_corrections and
+          Map.keys(correction) -- ~w(seen remaining rounds refusal_message) == [] and
+            (not Map.has_key?(correction, "refusal_message") or
+               valid_text?(correction["refusal_message"])) and
+            rounds in 1..@max_corrections and
             gate["result"]["outcome"] == "merged" and
             valid_commands?(seen) and seen != [] and valid_commands?(remaining) and
             Enum.all?(

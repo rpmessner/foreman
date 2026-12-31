@@ -125,12 +125,23 @@ defmodule Foreman.Runs do
   @doc false
   def filename(run), do: Base.encode16(:crypto.hash(:sha256, run), case: :lower) <> ".json"
 
+  # Leave 17 bytes for the dash and run nonce in Git's ref path component.
+  @doc false
+  def valid_ticket_id?(ticket) do
+    is_binary(ticket) and byte_size(ticket) <= 238 and
+      Regex.match?(~r/\A[a-z][a-z0-9_]*-[a-z0-9]+(?:\.[1-9][0-9]*)*\z/, ticket)
+  end
+
+  @doc false
+  def launch_names(ticket, nonce),
+    do: {"#{String.slice(ticket, 0, 15)}-#{nonce}", "feat/#{ticket}-#{nonce}"}
+
   @doc false
   def base_branch(workspace), do: Map.get(workspace, "base_branch", "main")
 
   @doc false
   def valid_base_branch?(branch) when is_binary(branch) do
-    String.valid?(branch) and branch not in ["", "@"] and
+    String.valid?(branch) and branch not in ["", "@", "HEAD"] and
       not String.starts_with?(branch, "-") and not String.ends_with?(branch, ".") and
       not Regex.match?(~r/[\x00-\x20\x7f~^:?*\[\\]|\.\.|@\{/, branch) and
       Enum.all?(String.split(branch, "/"), fn part ->
@@ -187,7 +198,7 @@ defmodule Foreman.Runs do
 
   defp valid_record?(%{"launch" => launch} = record, schemas),
     do:
-      not Map.has_key?(record, "workspace") and valid_launch?(launch) and
+      not Map.has_key?(record, "workspace") and valid_launch?(launch, record["ticket"]) and
         valid_record?(Map.delete(record, "launch"), schemas)
 
   defp valid_record?(%{"workspace" => workspace} = record, schemas),
@@ -216,20 +227,36 @@ defmodule Foreman.Runs do
 
   defp valid_record?(_record, _schemas), do: false
 
-  defp valid_launch?(%{"terminal_requested" => true} = launch),
-    do: valid_launch?(Map.delete(launch, "terminal_requested"))
+  defp valid_launch?(%{"terminal_requested" => true} = launch, ticket),
+    do: valid_launch?(Map.delete(launch, "terminal_requested"), ticket)
 
-  defp valid_launch?(%{"checkout" => checkout, "name" => name, "workspace" => workspace} = launch)
+  defp valid_launch?(
+         %{"checkout" => checkout, "name" => name, "workspace" => workspace} = launch,
+         ticket
+       )
        when map_size(launch) == 3 and is_binary(checkout) and is_binary(name) do
     String.valid?(checkout) and Path.type(checkout) == :absolute and
       not String.contains?(checkout, <<0>>) and
-      Regex.match?(~r/\A[a-z0-9-]{1,12}-[0-9a-f]{16}\z/, name) and
       valid_workspace?(workspace) and workspace["terminals"] == [] and
-      workspace["branch"] == "feat/#{name}" and
+      valid_launch_names?(name, workspace, ticket) and
       workspace["worktree"] == Path.join(checkout <> "-worktrees", name)
   end
 
-  defp valid_launch?(_), do: false
+  defp valid_launch?(_, _), do: false
+
+  defp valid_launch_names?(name, %{"base_branch" => _, "branch" => branch}, ticket) do
+    with true <- valid_ticket_id?(ticket),
+         [_, nonce] <- Regex.run(~r/-([0-9a-f]{16})\z/, name) do
+      launch_names(ticket, nonce) == {name, branch}
+    else
+      _ -> false
+    end
+  end
+
+  defp valid_launch_names?(name, workspace, _ticket) do
+    Regex.match?(~r/\A[a-z0-9-]{1,12}-[0-9a-f]{16}\z/, name) and
+      workspace["branch"] == "feat/#{name}"
+  end
 
   defp valid_execution?(
          %{"offer" => offer, "stack" => [_ | _] = stack, "notices" => notices} = execution,

@@ -119,6 +119,34 @@ defmodule Foreman.ConnectRunnerTest do
     assert_receive {:frame, ^peer, %{"type" => "progress"}}
   end
 
+  for ticket <- ~w(sk-04s.22 docket-uba.14 docket-illuminated.123456) do
+    @tag :tmp_dir
+    test "the branch keeps the entire ticket ID #{ticket}", %{tmp_dir: dir} do
+      master_origin(dir)
+      {session, peer} = start_runner(dir, real_git: true)
+      ticket = unquote(ticket)
+      offer(session, peer, dir, "d-1", ticket)
+      {worker, args} = launch_command()
+      name = option(args, "--name")
+      path = option(args, "--cwd")
+      assert String.length(name) <= 32
+      assert Path.basename(path) == name
+      assert [_, nonce] = Regex.run(~r/-([0-9a-f]{16})\z/, name)
+      assert git!(path, ["branch", "--show-current"]) == "feat/#{ticket}-#{nonce}"
+      assert saved(dir)["launch"]["workspace"]["branch"] == "feat/#{ticket}-#{nonce}"
+      reply(worker, live_terminal(args))
+      assert_receive {:frame, ^peer, %{"type" => "progress"}}
+    end
+  end
+
+  @tag :tmp_dir
+  test "an invalid ticket ID is refused instead of rewritten", %{tmp_dir: dir} do
+    {session, peer} = start_runner(dir)
+    offer(session, peer, dir, "d-1", "sk-unsafe/name")
+    expect_failed(peer, dir, "The ticket ID cannot be used in a branch name.")
+    refute_received {:command, _, _, _, _}
+  end
+
   @tag :tmp_dir
   test "an offer launches the blueprint worker, then the foreign entry stage in the same workspace",
        %{
@@ -717,8 +745,8 @@ defmodule Foreman.ConnectRunnerTest do
     {session, peer, path, branch, work_pin} = real_merge(dir)
     File.write!(Path.join(dir, "tickets/test-1.md"), "run record\r\n")
     File.write!(Path.join(dir, "tickets/other.md"), "idle update\n")
-    put_record(dir, "tickets/busy.md", "busy ticket\n")
-    put_record(dir, "builds/busy/deep/results.json", "busy build\n")
+    put_record(dir, "tickets/test-busy.md", "busy ticket\n")
+    put_record(dir, "builds/test-busy/deep/results.json", "busy build\n")
     put_record(dir, "builds/test-1/gate-results.json", <<255, 0, 13, 10>>)
     put_record(dir, "builds/test-1/ignored.txt", "ignored bytes")
     File.write!(Path.join(dir, ".git/info/exclude"), "/builds/test-1/ignored.txt\n", [:append])
@@ -775,8 +803,8 @@ defmodule Foreman.ConnectRunnerTest do
     assert git!(dir, ["rev-parse", "HEAD"]) == merged
     assert File.read!(Path.join(dir, "tickets/test-1.md")) == "run record\r\n"
     assert File.read!(Path.join(dir, "tickets/other.md")) == "idle update\n"
-    assert File.read!(Path.join(dir, "tickets/busy.md")) == "busy ticket\n"
-    assert File.read!(Path.join(dir, "builds/busy/deep/results.json")) == "busy build\n"
+    assert File.read!(Path.join(dir, "tickets/test-busy.md")) == "busy ticket\n"
+    assert File.read!(Path.join(dir, "builds/test-busy/deep/results.json")) == "busy build\n"
     assert File.read!(Path.join(dir, "builds/test-1/ignored.txt")) == "ignored bytes"
     assert File.read!(Path.join(dir, "outside.md")) == "outside records scope"
     assert git!(forge, ["branch", "--list", records_branch]) == ""
@@ -1303,6 +1331,9 @@ defmodule Foreman.ConnectRunnerTest do
     assert reason =~
              "test-1 merged, but this step did not finish: #{inspect(failing)}. It failed (exit 7)."
 
+    assert reason =~
+             "Required after-merge commands not reported.\nmissing: #{JSON.encode!(failing)}"
+
     assert reason =~ "Foreman will not try it again by itself.\n\nEnd of output:\n"
     assert String.ends_with?(reason, "last line")
     refute reason =~ String.duplicate("0", 550)
@@ -1354,6 +1385,9 @@ defmodule Foreman.ConnectRunnerTest do
 
     assert question["content"]["text"] =~
              "Foreman was interrupted while it ran, so the result is unknown."
+
+    assert question["content"]["text"] =~
+             "Required after-merge commands not reported.\nmissing: #{JSON.encode!(missing)}"
 
     assert {_, 0} = System.cmd("timeout", ["2", "sh", "-c", "echo continue > gate"], cd: dir)
     assert_receive {:shell_result, worker, {:ok, _}}, 1_000
@@ -1648,10 +1682,12 @@ defmodule Foreman.ConnectRunnerTest do
       "type" => "refusal",
       "id" => ask,
       "code" => "out_of_date",
-      "message" => "PR is no longer current."
+      "message" => "Cannot read the run's pull request: WrongPull."
     })
 
-    deliver(dir, "t123", "Docket refused the merge request (out_of_date)")
+    notice = deliver(dir, "t123", "Docket refused the merge request (out_of_date)")
+    assert notice =~ "Cannot read the run's pull request: WrongPull."
+    assert notice =~ "If you ask the owner, quote Docket's message."
     await(fn -> saved(dir)["execution"]["notices"] == [] end)
     assert {:ok, _} = agent(session, "t123", ["done", "Retry from this exit"])
   end
@@ -2657,7 +2693,7 @@ defmodule Foreman.ConnectRunnerTest do
       "type" => "start",
       "id" => "d-other",
       "run" => "run-2",
-      "ticket" => "busy",
+      "ticket" => "test-busy",
       "title" => "Busy",
       "body" => "",
       "checkout" => dir,
@@ -3011,12 +3047,12 @@ defmodule Foreman.ConnectRunnerTest do
     {session, ref}
   end
 
-  defp offer(session, peer, dir, id \\ "d-1") do
+  defp offer(session, peer, dir, id \\ "d-1", ticket \\ "test-1") do
     incoming(session, peer, %{
       "type" => "start",
       "id" => id,
       "run" => "run-1",
-      "ticket" => "test-1",
+      "ticket" => ticket,
       "checkout" => dir,
       "project" => "acme/app",
       "title" => "A scratch ticket",

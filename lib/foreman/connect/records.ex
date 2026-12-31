@@ -19,7 +19,7 @@ defmodule Foreman.Connect.Records do
     ws = workspace(record)
     git = git(opts, ws.checkout)
 
-    with true <- Regex.match?(~r/\Arefs\/heads\/chore\/[a-z0-9][a-z0-9.-]*-records\z/, ref(ws)),
+    with true <- Foreman.Runs.valid_ticket_id?(record["ticket"]),
          {:ok, root} <- git.(["rev-parse", "--show-toplevel"]),
          true <- String.trim_trailing(root, "\n") == ws.checkout,
          {:ok, candidates} <- candidates(opts, ws.checkout, excluded) do

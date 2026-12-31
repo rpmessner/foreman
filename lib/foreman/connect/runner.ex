@@ -6,7 +6,10 @@ defmodule Foreman.Connect.Runner do
   @default_agent {"pi", ["--model", "openai-codex/gpt-6.2-sol"]}
 
   def prepare(opts, factory, offer) do
-    with {:ok, checkout} <- checkout(offer["checkout"]),
+    ticket = offer["ticket"]
+
+    with true <- Runs.valid_ticket_id?(ticket),
+         {:ok, checkout} <- checkout(offer["checkout"]),
          {:ok, stage, worker} <- Blueprint.entry(factory),
          {:ok, command} <- agent_command(opts, factory.manifest, worker.frontmatter),
          {:ok, base} <- origin_head(opts, checkout),
@@ -20,18 +23,12 @@ defmodule Foreman.Connect.Runner do
            ]),
          {:ok, output} <-
            run(opts, checkout, "git", ["rev-parse", "--verify", "#{origin}^{commit}"]) do
-      slug =
-        offer["ticket"]
-        |> String.downcase()
-        |> String.replace(~r/[^a-z0-9-]+/, "-")
-        |> String.slice(0, 12)
-
       nonce = Base.encode16(:crypto.strong_rand_bytes(8), case: :lower)
-      name = "#{slug}-#{nonce}"
+      {name, branch} = Runs.launch_names(ticket, nonce)
 
       workspace = %{
         "worktree" => Path.join(checkout <> "-worktrees", name),
-        "branch" => "feat/#{name}",
+        "branch" => branch,
         "base_commit" => String.trim(output),
         "base_branch" => base,
         "terminals" => []
@@ -55,6 +52,9 @@ defmodule Foreman.Connect.Runner do
       else
         {:error, "Git did not return a commit for origin/#{base}."}
       end
+    else
+      false -> {:error, "The ticket ID cannot be used in a branch name."}
+      {:error, _} = error -> error
     end
   end
 
