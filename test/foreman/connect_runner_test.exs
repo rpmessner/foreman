@@ -106,6 +106,20 @@ defmodule Foreman.ConnectRunnerTest do
   end
 
   @tag :tmp_dir
+  test "an offer starts from an origin whose default branch is master", %{tmp_dir: dir} do
+    base = master_origin(dir)
+    {session, peer} = start_runner(dir, real_git: true)
+    offer(session, peer, dir)
+
+    assert_receive result, 1_000
+    assert {:command, worker, "hc", ["run" | _] = args, ^dir} = result
+    assert List.last(args) =~ "open a pull request into master"
+    assert git!(option(args, "--cwd"), ["rev-parse", "HEAD"]) == base
+    reply(worker, live_terminal(args))
+    assert_receive {:frame, ^peer, %{"type" => "progress"}}
+  end
+
+  @tag :tmp_dir
   test "an offer launches the blueprint worker, then the foreign entry stage in the same workspace",
        %{
          tmp_dir: dir
@@ -162,6 +176,7 @@ defmodule Foreman.ConnectRunnerTest do
     assert workspace == %{
              "worktree" => path,
              "base_commit" => @pin,
+             "base_branch" => "main",
              "branch" => branch,
              "terminals" => ["t123", "t124"]
            }
@@ -2192,6 +2207,7 @@ defmodule Foreman.ConnectRunnerTest do
     test "#{phase} failure #{summary} finishes without allocating a workspace", %{tmp_dir: dir} do
       {session, peer} = start_runner(dir)
       offer(session, peer, dir)
+      origin_head(dir)
       assert_receive {:command, worker, "git", ["fetch" | _], ^dir}
 
       if unquote(phase) == :pin do
@@ -2834,6 +2850,23 @@ defmodule Foreman.ConnectRunnerTest do
     incoming(session, peer, %{"type" => "ack", "id" => id})
   end
 
+  defp master_origin(dir) do
+    trees = dir <> "-worktrees"
+    origin = Path.join(trees, "origin.git")
+    on_exit(fn -> File.rm_rf(trees) end)
+    File.mkdir_p!(trees)
+    git!(trees, ["init", "--bare", "-b", "master", origin])
+    git!(dir, ["init", "-b", "master"])
+    git!(dir, ["config", "user.email", "test@example.com"])
+    git!(dir, ["config", "user.name", "Foreman test"])
+    git!(dir, ["config", "commit.gpgsign", "false"])
+    git!(dir, ["commit", "--allow-empty", "-m", "base"])
+    git!(dir, ["remote", "add", "origin", "git@github.com:acme/app.git"])
+    git!(dir, ["config", "url.file://#{origin}.insteadOf", "git@github.com:acme/app.git"])
+    git!(dir, ["push", "origin", "master"])
+    git!(dir, ["rev-parse", "HEAD"])
+  end
+
   defp git!(dir, args) do
     {output, 0} = System.cmd("git", args, cd: dir, stderr_to_stdout: true)
     String.trim(output)
@@ -2890,7 +2923,13 @@ defmodule Foreman.ConnectRunnerTest do
     assert_receive {:frame, ^peer, %{"type" => "ack", "id" => ^id}}
   end
 
+  defp origin_head(dir) do
+    assert_receive {:command, worker, "git", ["ls-remote", "--symref", "origin", "HEAD"], ^dir}
+    reply(worker, {:ok, "ref: refs/heads/main\tHEAD\n#{@pin}\tHEAD\n"})
+  end
+
   defp worktree_command(dir) do
+    origin_head(dir)
     assert_receive {:command, worker, "git", ["fetch", "--no-tags", "origin", _], ^dir}
     reply(worker, {:ok, ""})
 

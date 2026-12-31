@@ -126,6 +126,21 @@ defmodule Foreman.Runs do
   def filename(run), do: Base.encode16(:crypto.hash(:sha256, run), case: :lower) <> ".json"
 
   @doc false
+  def base_branch(workspace), do: Map.get(workspace, "base_branch", "main")
+
+  @doc false
+  def valid_base_branch?(branch) when is_binary(branch) do
+    String.valid?(branch) and branch not in ["", "@"] and
+      not String.starts_with?(branch, "-") and not String.ends_with?(branch, ".") and
+      not Regex.match?(~r/[\x00-\x20\x7f~^:?*\[\\]|\.\.|@\{/, branch) and
+      Enum.all?(String.split(branch, "/"), fn part ->
+        part != "" and not String.starts_with?(part, ".") and not String.ends_with?(part, ".lock")
+      end)
+  end
+
+  def valid_base_branch?(_), do: false
+
+  @doc false
   def valid_workspace?(
         %{
           "terminals" => terminals,
@@ -143,6 +158,9 @@ defmodule Foreman.Runs do
       String.valid?(branch) and branch != "" and not String.starts_with?(branch, "-") and
       not String.contains?(branch, <<0>>) and not String.contains?(worktree, <<0>>)
   end
+
+  def valid_workspace?(%{"base_branch" => base} = workspace),
+    do: valid_base_branch?(base) and valid_workspace?(Map.delete(workspace, "base_branch"))
 
   def valid_workspace?(_), do: false
 
