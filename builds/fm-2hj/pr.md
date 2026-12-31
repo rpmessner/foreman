@@ -1,38 +1,62 @@
 ## Summary
 
-Foreman now notices an agent that finished its turn and sits idle with its terminal still open. Before, it only noticed a terminal that ended, so a quiet agent left a run stuck with nobody told. Owner instruction 7fd1d46c6a7f.
+Two faults from foreman's first day switched on, fixed together.
+
+**1. Foreman assumed every project's base branch is `main`.** Dotfiles uses `master`, so its first run failed at once:
 
 ```text
-every liveness sweep (5 s after the last one ends), for the run's active worker only:
-  Herdr reports native `done`, same turn and timestamp, for 30 s
-  and the run is not waiting on the owner, a lead question, a child, a foreman step or an undelivered notice
-    1st time -> reminder typed into that agent's terminal
-    2nd time -> the same reminder again
-    3rd time -> a child:  its direct lead is told, and may now `abort` (only then)
-                the lead: one owner question, "Foreman is waiting on <ticket>"
-  an accepted stage, ask, ask-lead or answer-child from that agent clears the count
+dot-p3r: Run failed: git fetch failed (128). fatal: couldn't find remote ref refs/heads/main.
 ```
 
-- The count and the message are saved with the run before sending; a restart never repeats a reminder or the owner question, and starts a fresh 30 second watch.
-- Reminder: "You finished your turn without handing off this run. Continue the work, or use the appropriate Foreman command from your start prompt: stage, ask, done, ask-lead, answer-child, or abort."
-- Herdr 0.1.23 cannot send "only if still done", so foreman rechecks the exact status, turn and timestamp just before sending. A reminder can still reach an agent that started a new turn in that instant; it only says continue or hand off.
+Foreman now asks the project's `origin` for its default branch when a run starts, saves it with the run, and uses it everywhere `main` was written in.
+
+```diff
+ start a run
++  base = git ls-remote --symref origin HEAD      # e.g. master
++  if none or not a valid branch name: fail "Could not determine origin's default branch."
+-  fetch origin main
++  fetch origin <base>
++  save workspace.base_branch = <base>            # saved runs without it stay on main
+ work pull request must be into   -main  +<base>
+ records pull request opens into  -main  +<base>
+ close-out and install need the checkout on  -main  +<base>
+```
+
+**2. Foreman changed the ticket id in the branch name.** `sk-04s.22` became `feat/sk-04s-22-<run>`, docket read the ticket as `sk-04s`, and refused the pull request (`WrongPull`). The id was also cut at 12 characters.
+
+```diff
+-branch: feat/sk-04s-22-<run>        # dot replaced, id cut at 12 characters
++branch: feat/sk-04s.22-<run>        # the exact ticket id
++a ticket id that cannot go in a branch name fails the start with a plain message
+```
+
+Docket's refusal message now reaches the lead agent, and foreman's own owner question after a failed close-out step:
+
+```diff
+-Docket refused the merge request (out_of_date).
++Docket refused the merge request (out_of_date). Cannot read the run's pull request: WrongPull. If you ask the owner, quote Docket's message.
+```
 
 Tickets: fm-2hj
 
+## Try it
+
+Nothing to run by hand before the merge: foreman is live and is not restarted onto this until no run would be lost. After that, approve a dotfiles ticket; foreman's screen should show `Worker foreman started in …` instead of the fetch failure, and its branch should carry the full ticket id.
+
 ## Evidence
 
-- **Before:** with a live terminal reporting `done` on every lookup, foreman looked again and sent nothing (five of the six new session cases fail on `origin/main`).
-  **After:** `mix precommit` at the head: 265 tests, 0 failures (run by the coordinator).
-- Tests cover: sustained and brief `done`, working at the pre-send recheck, repeats and the progress reset, each not-quiet case (owner, lead question, child, child launch, pending notice, checks, merge, records, install), direct-lead-only escalation, no abort before escalation, a restart during a send, the owner question replayed under the same id, and the owner's answer reaching the lead.
-- The builder ran the built release in scratch Herdr terminals with stand-in `docket` and `gh`: a stand-in agent reporting `done` got exactly two reminders, then one question was recorded for the scratch run; after a reconnect on the same saved run there was still one question and two reminders.
-- Nothing can be tried by hand: foreman stays off. Not verified: live docket or GitHub, a real model, the Herdr delivery race.
+- **Before:** a new test that starts a run in a scratch project whose `origin` default is `master` failed with `git fetch failed (128). fatal: couldn't find remote ref refs/heads/main`. New tests on `sk-04s.22` and `docket-uba.14` showed the rewritten and cut branch names, and the refusal text missing from the lead's notice and the owner question.
+  **After:** `mix precommit` at `a51e1a0`: 274 tests, 0 failures, no warnings (run by the coordinator).
+- The scratch path uses real Git with stand-ins for docket, GitHub and Herdr: start on `master`, switch origin's default to `main`, restart, reject a pull request into `main`, then the work pull request, records pull request, fast-forward and install all on `master`.
+
+Not tested: a live run, live docket or GitHub, and a real install. The run for sk-04s.22 that is open now keeps its old branch name; this does not repair it.
 
 ## Merge Danger
 
 **Door:** two-way
 
-**Blast Radius:** foreman
+**Blast Radius:** starts
 
-Foreman types a reminder into a run's own agent terminal. It never types into a terminal it did not start for that run.
+Every new run's start now makes one extra call to the project's remote, and branch and worktree names change shape for new runs. Saved runs keep working as before.
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)
