@@ -11,13 +11,13 @@ defmodule Foreman.Connect.RecordsCheckout do
     with {:ok, _} <-
            git.(["fetch", "--no-tags", "--no-write-fetch-head", "--refmap=", "origin", merged]),
          {:ok, _} <- git.(["merge-base", "--is-ancestor", pin, merged]),
-         :ok <- Closeout.ready_to_advance(opts, ws.checkout, merged, "records"),
+         :ok <- Closeout.ready_to_advance(opts, ws.checkout, ws.base, merged, "records"),
          {:ok, head} <- git.(["rev-parse", "HEAD"]) do
       if String.trim(head) == merged do
         {:ok, merged}
       else
         with :ok <- tidy(opts, ws, pin, merged, String.trim(head), excluded),
-             :ok <- Closeout.advance(opts, ws.checkout, merged, "records"),
+             :ok <- Closeout.advance(opts, ws.checkout, ws.base, merged, "records"),
              do: {:ok, merged},
              else: ({:error, reason} -> sync_error(reason))
       end

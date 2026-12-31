@@ -48,8 +48,8 @@ defmodule Foreman.Connect.Closeout do
 
   defp read_blob(_git, _entry), do: {:error, "#{@declaration} is not a regular file."}
 
-  def install(opts, checkout, oid, command) do
-    with :ok <- advance(opts, checkout, oid, "install") do
+  def install(opts, checkout, base, oid, command) do
+    with :ok <- advance(opts, checkout, base, oid, "install") do
       case Runner.shell(opts, checkout, command, @install_timeout) do
         :ok -> :ok
         {:error, reason} -> {:error, "Install #{reason}"}
@@ -57,8 +57,8 @@ defmodule Foreman.Connect.Closeout do
     end
   end
 
-  def correct(opts, checkout, oid, command) do
-    case advance(opts, checkout, oid, "the after-merge step") do
+  def correct(opts, checkout, base, oid, command) do
+    case advance(opts, checkout, base, oid, "the after-merge step") do
       :ok ->
         case Runner.shell_result(opts, checkout, command, @install_timeout) do
           {:ok, _} ->
@@ -79,23 +79,24 @@ defmodule Foreman.Connect.Closeout do
     end
   end
 
-  def ready_to_advance(opts, checkout, oid, purpose) do
+  def ready_to_advance(opts, checkout, base, oid, purpose) do
     git = git(opts, checkout)
+    head = "refs/heads/#{base}\n"
 
-    with {:ok, "refs/heads/main\n"} <- git.(["symbolic-ref", "--quiet", "HEAD"]),
+    with {:ok, ^head} <- git.(["symbolic-ref", "--quiet", "HEAD"]),
          {:ok, _} <- git.(["merge-base", "--is-ancestor", "HEAD", oid]) do
       :ok
     else
       _ ->
         {:error,
-         "Could not fast-forward for #{purpose}: the checkout must be on main at the target or an ancestor."}
+         "Could not fast-forward for #{purpose}: the checkout must be on #{base} at the target or an ancestor."}
     end
   end
 
-  def advance(opts, checkout, oid, purpose) do
+  def advance(opts, checkout, base, oid, purpose) do
     git = git(opts, checkout)
 
-    with :ok <- ready_to_advance(opts, checkout, oid, purpose),
+    with :ok <- ready_to_advance(opts, checkout, base, oid, purpose),
          {:ok, _} <-
            git.([
              "-c",

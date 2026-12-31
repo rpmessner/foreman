@@ -106,6 +106,48 @@ defmodule Foreman.ConnectRunnerTest do
   end
 
   @tag :tmp_dir
+  test "an offer starts from an origin whose default branch is master", %{tmp_dir: dir} do
+    base = master_origin(dir)
+    {session, peer} = start_runner(dir, real_git: true)
+    offer(session, peer, dir)
+
+    assert_receive result, 1_000
+    assert {:command, worker, "hc", ["run" | _] = args, ^dir} = result
+    assert List.last(args) =~ "open a pull request into master"
+    assert git!(option(args, "--cwd"), ["rev-parse", "HEAD"]) == base
+    reply(worker, live_terminal(args))
+    assert_receive {:frame, ^peer, %{"type" => "progress"}}
+  end
+
+  for ticket <- ~w(sk-04s.22 docket-uba.14 docket-illuminated.123456) do
+    @tag :tmp_dir
+    test "the branch keeps the entire ticket ID #{ticket}", %{tmp_dir: dir} do
+      master_origin(dir)
+      {session, peer} = start_runner(dir, real_git: true)
+      ticket = unquote(ticket)
+      offer(session, peer, dir, "d-1", ticket)
+      {worker, args} = launch_command()
+      name = option(args, "--name")
+      path = option(args, "--cwd")
+      assert String.length(name) <= 32
+      assert Path.basename(path) == name
+      assert [_, nonce] = Regex.run(~r/-([0-9a-f]{16})\z/, name)
+      assert git!(path, ["branch", "--show-current"]) == "feat/#{ticket}-#{nonce}"
+      assert saved(dir)["launch"]["workspace"]["branch"] == "feat/#{ticket}-#{nonce}"
+      reply(worker, live_terminal(args))
+      assert_receive {:frame, ^peer, %{"type" => "progress"}}
+    end
+  end
+
+  @tag :tmp_dir
+  test "an invalid ticket ID is refused instead of rewritten", %{tmp_dir: dir} do
+    {session, peer} = start_runner(dir)
+    offer(session, peer, dir, "d-1", "sk-unsafe/name")
+    expect_failed(peer, dir, "The ticket ID cannot be used in a branch name.")
+    refute_received {:command, _, _, _, _}
+  end
+
+  @tag :tmp_dir
   test "an offer launches the blueprint worker, then the foreign entry stage in the same workspace",
        %{
          tmp_dir: dir
@@ -162,6 +204,7 @@ defmodule Foreman.ConnectRunnerTest do
     assert workspace == %{
              "worktree" => path,
              "base_commit" => @pin,
+             "base_branch" => "main",
              "branch" => branch,
              "terminals" => ["t123", "t124"]
            }
@@ -613,14 +656,97 @@ defmodule Foreman.ConnectRunnerTest do
   end
 
   @tag :tmp_dir
+  test "a restarted run keeps master for its work PR, records PR and install", %{tmp_dir: dir} do
+    master_origin(dir)
+    {session, _peer, path, branch} = enter_merge(dir, real_git: true, origin_ready: true)
+    put_record(path, "ready", "ready\n")
+
+    put_record(
+      path,
+      ".agents/closeout.toml",
+      "target = 'main'\ninstall = 'git rev-parse HEAD > installed'\n"
+    )
+
+    git!(path, ["add", "."])
+    git!(path, ["commit", "-m", "work"])
+    pin = git!(path, ["rev-parse", "HEAD"])
+    git!(path, ["push", "origin", branch])
+
+    trees = dir <> "-worktrees"
+    origin = Path.join(trees, "origin.git")
+    forge = Path.join(trees, "forge")
+    git!(trees, ["clone", origin, forge])
+    git!(forge, ["checkout", "-b", "main"])
+    git!(forge, ["push", "origin", "main"])
+    git!(origin, ["symbolic-ref", "HEAD", "refs/heads/main"])
+    git!(forge, ["checkout", "master"])
+    git!(forge, ["config", "user.name", "Foreman test"])
+    git!(forge, ["config", "user.email", "test@example.com"])
+    git!(forge, ["config", "commit.gpgsign", "false"])
+    git!(forge, ["merge", "--no-ff", "--no-edit", "origin/#{branch}"])
+    git!(forge, ["push", "origin", "master"])
+    work_merge = git!(forge, ["rev-parse", "HEAD"])
+    put_record(dir, "tickets/test-1.md", "saved record\n")
+
+    crash(session)
+    {session, peer} = start_runner(dir, real_git: true)
+    assert saved(dir)["workspace"]["base_branch"] == "master"
+    assert {:ok, _} = agent(session, "t123", ["done", "Ready to land"])
+    list_pull(path, branch, [pull(branch, pin)])
+    deliver(dir, "t123", "into master in its origin repository")
+    await(fn -> saved(dir)["execution"]["notices"] == [] end)
+    work_pull = %{pull(branch, pin) | "baseRefName" => "master"}
+    assert {:ok, _} = agent(session, "t123", ["done", "Ready to land"])
+    list_pull(path, branch, [work_pull])
+    ask = merge_ask(peer, pin)
+    answer_merge(session, peer, ask, "merged", commit: pin)
+    view_pull(path, %{work_pull | "state" => "MERGED", "mergeCommit" => %{"oid" => work_merge}})
+
+    records_branch = "chore/test-1-records"
+    assert_receive {:command, job, "gh", ["pr", "list" | _], records_tree}, 1_000
+    records_pin = git!(origin, ["rev-parse", records_branch])
+    assert git!(origin, ["rev-parse", "#{records_pin}^"]) == work_merge
+    reply(job, {:ok, "[]"})
+    assert_receive {:command, job, "gh", ["pr", "create" | args], ^records_tree}, 1_000
+    assert option(args, "--base") == "master"
+    reply(job, {:ok, "https://github.com/acme/app/pull/8\n"})
+    records_pull = %{records_pull(records_pin) | "baseRefName" => "master"}
+    records_list(records_tree, records_branch, [records_pull])
+    ask = records_ask(peer, records_pin)
+
+    git!(forge, ["fetch", "origin", records_branch])
+    git!(forge, ["merge", "--no-ff", "--no-edit", "FETCH_HEAD"])
+    git!(forge, ["push", "origin", "master"])
+    merged = git!(forge, ["rev-parse", "HEAD"])
+    answer_merge(session, peer, ask, "approved", commit: records_pin, id: "d-records-answer")
+    records_view(dir, %{records_pull | "state" => "MERGED", "mergeCommit" => %{"oid" => merged}})
+
+    assert_receive {:frame, ^peer,
+                    %{
+                      "type" => "finish",
+                      "outcome" => "merged",
+                      "commit" => ^pin,
+                      "after_merge" => ["git rev-parse HEAD > installed"]
+                    }},
+                   1_000
+
+    assert git!(dir, ["branch", "--show-current"]) == "master"
+    assert git!(dir, ["rev-parse", "HEAD"]) == merged
+    assert File.read!(Path.join(dir, "installed")) == merged <> "\n"
+    ack_finish(peer, dir)
+    kill(dir, "t123")
+    await(fn -> not File.exists?(path) end)
+  end
+
+  @tag :tmp_dir
   test "a verified work merge publishes the run's records and idle records before finish", %{
     tmp_dir: dir
   } do
     {session, peer, path, branch, work_pin} = real_merge(dir)
     File.write!(Path.join(dir, "tickets/test-1.md"), "run record\r\n")
     File.write!(Path.join(dir, "tickets/other.md"), "idle update\n")
-    put_record(dir, "tickets/busy.md", "busy ticket\n")
-    put_record(dir, "builds/busy/deep/results.json", "busy build\n")
+    put_record(dir, "tickets/test-busy.md", "busy ticket\n")
+    put_record(dir, "builds/test-busy/deep/results.json", "busy build\n")
     put_record(dir, "builds/test-1/gate-results.json", <<255, 0, 13, 10>>)
     put_record(dir, "builds/test-1/ignored.txt", "ignored bytes")
     File.write!(Path.join(dir, ".git/info/exclude"), "/builds/test-1/ignored.txt\n", [:append])
@@ -677,8 +803,8 @@ defmodule Foreman.ConnectRunnerTest do
     assert git!(dir, ["rev-parse", "HEAD"]) == merged
     assert File.read!(Path.join(dir, "tickets/test-1.md")) == "run record\r\n"
     assert File.read!(Path.join(dir, "tickets/other.md")) == "idle update\n"
-    assert File.read!(Path.join(dir, "tickets/busy.md")) == "busy ticket\n"
-    assert File.read!(Path.join(dir, "builds/busy/deep/results.json")) == "busy build\n"
+    assert File.read!(Path.join(dir, "tickets/test-busy.md")) == "busy ticket\n"
+    assert File.read!(Path.join(dir, "builds/test-busy/deep/results.json")) == "busy build\n"
     assert File.read!(Path.join(dir, "builds/test-1/ignored.txt")) == "ignored bytes"
     assert File.read!(Path.join(dir, "outside.md")) == "outside records scope"
     assert git!(forge, ["branch", "--list", records_branch]) == ""
@@ -1205,6 +1331,9 @@ defmodule Foreman.ConnectRunnerTest do
     assert reason =~
              "test-1 merged, but this step did not finish: #{inspect(failing)}. It failed (exit 7)."
 
+    assert reason =~
+             "Required after-merge commands not reported.\nmissing: #{JSON.encode!(failing)}"
+
     assert reason =~ "Foreman will not try it again by itself.\n\nEnd of output:\n"
     assert String.ends_with?(reason, "last line")
     refute reason =~ String.duplicate("0", 550)
@@ -1256,6 +1385,9 @@ defmodule Foreman.ConnectRunnerTest do
 
     assert question["content"]["text"] =~
              "Foreman was interrupted while it ran, so the result is unknown."
+
+    assert question["content"]["text"] =~
+             "Required after-merge commands not reported.\nmissing: #{JSON.encode!(missing)}"
 
     assert {_, 0} = System.cmd("timeout", ["2", "sh", "-c", "echo continue > gate"], cd: dir)
     assert_receive {:shell_result, worker, {:ok, _}}, 1_000
@@ -1550,10 +1682,12 @@ defmodule Foreman.ConnectRunnerTest do
       "type" => "refusal",
       "id" => ask,
       "code" => "out_of_date",
-      "message" => "PR is no longer current."
+      "message" => "Cannot read the run's pull request: WrongPull."
     })
 
-    deliver(dir, "t123", "Docket refused the merge request (out_of_date)")
+    notice = deliver(dir, "t123", "Docket refused the merge request (out_of_date)")
+    assert notice =~ "Cannot read the run's pull request: WrongPull."
+    assert notice =~ "If you ask the owner, quote Docket's message."
     await(fn -> saved(dir)["execution"]["notices"] == [] end)
     assert {:ok, _} = agent(session, "t123", ["done", "Retry from this exit"])
   end
@@ -1593,9 +1727,13 @@ defmodule Foreman.ConnectRunnerTest do
   end
 
   @tag :tmp_dir
-  test "an unacknowledged merge request replays with the same pin after restart", %{tmp_dir: dir} do
+  test "a legacy run replays its unacknowledged merge request with the same pin after restart", %{
+    tmp_dir: dir
+  } do
     {session, _peer, path, branch, ask} = waiting_merge(dir)
     crash(session)
+    legacy = update_in(saved(dir)["workspace"], &Map.delete(&1, "base_branch"))
+    assert :ok = Runs.put(Path.join(dir, "runs"), legacy)
     {session, peer} = start_runner(dir)
     assert merge_ask(peer, @pin) == ask
     refute_received {:command, _, _, _, _}
@@ -2182,6 +2320,20 @@ defmodule Foreman.ConnectRunnerTest do
     refute_received {:command, _, "hc", ["send" | _], _}
   end
 
+  for head <- ["#{@pin}\tHEAD\n", "ref: refs/heads/bad:ref\tHEAD\n"] do
+    @tag :tmp_dir
+    test "an offer without a valid origin HEAD (#{inspect(head)}) fails without fetching", %{
+      tmp_dir: dir
+    } do
+      {session, peer} = start_runner(dir)
+      offer(session, peer, dir)
+      assert_receive {:command, worker, "git", ["ls-remote", "--symref", "origin", "HEAD"], ^dir}
+      reply(worker, {:ok, unquote(head)})
+      expect_failed(peer, dir, "Could not determine origin's default branch.")
+      refute_received {:command, _, _, _, _}
+    end
+  end
+
   for {failure, phase, summary} <- [
         {{:error, :enoent, ""}, :fetch, "git fetch failed"},
         {{:error, 128, "no origin main"}, :fetch, "no origin main"},
@@ -2192,6 +2344,7 @@ defmodule Foreman.ConnectRunnerTest do
     test "#{phase} failure #{summary} finishes without allocating a workspace", %{tmp_dir: dir} do
       {session, peer} = start_runner(dir)
       offer(session, peer, dir)
+      origin_head(dir)
       assert_receive {:command, worker, "git", ["fetch" | _], ^dir}
 
       if unquote(phase) == :pin do
@@ -2476,7 +2629,10 @@ defmodule Foreman.ConnectRunnerTest do
 
   defp enter_merge(dir, opts \\ []) do
     {session, peer} = start_runner(dir, opts)
-    {:frame, ^peer, %{"id" => started}} = start_agent(session, peer, dir)
+
+    {:frame, ^peer, %{"id" => started}} =
+      start_agent(session, peer, dir, opts[:origin_ready])
+
     incoming(session, peer, %{"type" => "ack", "id" => started})
     assert {:ok, _} = agent(session, "t123", ["stage", "handoff"])
 
@@ -2537,7 +2693,7 @@ defmodule Foreman.ConnectRunnerTest do
       "type" => "start",
       "id" => "d-other",
       "run" => "run-2",
-      "ticket" => "busy",
+      "ticket" => "test-busy",
       "title" => "Busy",
       "body" => "",
       "checkout" => dir,
@@ -2834,6 +2990,23 @@ defmodule Foreman.ConnectRunnerTest do
     incoming(session, peer, %{"type" => "ack", "id" => id})
   end
 
+  defp master_origin(dir) do
+    trees = dir <> "-worktrees"
+    origin = Path.join(trees, "origin.git")
+    on_exit(fn -> File.rm_rf(trees) end)
+    File.mkdir_p!(trees)
+    git!(trees, ["init", "--bare", "-b", "master", origin])
+    git!(dir, ["init", "-b", "master"])
+    git!(dir, ["config", "user.email", "test@example.com"])
+    git!(dir, ["config", "user.name", "Foreman test"])
+    git!(dir, ["config", "commit.gpgsign", "false"])
+    git!(dir, ["commit", "--allow-empty", "-m", "base"])
+    git!(dir, ["remote", "add", "origin", "git@github.com:acme/app.git"])
+    git!(dir, ["config", "url.file://#{origin}.insteadOf", "git@github.com:acme/app.git"])
+    git!(dir, ["push", "origin", "master"])
+    git!(dir, ["rev-parse", "HEAD"])
+  end
+
   defp git!(dir, args) do
     {output, 0} = System.cmd("git", args, cd: dir, stderr_to_stdout: true)
     String.trim(output)
@@ -2874,12 +3047,12 @@ defmodule Foreman.ConnectRunnerTest do
     {session, ref}
   end
 
-  defp offer(session, peer, dir, id \\ "d-1") do
+  defp offer(session, peer, dir, id \\ "d-1", ticket \\ "test-1") do
     incoming(session, peer, %{
       "type" => "start",
       "id" => id,
       "run" => "run-1",
-      "ticket" => "test-1",
+      "ticket" => ticket,
       "checkout" => dir,
       "project" => "acme/app",
       "title" => "A scratch ticket",
@@ -2890,7 +3063,13 @@ defmodule Foreman.ConnectRunnerTest do
     assert_receive {:frame, ^peer, %{"type" => "ack", "id" => ^id}}
   end
 
+  defp origin_head(dir) do
+    assert_receive {:command, worker, "git", ["ls-remote", "--symref", "origin", "HEAD"], ^dir}
+    reply(worker, {:ok, "ref: refs/heads/main\tHEAD\n#{@pin}\tHEAD\n"})
+  end
+
   defp worktree_command(dir) do
+    origin_head(dir)
     assert_receive {:command, worker, "git", ["fetch", "--no-tags", "origin", _], ^dir}
     reply(worker, {:ok, ""})
 
@@ -2913,9 +3092,9 @@ defmodule Foreman.ConnectRunnerTest do
     {worker, args}
   end
 
-  defp start_agent(session, peer, dir) do
+  defp start_agent(session, peer, dir, real_git \\ false) do
     offer(session, peer, dir)
-    reach_launch(dir)
+    unless real_git, do: reach_launch(dir)
     {worker, args} = launch_command()
     reply(worker, live_terminal(args))
     assert_receive {:frame, ^peer, %{"type" => "progress"}}, 1_000

@@ -4,34 +4,33 @@ defmodule Foreman.Connect.Runner do
   alias Foreman.{Connect.Blueprint, Connect.Execution, Connect.RunnerCommands, Runs}
 
   @default_agent {"pi", ["--model", "openai-codex/gpt-6.2-sol"]}
-  @origin "refs/remotes/origin/main"
 
   def prepare(opts, factory, offer) do
-    with {:ok, checkout} <- checkout(offer["checkout"]),
+    ticket = offer["ticket"]
+
+    with true <- Runs.valid_ticket_id?(ticket),
+         {:ok, checkout} <- checkout(offer["checkout"]),
          {:ok, stage, worker} <- Blueprint.entry(factory),
          {:ok, command} <- agent_command(opts, factory.manifest, worker.frontmatter),
+         {:ok, base} <- origin_head(opts, checkout),
+         origin = "refs/remotes/origin/#{base}",
          {:ok, _} <-
            run(opts, checkout, "git", [
              "fetch",
              "--no-tags",
              "origin",
-             "+refs/heads/main:#{@origin}"
+             "+refs/heads/#{base}:#{origin}"
            ]),
          {:ok, output} <-
-           run(opts, checkout, "git", ["rev-parse", "--verify", "#{@origin}^{commit}"]) do
-      slug =
-        offer["ticket"]
-        |> String.downcase()
-        |> String.replace(~r/[^a-z0-9-]+/, "-")
-        |> String.slice(0, 12)
-
+           run(opts, checkout, "git", ["rev-parse", "--verify", "#{origin}^{commit}"]) do
       nonce = Base.encode16(:crypto.strong_rand_bytes(8), case: :lower)
-      name = "#{slug}-#{nonce}"
+      {name, branch} = Runs.launch_names(ticket, nonce)
 
       workspace = %{
         "worktree" => Path.join(checkout <> "-worktrees", name),
-        "branch" => "feat/#{name}",
+        "branch" => branch,
         "base_commit" => String.trim(output),
+        "base_branch" => base,
         "terminals" => []
       }
 
@@ -51,8 +50,26 @@ defmodule Foreman.Connect.Runner do
             root_role(factory, stage)
           ), stage}}
       else
-        {:error, "Git did not return a commit for origin/main."}
+        {:error, "Git did not return a commit for origin/#{base}."}
       end
+    else
+      false -> {:error, "The ticket ID cannot be used in a branch name."}
+      {:error, _} = error -> error
+    end
+  end
+
+  defp origin_head(opts, checkout) do
+    with {:ok, output} <- run(opts, checkout, "git", ["ls-remote", "--symref", "origin", "HEAD"]),
+         [branch] <-
+           for(
+             "ref: refs/heads/" <> line <- String.split(output, "\n"),
+             [branch, "HEAD"] <- [String.split(line, "\t")],
+             do: branch
+           ),
+         true <- Runs.valid_base_branch?(branch) do
+      {:ok, branch}
+    else
+      _ -> {:error, "Could not determine origin's default branch."}
     end
   end
 
@@ -411,15 +428,15 @@ defmodule Foreman.Connect.Runner do
     end
   end
 
-  defp role_instructions(:waiting_root, cli),
+  defp role_instructions(:waiting_root, cli, base),
     do:
       "Foreman starts the initial child for you. Wait for its result before moving on.\n" <>
-        role_instructions(:root, cli)
+        role_instructions(:root, cli, base)
 
-  defp role_instructions(:root, cli),
+  defp role_instructions(:root, cli, base),
     do: """
     Use `#{cli} done '<summary>'` at a blueprint exit. If the work needs merging,
-    push this run's branch and open a pull request into main in its origin repo first.
+    push this run's branch and open a pull request into #{base} in its origin repo first.
     Make sure the pull request head matches this worktree's HEAD. Foreman checks the
     branch, asks for approval of that exact commit in Docket, and handles the merge.
     Name the project's required checks as separate quoted shell commands after the summary,
@@ -429,7 +446,7 @@ defmodule Foreman.Connect.Runner do
     If a sent-back pull request restarts a child, wait for that child's result before editing.
     """
 
-  defp role_instructions(:child, cli),
+  defp role_instructions(:child, cli, _base),
     do: """
     Work only within your initial stage. At its exit, use `#{cli} done '<summary>'`;
     Foreman ends this terminal and gives your result to the parent, not Docket.
@@ -465,7 +482,7 @@ defmodule Foreman.Connect.Runner do
     Manage this run from this terminal with `#{cli} stage <stage/path>`,
     `#{cli} ask question '<question>'` or `#{cli} ask pictures <choices.json>`.
     If you cannot continue, use `#{cli} abort '<reason>'` to stop the run.
-    #{path_note}#{role_instructions(role, cli)}
+    #{path_note}#{role_instructions(role, cli, Runs.base_branch(workspace))}
     Stop editing before entering a stage owned by a different worker: Foreman starts a child.
     Do not edit the worktree while your child runs.
     You may edit again only after Foreman returns the child's result.

@@ -51,7 +51,7 @@ Use the release path in the agent's launch prompt. Agent commands work only from
 
 - `foreman stage <stage/path>` records the next stage and starts a child when another worker owns that stage.
 - `foreman ask question '<question>'` or `foreman ask pictures <choices.json>` sends a question or picture choices to Docket. Wait for the answer in Herdr.
-- `foreman done '<summary>'` completes a child stage or asks Foreman to finish the run. If the root worker needs a merge, it opens the pull request into `main` first. Foreman checks the branch and asks for approval.
+- `foreman done '<summary>'` completes a child stage or asks Foreman to finish the run. If the root worker needs a merge, it opens the pull request into the origin repository’s default branch (as recorded when the run started) first. Foreman checks the branch and asks for approval.
 
 If the active worker stays `done` in Herdr for 30 seconds without a handoff, Foreman sends up to two reminders. It skips workers waiting on an answer, a child, or a Foreman step.
 If the worker still goes quiet, Foreman tells its lead or, for the root worker, asks the owner once through Docket and waits.
