@@ -1,0 +1,36 @@
+# Loop: fm-0v5.18
+
+- Build name: fm-0v5.18-pin-regate
+- Tickets: fm-0v5.18
+- Worktree: /home/rpmessner/dev/utils/fm-0v5.18-pin-regate
+- Branch: chore/fm-0v5.18-pin-regate
+- Base SHA: 932d5e4827acf0b8ea86d41c6b7658d2fce43ddd
+- Coordinator: t5cj
+- Harness: pi
+- Model: openai-codex/gpt-6.2-sol
+- Brief: /home/rpmessner/dev/utils/foreman/builds/fm-0v5.18/brief.md
+- Report: /home/rpmessner/dev/utils/foreman/builds/fm-0v5.18/report.md
+- Fix rounds: 0
+- Model policy: default
+- Stage log: {"at": "2026-12-21T16:01:23Z", "kind": "stage", "from": "start", "to": "select", "graph": "allowed", "reason": "Go ticket selected; worktree, branch and loop record prepared", "evidence": "launch.py go --name fm-0v5.18-pin-regate --branch chore/fm-0v5.18-pin-regate", "foreman": "t5cj"}
+- Stage log: {"at": "2026-12-21T16:01:23Z", "kind": "stage", "from": "select", "to": "prepare", "graph": "allowed", "reason": "Go ticket selected; worktree, branch and loop record prepared", "evidence": "launch.py go --name fm-0v5.18-pin-regate --branch chore/fm-0v5.18-pin-regate", "foreman": "t5cj"}
+- Design: None: nothing a user sees changes
+- Launch: attempted
+- Terminal: t5fz
+- Fallback: anthropic/claude-haiku-5-5 -> openai-codex/gpt-6.2-sol: requested model is limited
+- Startup: state=live status=None turn=0
+- Startup: state=live status=idle turn=0
+- Startup: state=live status=working turn=0
+- Stage log: {"at": "2026-12-21T16:36:53Z", "kind": "event", "event": "fallback", "stage": "prepare", "foreman": "t5cj", "reason": "requested model is limited", "evidence": "t5fz anthropic/claude-haiku-5-5 -> openai-codex/gpt-6.2-sol: requested model is limited"}
+- Stage log: {"at": "2026-12-21T16:36:53Z", "kind": "stage", "from": "prepare", "to": "build", "graph": "allowed", "reason": "pi build started on openai-codex/gpt-6.2-sol", "evidence": "terminal t5fz", "foreman": "t5cj"}
+- Stage log: {"at": "2026-12-21T16:50:30Z", "kind": "check", "check": "gate", "head": "15a7221bfef6da4733bece7b8e2329875f9ae6c7", "result": "pass", "stage": "build", "foreman": "t5hc", "evidence": "builds/fm-0v5.18/gates.json"}
+- Stage log: {"at": "2026-12-21T16:51:29Z", "kind": "stage", "from": "build", "to": "review", "graph": "allowed", "reason": "coordinator started review", "evidence": "branch HEAD 15a7221bfef6da4733bece7b8e2329875f9ae6c7", "foreman": "t5cj", "head": "15a7221bfef6da4733bece7b8e2329875f9ae6c7"}
+- Reviewed: /home/rpmessner/dev/utils/foreman/builds/fm-0v5.18/report.md at 2026-12-21T16:52:28Z
+- Stage log: {"at": "2026-12-21T16:52:29Z", "kind": "check", "check": "gate", "head": "c6e1a8136699fa45aeb0498d8bcd0e0835021142", "result": "pass", "stage": "review", "foreman": "t5cj", "evidence": "builds/fm-0v5.18/gates.json", "tested": "15a7221bfef6da4733bece7b8e2329875f9ae6c7"}
+- Stage log: {"at": "2026-12-21T16:52:29Z", "kind": "check", "check": "review", "head": "c6e1a8136699fa45aeb0498d8bcd0e0835021142", "result": "pass", "stage": "review", "foreman": "t5cj", "evidence": "builds/fm-0v5.18/pr.md"}
+- Stage log: {"at": "2026-12-21T16:52:29Z", "kind": "stage", "from": "review", "to": "publish", "graph": "allowed", "reason": "review passed and the gates pass; publishing", "evidence": "head c6e1a8136699fa45aeb0498d8bcd0e0835021142", "foreman": "t5cj", "head": "c6e1a8136699fa45aeb0498d8bcd0e0835021142"}
+- Stage log: {"at": "2026-12-21T16:52:35Z", "kind": "stage", "from": "publish", "to": "merge-approval", "graph": "allowed", "reason": "pull request open for the owner's Approve", "evidence": "https://github.com/rpmessner/foreman/pull/16 at c6e1a8136699fa45aeb0498d8bcd0e0835021142", "foreman": "t5cj"}
+- Stage log: {"at": "2026-12-21T16:53:53Z", "kind": "stage", "from": "merge-approval", "to": "integrate", "graph": "allowed", "reason": "owner approved this head", "evidence": "https://github.com/rpmessner/foreman/pull/16 at c6e1a8136699fa45aeb0498d8bcd0e0835021142", "foreman": "t5cj"}
+- Stage log: {"at": "2026-12-21T16:54:21Z", "kind": "stage", "from": "integrate", "to": "close-out", "graph": "allowed", "reason": "merge verified on the base branch", "evidence": "https://github.com/rpmessner/foreman/pull/16", "foreman": "t5cj"}
+- Stage log: {"at": "2026-12-21T16:54:26Z", "kind": "stage", "from": "close-out", "to": "end", "graph": "allowed", "reason": "build retired", "evidence": "retire --close PR 16 merged at approved head c6e1a81; pin names skills 7257323 and the compiled digest equals the live blueprint; mix precommit passed on the merged tree.", "foreman": "t5cj"}
+- Scores: {"first_pass_clean": true, "fix_rounds": 0, "minutes_to_publish": 15.6, "model_switches": 0}

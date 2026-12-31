@@ -1,0 +1,37 @@
+# Loop: fm-0v5.22
+
+- Build name: fm-0v5.22-replay-resume-done
+- Tickets: fm-0v5.22
+- Worktree: /home/rpmessner/dev/utils/foreman-worktrees/fm-0v5.22-replay-resume-done
+- Branch: fix/fm-0v5.22-replay-resume-done
+- Base SHA: b0f099e12f428228e7997a989570a216c4d4dee1
+- Coordinator: t5cj
+- Harness: pi
+- Model: openai-codex/gpt-6.2-sol
+- Brief: /home/rpmessner/dev/utils/foreman/builds/fm-0v5.22/brief.md
+- Report: /home/rpmessner/dev/utils/foreman/builds/fm-0v5.22/report.md
+- Fix rounds: 0
+- Model policy: default
+- Stage log: {"at": "2026-12-23T02:05:24Z", "kind": "stage", "from": "start", "to": "select", "graph": "allowed", "reason": "Go ticket selected; worktree, branch and loop record prepared", "evidence": "launch.py go --name fm-0v5.22-replay-resume-done --branch fix/fm-0v5.22-replay-resume-done", "foreman": "t5cj"}
+- Stage log: {"at": "2026-12-23T02:05:24Z", "kind": "stage", "from": "select", "to": "prepare", "graph": "allowed", "reason": "Go ticket selected; worktree, branch and loop record prepared", "evidence": "launch.py go --name fm-0v5.22-replay-resume-done --branch fix/fm-0v5.22-replay-resume-done", "foreman": "t5cj"}
+- Design: None: nothing a user sees changes
+- Launch: attempted
+- Terminal: t71d
+- Fallback: anthropic/claude-haiku-5-5 -> openai-codex/gpt-6.2-sol: requested model is limited
+- Startup: state=live status=None turn=0
+- Startup: state=live status=idle turn=0
+- Startup: state=live status=working turn=0
+- Stage log: {"at": "2026-12-23T02:07:15Z", "kind": "event", "event": "fallback", "stage": "prepare", "foreman": "t5cj", "reason": "requested model is limited", "evidence": "t71d anthropic/claude-haiku-5-5 -> openai-codex/gpt-6.2-sol: requested model is limited"}
+- Stage log: {"at": "2026-12-23T02:07:15Z", "kind": "stage", "from": "prepare", "to": "build", "graph": "allowed", "reason": "pi build started on openai-codex/gpt-6.2-sol", "evidence": "terminal t71d", "foreman": "t5cj"}
+- Stage log: {"at": "2026-12-23T02:35:33Z", "kind": "check", "check": "gate", "head": "682fe43e607e99a909e7011703a2550bbbef9c77", "result": "pass", "stage": "build", "foreman": "t727", "evidence": "builds/fm-0v5.22/gates.json"}
+- Stage log: {"at": "2026-12-23T03:27:19Z", "kind": "stage", "from": "build", "to": "review", "graph": "allowed", "reason": "coordinator started review", "evidence": "branch HEAD 682fe43e607e99a909e7011703a2550bbbef9c77", "foreman": "t5cj", "head": "682fe43e607e99a909e7011703a2550bbbef9c77"}
+- Reviewed: /home/rpmessner/dev/utils/foreman/builds/fm-0v5.22/report.md at 2026-12-23T03:30:07Z
+- Stage log: {"at": "2026-12-23T03:30:08Z", "kind": "check", "check": "gate", "head": "8be334a8aed37fd3d0d6171edbe76b4544f04798", "result": "pass", "stage": "review", "foreman": "t5cj", "evidence": "builds/fm-0v5.22/gates.json", "tested": "682fe43e607e99a909e7011703a2550bbbef9c77"}
+- Stage log: {"at": "2026-12-23T03:30:08Z", "kind": "check", "check": "review", "head": "8be334a8aed37fd3d0d6171edbe76b4544f04798", "result": "pass", "stage": "review", "foreman": "t5cj", "evidence": "builds/fm-0v5.22/pr.md"}
+- Stage log: {"at": "2026-12-23T03:30:08Z", "kind": "stage", "from": "review", "to": "publish", "graph": "allowed", "reason": "review passed and the gates pass; publishing", "evidence": "head 8be334a8aed37fd3d0d6171edbe76b4544f04798", "foreman": "t5cj", "head": "8be334a8aed37fd3d0d6171edbe76b4544f04798"}
+- Stage log: {"at": "2026-12-23T03:30:13Z", "kind": "stage", "from": "publish", "to": "merge-approval", "graph": "allowed", "reason": "pull request open for the owner's Approve", "evidence": "https://github.com/rpmessner/foreman/pull/25 at 8be334a8aed37fd3d0d6171edbe76b4544f04798", "foreman": "t5cj", "pull_pin": {"pull": "https://github.com/rpmessner/foreman/pull/25", "head": "8be334a8aed37fd3d0d6171edbe76b4544f04798", "target": "main", "base": "b0f099e12f428228e7997a989570a216c4d4dee1"}}
+- Approval attempt: {"pull": "https://github.com/rpmessner/foreman/pull/25", "head": "8be334a8aed37fd3d0d6171edbe76b4544f04798", "status": "started"}
+- Stage log: {"at": "2026-12-23T03:31:28Z", "kind": "stage", "from": "merge-approval", "to": "integrate", "graph": "allowed", "reason": "owner approved this head", "evidence": "https://github.com/rpmessner/foreman/pull/25 at 8be334a8aed37fd3d0d6171edbe76b4544f04798", "foreman": "t5cj"}
+- Stage log: {"at": "2026-12-23T03:31:52Z", "kind": "stage", "from": "integrate", "to": "close-out", "graph": "allowed", "reason": "merge verified on the base branch", "evidence": "https://github.com/rpmessner/foreman/pull/25", "foreman": "t5cj"}
+- Stage log: {"at": "2026-12-23T03:31:57Z", "kind": "stage", "from": "close-out", "to": "end", "graph": "allowed", "reason": "build retired", "evidence": "retire --close PR 25 merged (dbd8bd899556ee0ddfde2da1b4f4d9a63cca03cd); mix precommit passed on the published tree; an interrupted owner resume is finished once on restart", "foreman": "t5cj"}
+- Scores: {"first_pass_clean": true, "fix_rounds": 0, "minutes_to_publish": 82.88333333333334, "model_switches": 0}

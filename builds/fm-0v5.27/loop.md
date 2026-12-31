@@ -1,0 +1,23 @@
+# Loop: fm-0v5.27
+
+- Build name: fm-0v5.27-unreadable-table
+- Tickets: fm-0v5.27
+- Worktree: /home/rpmessner/dev/utils/foreman-worktrees/fm-0v5.27-unreadable-table
+- Branch: fix/fm-0v5.27-unreadable-table
+- Base SHA: 675500f89d33b27a8e4d8727750d53c79d0a8e00
+- Coordinator: t5cj
+- Author: coordinator
+- Design: None: nothing a user sees changes.
+- Stage log: {"at": "2026-12-23T19:21:23Z", "kind": "stage", "from": "start", "to": "select", "graph": "allowed", "reason": "Go ticket selected; worktree, branch and loop record prepared", "evidence": "launch.py go --name fm-0v5.27-unreadable-table --branch fix/fm-0v5.27-unreadable-table", "foreman": "t5cj"}
+- Stage log: {"at": "2026-12-23T19:21:23Z", "kind": "stage", "from": "select", "to": "prepare", "graph": "allowed", "reason": "Go ticket selected; worktree, branch and loop record prepared", "evidence": "launch.py go --name fm-0v5.27-unreadable-table --branch fix/fm-0v5.27-unreadable-table", "foreman": "t5cj"}
+- Stage log: {"at": "2026-12-23T19:21:23Z", "kind": "stage", "from": "prepare", "to": "build", "graph": "allowed", "reason": "the coordinator builds its own change", "evidence": "--self worktree fm-0v5.27-unreadable-table", "foreman": "t5cj"}
+- Stage log: {"at": "2026-12-23T19:22:48Z", "kind": "stage", "from": "build", "to": "review", "graph": "allowed", "reason": "coordinator started review", "evidence": "branch HEAD a99706eda2a242eb78585c3d62549c2a07b049d6", "foreman": "t5cj", "head": "a99706eda2a242eb78585c3d62549c2a07b049d6"}
+- Stage log: {"at": "2026-12-23T19:45:04Z", "kind": "check", "check": "gate", "head": "949e5d4e49ff000582b9aa402484650a517103ff", "result": "pass", "stage": "review", "foreman": "t5cj", "evidence": "builds/fm-0v5.27/gates.json"}
+- Stage log: {"at": "2026-12-23T19:45:04Z", "kind": "check", "check": "review", "head": "949e5d4e49ff000582b9aa402484650a517103ff", "result": "pass", "stage": "review", "foreman": "t5cj", "evidence": "builds/fm-0v5.27/pr.md"}
+- Stage log: {"at": "2026-12-23T19:45:04Z", "kind": "stage", "from": "review", "to": "publish", "graph": "allowed", "reason": "review passed and the gates pass; publishing", "evidence": "head 949e5d4e49ff000582b9aa402484650a517103ff", "foreman": "t5cj", "head": "949e5d4e49ff000582b9aa402484650a517103ff"}
+- Stage log: {"at": "2026-12-23T19:45:12Z", "kind": "stage", "from": "publish", "to": "merge-approval", "graph": "allowed", "reason": "pull request open for the owner's Approve", "evidence": "https://github.com/rpmessner/foreman/pull/31 at 949e5d4e49ff000582b9aa402484650a517103ff", "foreman": "t5cj", "pull_pin": {"pull": "https://github.com/rpmessner/foreman/pull/31", "head": "949e5d4e49ff000582b9aa402484650a517103ff", "target": "main", "base": "675500f89d33b27a8e4d8727750d53c79d0a8e00"}}
+- Approval attempt: {"pull": "https://github.com/rpmessner/foreman/pull/31", "head": "949e5d4e49ff000582b9aa402484650a517103ff", "status": "started"}
+- Stage log: {"at": "2026-12-23T19:49:46Z", "kind": "stage", "from": "merge-approval", "to": "integrate", "graph": "allowed", "reason": "owner approved this head", "evidence": "https://github.com/rpmessner/foreman/pull/31 at 949e5d4e49ff000582b9aa402484650a517103ff", "foreman": "t5cj"}
+- Stage log: {"at": "2026-12-23T19:50:04Z", "kind": "stage", "from": "integrate", "to": "close-out", "graph": "allowed", "reason": "merge verified on the base branch", "evidence": "https://github.com/rpmessner/foreman/pull/31", "foreman": "t5cj"}
+- Stage log: {"at": "2026-12-23T19:50:16Z", "kind": "stage", "from": "close-out", "to": "end", "graph": "allowed", "reason": "build retired", "evidence": "retire --close PR 31 merged: the watcher waits (one notice, cursor kept) when the live factory file is unreadable and compares the same moves once it is readable; mix precommit ok. Serial suite not run.", "foreman": "t5cj"}
+- Scores: {"first_pass_clean": true, "fix_rounds": null, "minutes_to_publish": 23.683333333333334, "model_switches": 0}

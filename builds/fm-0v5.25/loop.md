@@ -1,0 +1,46 @@
+# Loop: fm-0v5.25
+
+- Build name: fm-0v5.25-stale-watch
+- Tickets: fm-0v5.25
+- Worktree: /home/rpmessner/dev/utils/foreman-worktrees/fm-0v5.25-stale-watch
+- Branch: fix/fm-0v5.25-stale-watch
+- Base SHA: 8a96f07df96007d16575ec84e3da0d981afe2101
+- Coordinator: t5cj
+- Harness: pi
+- Model: openai-codex/gpt-6.2-sol
+- Brief: /home/rpmessner/dev/utils/foreman/builds/fm-0v5.25/brief.md
+- Report: /home/rpmessner/dev/utils/foreman/builds/fm-0v5.25/report.md
+- Fix rounds: 0
+- Model policy: default
+- Stage log: {"at": "2026-12-23T16:38:44Z", "kind": "stage", "from": "start", "to": "select", "graph": "allowed", "reason": "Go ticket selected; worktree, branch and loop record prepared", "evidence": "launch.py go --name fm-0v5.25-stale-watch --branch fix/fm-0v5.25-stale-watch", "foreman": "t5cj"}
+- Stage log: {"at": "2026-12-23T16:38:44Z", "kind": "stage", "from": "select", "to": "prepare", "graph": "allowed", "reason": "Go ticket selected; worktree, branch and loop record prepared", "evidence": "launch.py go --name fm-0v5.25-stale-watch --branch fix/fm-0v5.25-stale-watch", "foreman": "t5cj"}
+- Design: None: nothing a user sees changes.
+- Launch: attempted
+- Fallback: anthropic/claude-haiku-5-5 -> openai-codex/gpt-6.2-sol: requested model is limited
+- Startup: state=live status=None turn=0
+- Startup: state=live status=working turn=0
+- Stage log: {"at": "2026-12-23T16:39:30Z", "kind": "event", "event": "fallback", "stage": "prepare", "foreman": "t5cj", "reason": "requested model is limited", "evidence": "t7j5 anthropic/claude-haiku-5-5 -> openai-codex/gpt-6.2-sol: requested model is limited"}
+- Stage log: {"at": "2026-12-23T16:39:30Z", "kind": "stage", "from": "prepare", "to": "build", "graph": "allowed", "reason": "pi build started on openai-codex/gpt-6.2-sol", "evidence": "terminal t7j5", "foreman": "t5cj"}
+- Usage limit: fm-0v5.25 t7j5 openai-codex/gpt-6.2-sol: Error: Codex error: The usage limit has been reached
+- Fallback attempt: t7j5 turn 1
+- Stage log: {"at": "2026-12-23T17:11:45Z", "kind": "check", "check": "gate", "head": "0d7fb171b2d405fd9a413857de0f67d6ecb36913", "result": "pass", "stage": "build", "foreman": "t7jx", "evidence": "builds/fm-0v5.25/gates.json"}
+- Usage limit: fm-0v5.25 t7j5 openai-codex/gpt-6.2-sol: Error: Codex error: The usage limit has been reached
+- Fallback attempt: t7j5 turn 2
+- Stage log: {"at": "2026-12-23T17:19:45Z", "kind": "event", "event": "recovery", "stage": "build", "foreman": "t5cj", "outcome": "resume", "resume_at": "build", "reason": "build stopped on provider usage limit (openai-codex/gpt-6.2-sol); owner bought credits (fm-q-24eba08fcbaae87d); stopping the errored terminal t7j5 to reopen its session with launch.py resume", "evidence": "Codex error: The usage limit has been reached"}
+- Stage log: {"at": "2026-12-23T17:20:08Z", "kind": "event", "event": "recovery", "stage": "build", "foreman": "t5cj", "outcome": "resume", "resume_at": "build", "reason": "build stopped on provider usage limit (openai-codex/gpt-6.2-sol); owner bought credits (fm-q-24eba08fcbaae87d); stopping the errored terminal to reopen its session with launch.py resume", "evidence": "hc kill t7j5"}
+- Previous terminal: t7j5
+- Terminal: t7k8
+- Startup: state=live status=None turn=0
+- Startup: state=live status=idle turn=0
+- Stage log: {"at": "2026-12-23T17:20:28Z", "kind": "event", "event": "recovery", "stage": "build", "foreman": "t5cj", "outcome": "resume", "resume_at": "build", "reason": "reopened the finished build session", "evidence": "launch.py resume: t7k8"}
+- Stage log: {"at": "2026-12-23T17:46:59Z", "kind": "stage", "from": "build", "to": "review", "graph": "allowed", "reason": "coordinator started review", "evidence": "branch HEAD 0d7fb171b2d405fd9a413857de0f67d6ecb36913", "foreman": "t5cj", "head": "0d7fb171b2d405fd9a413857de0f67d6ecb36913"}
+- Reviewed: /home/rpmessner/dev/utils/foreman/builds/fm-0v5.25/report.md at 2026-12-23T17:48:00Z
+- Stage log: {"at": "2026-12-23T17:48:00Z", "kind": "check", "check": "gate", "head": "b3e159a1d7d14d915e3d0df7b0928fdf341e4255", "result": "pass", "stage": "review", "foreman": "t5cj", "evidence": "builds/fm-0v5.25/gates.json", "tested": "0d7fb171b2d405fd9a413857de0f67d6ecb36913"}
+- Stage log: {"at": "2026-12-23T17:48:00Z", "kind": "check", "check": "review", "head": "b3e159a1d7d14d915e3d0df7b0928fdf341e4255", "result": "pass", "stage": "review", "foreman": "t5cj", "evidence": "builds/fm-0v5.25/pr.md"}
+- Stage log: {"at": "2026-12-23T17:48:00Z", "kind": "stage", "from": "review", "to": "publish", "graph": "allowed", "reason": "review passed and the gates pass; publishing", "evidence": "head b3e159a1d7d14d915e3d0df7b0928fdf341e4255", "foreman": "t5cj", "head": "b3e159a1d7d14d915e3d0df7b0928fdf341e4255"}
+- Stage log: {"at": "2026-12-23T17:48:06Z", "kind": "stage", "from": "publish", "to": "merge-approval", "graph": "allowed", "reason": "pull request open for the owner's Approve", "evidence": "https://github.com/rpmessner/foreman/pull/29 at b3e159a1d7d14d915e3d0df7b0928fdf341e4255", "foreman": "t5cj", "pull_pin": {"pull": "https://github.com/rpmessner/foreman/pull/29", "head": "b3e159a1d7d14d915e3d0df7b0928fdf341e4255", "target": "main", "base": "8a96f07df96007d16575ec84e3da0d981afe2101"}}
+- Approval attempt: {"pull": "https://github.com/rpmessner/foreman/pull/29", "head": "b3e159a1d7d14d915e3d0df7b0928fdf341e4255", "status": "started"}
+- Stage log: {"at": "2026-12-23T17:58:53Z", "kind": "stage", "from": "merge-approval", "to": "integrate", "graph": "allowed", "reason": "owner approved this head", "evidence": "https://github.com/rpmessner/foreman/pull/29 at b3e159a1d7d14d915e3d0df7b0928fdf341e4255", "foreman": "t5cj"}
+- Stage log: {"at": "2026-12-23T17:59:13Z", "kind": "stage", "from": "integrate", "to": "close-out", "graph": "allowed", "reason": "merge verified on the base branch", "evidence": "https://github.com/rpmessner/foreman/pull/29", "foreman": "t5cj"}
+- Stage log: {"at": "2026-12-23T17:59:19Z", "kind": "stage", "from": "close-out", "to": "end", "graph": "allowed", "reason": "build retired", "evidence": "retire --close PR 29 merged: a watcher with a stale table skips comparisons with one notice, no watch line and no bug; generator check warns on live drift; mix precommit ok, 311 tests serial. Built release discovery with a stale table not exercised in scratch (guard refusal, waived).", "foreman": "t5cj"}
+- Scores: {"first_pass_clean": true, "fix_rounds": 0, "minutes_to_publish": 68.5, "model_switches": 0}

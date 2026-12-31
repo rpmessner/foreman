@@ -1,0 +1,28 @@
+# Loop: fm-0v5.35
+
+- Build name: fm-0v5.35-pin-bump
+- Tickets: fm-0v5.35
+- Worktree: ~/dev/utils/foreman-worktrees/fm-0v5.35-pin-bump
+- Branch: chore/fm-0v5.35-pin-bump
+- Base SHA: b1ecc3e4699c2915549f6e97606ea3bf032a586d
+- Coordinator: t807
+- Author: coordinator
+- Rule copy: unavailable: docket settings rule-copy exited 2
+- Design: None: nothing a user sees changes.
+- Stage log: {"at": "2026-12-26T05:58:22Z", "kind": "stage", "from": "start", "to": "select", "graph": "allowed", "reason": "Go ticket selected; worktree, branch and loop record prepared", "evidence": "launch.py go --name fm-0v5.35-pin-bump --branch chore/fm-0v5.35-pin-bump", "foreman": "t807"}
+- Stage log: {"at": "2026-12-26T05:58:22Z", "kind": "stage", "from": "select", "to": "prepare", "graph": "allowed", "reason": "Go ticket selected; worktree, branch and loop record prepared", "evidence": "launch.py go --name fm-0v5.35-pin-bump --branch chore/fm-0v5.35-pin-bump", "foreman": "t807"}
+- Stage log: {"at": "2026-12-26T05:58:22Z", "kind": "stage", "from": "prepare", "to": "build", "graph": "allowed", "reason": "the coordinator builds its own change", "evidence": "--self worktree fm-0v5.35-pin-bump", "foreman": "t807"}
+- Stage log: {"at": "2026-12-26T05:59:57Z", "kind": "stage", "from": "build", "to": "review", "graph": "allowed", "reason": "coordinator started review", "evidence": "branch HEAD f3a366ae3eb92021ce75d7915000a8f57f4b80ba", "foreman": "t807", "head": "f3a366ae3eb92021ce75d7915000a8f57f4b80ba"}
+- Stage log: {"at": "2026-12-26T06:19:47Z", "kind": "check", "check": "gate", "head": "9496e627c509f1aba4b48d307b7de7077472a911", "result": "fail", "stage": "review", "foreman": "t807", "evidence": "builds/fm-0v5.35/gate-fail-1.log"}
+- Stage log: {"at": "2026-12-26T06:40:03Z", "kind": "check", "check": "gate", "head": "21eba1f812cc3390b7a033c39156963186b68e3b", "result": "pass", "stage": "review", "foreman": "t807", "evidence": "builds/fm-0v5.35/gates.json"}
+- Stage log: {"at": "2026-12-26T06:40:24Z", "kind": "stage", "from": "review", "to": "correct", "graph": "allowed", "reason": "gate failed on one test that names the appended row by number", "evidence": "builds/fm-0v5.35/gate-fail-1.log; fixed in 21eba1f", "foreman": "t807"}
+- Stage log: {"at": "2026-12-26T06:40:24Z", "kind": "stage", "from": "correct", "to": "review", "graph": "allowed", "reason": "coordinator started review", "evidence": "branch HEAD 21eba1f812cc3390b7a033c39156963186b68e3b", "foreman": "t807"}
+- Stage log: {"at": "2026-12-26T06:40:30Z", "kind": "check", "check": "gate", "head": "32d3f9e5298b15eee7267e140e99822f52466e42", "result": "pass", "stage": "review", "foreman": "t807", "evidence": "builds/fm-0v5.35/gates.json", "tested": "21eba1f812cc3390b7a033c39156963186b68e3b"}
+- Stage log: {"at": "2026-12-26T06:40:30Z", "kind": "check", "check": "review", "head": "32d3f9e5298b15eee7267e140e99822f52466e42", "result": "pass", "stage": "review", "foreman": "t807", "evidence": "builds/fm-0v5.35/pr.md"}
+- Stage log: {"at": "2026-12-26T06:40:30Z", "kind": "stage", "from": "review", "to": "publish", "graph": "allowed", "reason": "review passed and the gates pass; publishing", "evidence": "head 32d3f9e5298b15eee7267e140e99822f52466e42", "foreman": "t807", "head": "32d3f9e5298b15eee7267e140e99822f52466e42"}
+- Stage log: {"at": "2026-12-26T06:40:42Z", "kind": "check", "check": "gate", "head": "95dfd9f30fc0a4682001c1d160de65ffb7319ce3", "result": "pass", "stage": "publish", "foreman": "t807", "evidence": "builds/fm-0v5.35/gates.json", "tested": "21eba1f812cc3390b7a033c39156963186b68e3b"}
+- Stage log: {"at": "2026-12-26T07:06:28Z", "kind": "stage", "from": "publish", "to": "merge-approval", "graph": "allowed", "reason": "pull request open for the owner's Approve", "evidence": "https://github.com/rpmessner/foreman/pull/41 at 95dfd9f30fc0a4682001c1d160de65ffb7319ce3", "foreman": "t807", "pull_pin": {"pull": "https://github.com/rpmessner/foreman/pull/41", "head": "95dfd9f30fc0a4682001c1d160de65ffb7319ce3", "target": "main", "base": "b1ecc3e4699c2915549f6e97606ea3bf032a586d"}}
+- Approval attempt: {"pull": "https://github.com/rpmessner/foreman/pull/41", "head": "95dfd9f30fc0a4682001c1d160de65ffb7319ce3", "status": "started"}
+- Stage log: {"at": "2026-12-26T16:56:03Z", "kind": "stage", "from": "merge-approval", "to": "integrate", "graph": "allowed", "reason": "owner approved this head", "evidence": "https://github.com/rpmessner/foreman/pull/41 at 95dfd9f30fc0a4682001c1d160de65ffb7319ce3", "foreman": "t807"}
+- Stage log: {"at": "2026-12-26T16:56:23Z", "kind": "stage", "from": "integrate", "to": "close-out", "graph": "allowed", "reason": "merge verified on the base branch", "evidence": "https://github.com/rpmessner/foreman/pull/41", "foreman": "t807"}
+- Stage log: {"at": "2026-12-26T16:56:30Z", "kind": "stage", "from": "close-out", "to": "end", "graph": "allowed", "reason": "build retired", "evidence": "retire --close PR 41 merged at 95dfd9f (main 2b212b9): pin 545626f/efcb5f77, two approval_gates_stale rows generated, model event added, mix precommit passed (342 tests, model check clean). Skills has since moved to 06ffe736; fm-0v5.37 carries that pin and the watcher restart.", "foreman": "t807"}

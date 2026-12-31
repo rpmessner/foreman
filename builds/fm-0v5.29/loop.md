@@ -1,0 +1,23 @@
+# Loop: fm-0v5.29
+
+- Build name: fm-0v5.29-pin-claude
+- Tickets: fm-0v5.29
+- Worktree: /home/rpmessner/dev/utils/foreman-worktrees/fm-0v5.29-pin-claude
+- Branch: chore/fm-0v5.29-pin-claude
+- Base SHA: 7cb93941ed2f4cb2d22104ecd32bc718e681ad3e
+- Coordinator: t5cj
+- Author: coordinator
+- Design: None: nothing a user sees changes.
+- Stage log: {"at": "2026-12-24T01:47:51Z", "kind": "stage", "from": "start", "to": "select", "graph": "allowed", "reason": "Go ticket selected; worktree, branch and loop record prepared", "evidence": "launch.py go --name fm-0v5.29-pin-claude --branch chore/fm-0v5.29-pin-claude", "foreman": "t5cj"}
+- Stage log: {"at": "2026-12-24T01:47:52Z", "kind": "stage", "from": "select", "to": "prepare", "graph": "allowed", "reason": "Go ticket selected; worktree, branch and loop record prepared", "evidence": "launch.py go --name fm-0v5.29-pin-claude --branch chore/fm-0v5.29-pin-claude", "foreman": "t5cj"}
+- Stage log: {"at": "2026-12-24T01:47:52Z", "kind": "stage", "from": "prepare", "to": "build", "graph": "allowed", "reason": "the coordinator builds its own change", "evidence": "--self worktree fm-0v5.29-pin-claude", "foreman": "t5cj"}
+- Stage log: {"at": "2026-12-24T01:48:30Z", "kind": "stage", "from": "build", "to": "review", "graph": "allowed", "reason": "coordinator started review", "evidence": "branch HEAD 08a206482eb5173de19dda771b3272eb8a48245c", "foreman": "t5cj", "head": "08a206482eb5173de19dda771b3272eb8a48245c"}
+- Stage log: {"at": "2026-12-24T02:13:23Z", "kind": "check", "check": "gate", "head": "3edc6526d6d326245217dbd930bd436da950f6a7", "result": "pass", "stage": "review", "foreman": "t5cj", "evidence": "builds/fm-0v5.29/gates.json"}
+- Stage log: {"at": "2026-12-24T02:13:23Z", "kind": "check", "check": "review", "head": "3edc6526d6d326245217dbd930bd436da950f6a7", "result": "pass", "stage": "review", "foreman": "t5cj", "evidence": "builds/fm-0v5.29/pr.md"}
+- Stage log: {"at": "2026-12-24T02:13:23Z", "kind": "stage", "from": "review", "to": "publish", "graph": "allowed", "reason": "review passed and the gates pass; publishing", "evidence": "head 3edc6526d6d326245217dbd930bd436da950f6a7", "foreman": "t5cj", "head": "3edc6526d6d326245217dbd930bd436da950f6a7"}
+- Stage log: {"at": "2026-12-24T02:13:28Z", "kind": "stage", "from": "publish", "to": "merge-approval", "graph": "allowed", "reason": "pull request open for the owner's Approve", "evidence": "https://github.com/rpmessner/foreman/pull/33 at 3edc6526d6d326245217dbd930bd436da950f6a7", "foreman": "t5cj", "pull_pin": {"pull": "https://github.com/rpmessner/foreman/pull/33", "head": "3edc6526d6d326245217dbd930bd436da950f6a7", "target": "main", "base": "7cb93941ed2f4cb2d22104ecd32bc718e681ad3e"}}
+- Approval attempt: {"pull": "https://github.com/rpmessner/foreman/pull/33", "head": "3edc6526d6d326245217dbd930bd436da950f6a7", "status": "started"}
+- Stage log: {"at": "2026-12-24T02:13:42Z", "kind": "stage", "from": "merge-approval", "to": "integrate", "graph": "allowed", "reason": "owner approved this head", "evidence": "https://github.com/rpmessner/foreman/pull/33 at 3edc6526d6d326245217dbd930bd436da950f6a7", "foreman": "t5cj"}
+- Stage log: {"at": "2026-12-24T02:14:00Z", "kind": "stage", "from": "integrate", "to": "close-out", "graph": "allowed", "reason": "merge verified on the base branch", "evidence": "https://github.com/rpmessner/foreman/pull/33", "foreman": "t5cj"}
+- Stage log: {"at": "2026-12-24T02:14:13Z", "kind": "stage", "from": "close-out", "to": "end", "graph": "allowed", "reason": "build retired", "evidence": "retire --close Merged PR 33 at 3edc652: pin 4b67e32, digest 1b6295ee equal to the live skills factory.yaml; generate --check clean with no drift warning; regenerated machine differs only in pin and digest; mix precommit passed at publish. Serial suite not run.", "foreman": "t5cj"}
+- Scores: {"first_pass_clean": true, "fix_rounds": null, "minutes_to_publish": 25.516666666666666, "model_switches": 0}

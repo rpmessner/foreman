@@ -1,0 +1,24 @@
+# Loop: fm-0v5.36
+
+- Build name: fm-0v5.36-regate
+- Tickets: fm-0v5.36
+- Worktree: ~/dev/utils/foreman-worktrees/fm-0v5.36-regate
+- Branch: feat/fm-0v5.36-regate
+- Base SHA: 2b212b9c2c5ffe2a7325628b9f614b8c638c2919
+- Coordinator: t807
+- Author: coordinator
+- Rule copy: unavailable: docket settings rule-copy exited 2
+- Design: None: nothing a user sees changes.
+- Stage log: {"at": "2026-12-26T16:57:17Z", "kind": "stage", "from": "start", "to": "select", "graph": "allowed", "reason": "Go ticket selected; worktree, branch and loop record prepared", "evidence": "launch.py go --name fm-0v5.36-regate --branch feat/fm-0v5.36-regate", "foreman": "t807"}
+- Stage log: {"at": "2026-12-26T16:57:17Z", "kind": "stage", "from": "select", "to": "prepare", "graph": "allowed", "reason": "Go ticket selected; worktree, branch and loop record prepared", "evidence": "launch.py go --name fm-0v5.36-regate --branch feat/fm-0v5.36-regate", "foreman": "t807"}
+- Stage log: {"at": "2026-12-26T16:57:18Z", "kind": "stage", "from": "prepare", "to": "build", "graph": "allowed", "reason": "the coordinator builds its own change", "evidence": "--self worktree fm-0v5.36-regate", "foreman": "t807"}
+- Stage log: {"at": "2026-12-26T17:58:59Z", "kind": "stage", "from": "build", "to": "review", "graph": "allowed", "reason": "coordinator started review", "evidence": "branch HEAD 2d510f102559f2fae6c82948c83124cdc83ebe63", "foreman": "t807", "head": "2d510f102559f2fae6c82948c83124cdc83ebe63"}
+- Stage log: {"at": "2026-12-26T23:19:45Z", "kind": "check", "check": "gate", "head": "e94e378bba28e2ca36c6f4eda999c7228634b26b", "result": "fail", "stage": "review", "foreman": "t807", "evidence": "builds/fm-0v5.36/gate-fail-1.log"}
+- Stage log: {"at": "2026-12-26T23:56:59Z", "kind": "check", "check": "gate", "head": "13efc956080ef0d5319654cc5206846aa15e40f6", "result": "pass", "stage": "review", "foreman": "t807", "evidence": "builds/fm-0v5.36/gates.json"}
+- Stage log: {"at": "2026-12-26T23:56:59Z", "kind": "check", "check": "review", "head": "13efc956080ef0d5319654cc5206846aa15e40f6", "result": "pass", "stage": "review", "foreman": "t807", "evidence": "builds/fm-0v5.36/pr.md"}
+- Stage log: {"at": "2026-12-26T23:56:59Z", "kind": "stage", "from": "review", "to": "publish", "graph": "allowed", "reason": "review passed and the gates pass; publishing", "evidence": "head 13efc956080ef0d5319654cc5206846aa15e40f6", "foreman": "t807", "head": "13efc956080ef0d5319654cc5206846aa15e40f6"}
+- Stage log: {"at": "2026-12-26T23:57:05Z", "kind": "stage", "from": "publish", "to": "merge-approval", "graph": "allowed", "reason": "pull request open for the owner's Approve", "evidence": "https://github.com/rpmessner/foreman/pull/43 at 13efc956080ef0d5319654cc5206846aa15e40f6", "foreman": "t807", "pull_pin": {"pull": "https://github.com/rpmessner/foreman/pull/43", "head": "13efc956080ef0d5319654cc5206846aa15e40f6", "target": "main", "base": "10417db3a3270fcef13932615ddd796cd87dafcc"}}
+- Approval attempt: {"pull": "https://github.com/rpmessner/foreman/pull/43", "head": "13efc956080ef0d5319654cc5206846aa15e40f6", "status": "started"}
+- Stage log: {"at": "2026-12-27T00:01:21Z", "kind": "stage", "from": "merge-approval", "to": "integrate", "graph": "allowed", "reason": "owner approved this head", "evidence": "https://github.com/rpmessner/foreman/pull/43 at 13efc956080ef0d5319654cc5206846aa15e40f6", "foreman": "t807"}
+- Stage log: {"at": "2026-12-27T00:01:37Z", "kind": "stage", "from": "integrate", "to": "close-out", "graph": "allowed", "reason": "merge verified on the base branch", "evidence": "https://github.com/rpmessner/foreman/pull/43", "foreman": "t807"}
+- Stage log: {"at": "2026-12-27T00:01:44Z", "kind": "stage", "from": "close-out", "to": "end", "graph": "allowed", "reason": "build retired", "evidence": "retire --close Merged as PR 43. mix precommit passed in the publish gate on the merged pin bump (350 tests). Runner tests cover: stale refusal regates once then merges; failed regate returns to review; second stale refusal holds; other refusals hold; watch replays. Not verified: a real stale approval in a live driven project.", "foreman": "t807"}

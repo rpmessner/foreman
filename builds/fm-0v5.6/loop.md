@@ -1,0 +1,39 @@
+# Loop: fm-0v5.6
+
+- Build name: fm-watch
+- Tickets: fm-0v5.6
+- Worktree: /home/rpmessner/dev/utils/fm-watch
+- Branch: feat/fm-0v5.6-watch
+- Base SHA: 2f77f836710350515c3629976102ebb1994ffaa4
+- Harness: pi
+- Model: openai-codex/gpt-6.2-sol
+- Stage log: {"at": "2026-12-20T19:54:35Z", "kind": "stage", "from": "start", "to": "select", "graph": "allowed", "reason": "Go ticket selected; worktree, branch and loop record prepared", "evidence": "launch.py go --name fm-watch --branch feat/fm-0v5.6-watch", "foreman": "t4dz"}
+- Stage log: {"at": "2026-12-20T19:54:35Z", "kind": "stage", "from": "select", "to": "prepare", "graph": "allowed", "reason": "Go ticket selected; worktree, branch and loop record prepared", "evidence": "launch.py go --name fm-watch --branch feat/fm-0v5.6-watch", "foreman": "t4dz"}
+- Design: None: nothing a user sees changes
+- Startup: state=live status=None turn=0
+- Startup: state=live status=working turn=0
+- Stage log: {"at": "2026-12-20T20:07:15Z", "kind": "stage", "from": "prepare", "to": "build", "graph": "allowed", "reason": "pi build started on openai-codex/gpt-6.2-sol", "evidence": "terminal t4md", "foreman": "t4dz"}
+- Stage log: {"at": "2026-12-20T20:39:08Z", "kind": "check", "check": "gate", "head": "aac303f01e7a2b501fda501e935e0209d0ffbc6d", "result": "pass", "stage": "build", "foreman": "t4pv", "evidence": "builds/fm-0v5.6/gates.json"}
+- Stage log: {"at": "2026-12-20T20:44:54Z", "kind": "stage", "from": "build", "to": "review", "graph": "allowed", "reason": "coordinator started review", "evidence": "branch HEAD aac303f01e7a2b501fda501e935e0209d0ffbc6d", "foreman": "t4dz", "head": "aac303f01e7a2b501fda501e935e0209d0ffbc6d"}
+- Coordinator: t4dz
+- Brief: /home/rpmessner/dev/utils/foreman/builds/fm-0v5.6/brief-r2.md
+- Report: /home/rpmessner/dev/utils/foreman/builds/fm-0v5.6/report-r2.md
+- Fix rounds: 1
+- Round HEAD: aac303f01e7a2b501fda501e935e0209d0ffbc6d
+- Previous terminal: t4md
+- Launch: attempted
+- Terminal: t4md
+- Startup: state=live status=working turn=1
+- Stage log: {"at": "2026-12-20T20:46:13Z", "kind": "check", "check": "review", "head": "aac303f01e7a2b501fda501e935e0209d0ffbc6d", "result": "findings", "stage": "review", "foreman": "t4dz", "evidence": "/home/rpmessner/dev/utils/foreman/builds/fm-0v5.6/brief-r2.md"}
+- Stage log: {"at": "2026-12-20T20:46:13Z", "kind": "stage", "from": "review", "to": "correct", "graph": "allowed", "reason": "review findings sent as a fix round", "evidence": "/home/rpmessner/dev/utils/foreman/builds/fm-0v5.6/brief-r2.md", "foreman": "t4dz"}
+- Stage log: {"at": "2026-12-20T20:51:47Z", "kind": "check", "check": "gate", "head": "82e1d3c888b6833cd92de011e9df0e31ab67255f", "result": "pass", "stage": "correct", "foreman": "t4qs", "evidence": "builds/fm-0v5.6/gates.json"}
+- Stage log: {"at": "2026-12-20T20:56:22Z", "kind": "stage", "from": "correct", "to": "review", "graph": "allowed", "reason": "coordinator started review", "evidence": "branch HEAD 82e1d3c888b6833cd92de011e9df0e31ab67255f", "foreman": "t4dz"}
+- Reviewed: /home/rpmessner/dev/utils/foreman/builds/fm-0v5.6/report-r2.md at 2026-12-20T20:56:43Z
+- Stage log: {"at": "2026-12-20T20:57:53Z", "kind": "check", "check": "gate", "head": "bee33b008b0259fa3a8565ca92343bbd9025264c", "result": "pass", "stage": "review", "foreman": "t4dz", "evidence": "builds/fm-0v5.6/gates.json"}
+- Stage log: {"at": "2026-12-20T20:57:53Z", "kind": "check", "check": "review", "head": "bee33b008b0259fa3a8565ca92343bbd9025264c", "result": "pass", "stage": "review", "foreman": "t4dz", "evidence": "builds/fm-0v5.6/pr.md"}
+- Stage log: {"at": "2026-12-20T20:57:53Z", "kind": "stage", "from": "review", "to": "publish", "graph": "allowed", "reason": "review passed and the gates pass; publishing", "evidence": "head bee33b008b0259fa3a8565ca92343bbd9025264c", "foreman": "t4dz", "head": "bee33b008b0259fa3a8565ca92343bbd9025264c"}
+- Stage log: {"at": "2026-12-20T20:57:57Z", "kind": "stage", "from": "publish", "to": "merge-approval", "graph": "allowed", "reason": "pull request open for the owner's Approve", "evidence": "https://github.com/rpmessner/foreman/pull/11 at bee33b008b0259fa3a8565ca92343bbd9025264c", "foreman": "t4dz"}
+- Stage log: {"at": "2026-12-21T00:04:42Z", "kind": "stage", "from": "merge-approval", "to": "integrate", "graph": "allowed", "reason": "owner approved this head", "evidence": "https://github.com/rpmessner/foreman/pull/11 at bee33b008b0259fa3a8565ca92343bbd9025264c", "foreman": "t4dz"}
+- Stage log: {"at": "2026-12-21T00:06:59Z", "kind": "stage", "from": "integrate", "to": "close-out", "graph": "allowed", "reason": "merge verified on the base branch", "evidence": "https://github.com/rpmessner/foreman/pull/11", "foreman": "t4dz"}
+- Stage log: {"at": "2026-12-21T00:07:02Z", "kind": "stage", "from": "close-out", "to": "end", "graph": "allowed", "reason": "build retired", "evidence": "retire --close Merged in PR 11 (75905fc). mix precommit on main: 110 tests, 0 failures, model check holds. Watcher and foreman tally checked on scratch repos with the built release; starting it on skills is a separate step.", "foreman": "t4dz"}
+- Scores: {"first_pass_clean": false, "fix_rounds": 1, "minutes_to_publish": 50.63333333333333, "model_switches": 0}

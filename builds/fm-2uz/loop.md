@@ -1,0 +1,29 @@
+# Loop: fm-2uz
+
+- Build name: fm-housekeeping
+- Tickets: fm-2uz
+- Worktree: /home/rpmessner/dev/utils/fm-housekeeping
+- Branch: chore/fm-2uz-housekeeping
+- Base SHA: 7c26cd42e402f7629293ead5c2405cddf18057d8
+- Coordinator: t31k
+- Harness: pi
+- Model: openai-codex/gpt-6.2-sol
+- Brief: /home/rpmessner/dev/utils/foreman/builds/fm-2uz/brief.md
+- Report: /home/rpmessner/dev/utils/foreman/builds/fm-2uz/report.md
+- Fix rounds: 0
+- Model policy: default
+- Stage log: {"at": "2026-12-20T02:21:24Z", "kind": "stage", "from": "start", "to": "select", "graph": "allowed", "reason": "Go ticket selected; worktree, branch and loop record prepared", "evidence": "launch.py go --name fm-housekeeping --branch chore/fm-2uz-housekeeping", "foreman": "t31k"}
+- Stage log: {"at": "2026-12-20T02:21:24Z", "kind": "stage", "from": "select", "to": "prepare", "graph": "allowed", "reason": "Go ticket selected; worktree, branch and loop record prepared", "evidence": "launch.py go --name fm-housekeeping --branch chore/fm-2uz-housekeeping", "foreman": "t31k"}
+- Design: None: nothing a user sees changes
+- Launch: attempted
+- Terminal: t3hy
+- Startup: state=live status=None turn=0
+- Startup: state=live status=working turn=0
+- Stage log: {"at": "2026-12-20T02:21:28Z", "kind": "stage", "from": "prepare", "to": "build", "graph": "allowed", "reason": "pi build started on openai-codex/gpt-6.2-sol", "evidence": "terminal t3hy", "foreman": "t31k"}
+- Reviewed: /home/rpmessner/dev/utils/foreman/builds/fm-2uz/report.md at 2026-12-20T02:27:46Z
+- Stage log: {"at": "2026-12-20T02:27:47Z", "kind": "stage", "from": "build", "to": "review", "graph": "allowed", "reason": "review passed and the gates pass; publishing", "evidence": "head 498290023da8606360893023d91aba8674de0ca0", "foreman": "t31k", "head": "498290023da8606360893023d91aba8674de0ca0"}
+- Stage log: {"at": "2026-12-20T02:27:47Z", "kind": "stage", "from": "review", "to": "publish", "graph": "allowed", "reason": "review passed and the gates pass; publishing", "evidence": "head 498290023da8606360893023d91aba8674de0ca0", "foreman": "t31k", "head": "498290023da8606360893023d91aba8674de0ca0"}
+- Stage log: {"at": "2026-12-20T02:27:52Z", "kind": "stage", "from": "publish", "to": "merge-approval", "graph": "allowed", "reason": "pull request open for the owner's Approve", "evidence": "https://github.com/rpmessner/foreman/pull/6 at 498290023da8606360893023d91aba8674de0ca0", "foreman": "t31k"}
+- Stage log: {"at": "2026-12-20T02:28:47Z", "kind": "stage", "from": "merge-approval", "to": "integrate", "graph": "allowed", "reason": "owner approved this head", "evidence": "https://github.com/rpmessner/foreman/pull/6 at 498290023da8606360893023d91aba8674de0ca0", "foreman": "t31k"}
+- Stage log: {"at": "2026-12-20T02:29:12Z", "kind": "stage", "from": "integrate", "to": "close-out", "graph": "allowed", "reason": "merge verified on the base branch", "evidence": "https://github.com/rpmessner/foreman/pull/6", "foreman": "t31k"}
+- Stage log: {"at": "2026-12-20T02:29:14Z", "kind": "stage", "from": "close-out", "to": "end", "graph": "allowed", "reason": "build retired", "evidence": "retire --close Merged PR 6 at c6ebdb9: docket.toml tracked; docs/probes.md hc send conclusion corrected with recorded output unchanged; the command runner resolves the destination checker from option, app config or HOUSE_GUARD_CHECK_FILE and fails closed when unset or missing; stale .gitignore entries removed; mix precommit passes (55 tests).", "foreman": "t31k"}

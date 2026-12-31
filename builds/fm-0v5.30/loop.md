@@ -1,0 +1,24 @@
+# Loop: fm-0v5.30
+
+- Build name: fm-0v5.30-typed-abandon
+- Tickets: fm-0v5.30
+- Worktree: /home/rpmessner/dev/utils/foreman-worktrees/fm-0v5.30-typed-abandon
+- Branch: feat/fm-0v5.30-typed-abandon
+- Base SHA: e78109759e3f3c7136de53e140cfd6234396aabf
+- Coordinator: t5cj
+- Author: coordinator
+- Design: None: nothing a user sees changes.
+- Stage log: {"at": "2026-12-24T02:52:16Z", "kind": "stage", "from": "start", "to": "select", "graph": "allowed", "reason": "Go ticket selected; worktree, branch and loop record prepared", "evidence": "launch.py go --name fm-0v5.30-typed-abandon --branch feat/fm-0v5.30-typed-abandon", "foreman": "t5cj"}
+- Stage log: {"at": "2026-12-24T02:52:16Z", "kind": "stage", "from": "select", "to": "prepare", "graph": "allowed", "reason": "Go ticket selected; worktree, branch and loop record prepared", "evidence": "launch.py go --name fm-0v5.30-typed-abandon --branch feat/fm-0v5.30-typed-abandon", "foreman": "t5cj"}
+- Stage log: {"at": "2026-12-24T02:52:17Z", "kind": "stage", "from": "prepare", "to": "build", "graph": "allowed", "reason": "the coordinator builds its own change", "evidence": "--self worktree fm-0v5.30-typed-abandon", "foreman": "t5cj"}
+- Stage log: {"at": "2026-12-24T03:13:33Z", "kind": "stage", "from": "build", "to": "review", "graph": "allowed", "reason": "coordinator started review", "evidence": "branch HEAD 141369adc229e1d27a2a88bcb7431864b43fedf7", "foreman": "t5cj", "head": "141369adc229e1d27a2a88bcb7431864b43fedf7"}
+- Stage log: {"at": "2026-12-24T03:37:46Z", "kind": "check", "check": "gate", "head": "b89cb52f43db3e0fa231523638b8576e2277381b", "result": "pass", "stage": "review", "foreman": "t5cj", "evidence": "builds/fm-0v5.30/gates.json"}
+- Stage log: {"at": "2026-12-24T03:37:47Z", "kind": "check", "check": "review", "head": "b89cb52f43db3e0fa231523638b8576e2277381b", "result": "pass", "stage": "review", "foreman": "t5cj", "evidence": "builds/fm-0v5.30/pr.md"}
+- Stage log: {"at": "2026-12-24T03:37:47Z", "kind": "stage", "from": "review", "to": "publish", "graph": "allowed", "reason": "review passed and the gates pass; publishing", "evidence": "head b89cb52f43db3e0fa231523638b8576e2277381b", "foreman": "t5cj", "head": "b89cb52f43db3e0fa231523638b8576e2277381b"}
+- Stage log: {"at": "2026-12-24T04:04:20Z", "kind": "check", "check": "gate", "head": "a6a47f33ceb66aea43d811f389beb232fe49f014", "result": "pass", "stage": "publish", "foreman": "t5cj", "evidence": "builds/fm-0v5.30/gates.json"}
+- Stage log: {"at": "2026-12-24T04:04:25Z", "kind": "stage", "from": "publish", "to": "merge-approval", "graph": "allowed", "reason": "pull request open for the owner's Approve", "evidence": "https://github.com/rpmessner/foreman/pull/35 at a6a47f33ceb66aea43d811f389beb232fe49f014", "foreman": "t5cj", "pull_pin": {"pull": "https://github.com/rpmessner/foreman/pull/35", "head": "a6a47f33ceb66aea43d811f389beb232fe49f014", "target": "main", "base": "6f109882bf77e920f6f45d72083375d04737612e"}}
+- Approval attempt: {"pull": "https://github.com/rpmessner/foreman/pull/35", "head": "a6a47f33ceb66aea43d811f389beb232fe49f014", "status": "started"}
+- Stage log: {"at": "2026-12-24T04:09:37Z", "kind": "stage", "from": "merge-approval", "to": "integrate", "graph": "allowed", "reason": "owner approved this head", "evidence": "https://github.com/rpmessner/foreman/pull/35 at a6a47f33ceb66aea43d811f389beb232fe49f014", "foreman": "t5cj"}
+- Stage log: {"at": "2026-12-24T04:09:57Z", "kind": "stage", "from": "integrate", "to": "close-out", "graph": "allowed", "reason": "merge verified on the base branch", "evidence": "https://github.com/rpmessner/foreman/pull/35", "foreman": "t5cj"}
+- Stage log: {"at": "2026-12-24T04:10:11Z", "kind": "stage", "from": "close-out", "to": "end", "graph": "allowed", "reason": "build retired", "evidence": "retire --close Merged PR 35 at a6a47f3: pin f842e27 (digest f409a4d5, equal to the live skills factory.yaml); row 34 guard pending_abandon_for_current_build wired from go-state pending_abandons with re-read before end, one retire, verified retirement, then abandon-outcome confirmed handled in docket; model rule added; watch replay agrees with a recorded abandon. 6 abandonment tests, 13 non-matching cases, 23 model tests pass; mix precommit passed at publish. Not verified: a real docket abandonment with the real retire and outcome commands; serial suite.", "foreman": "t5cj"}
+- Scores: {"first_pass_clean": true, "fix_rounds": null, "minutes_to_publish": 45.5, "model_switches": 0}

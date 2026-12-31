@@ -1,0 +1,39 @@
+# Loop: fm-0v5.16
+
+- Build name: fm-watch-catchup
+- Tickets: fm-0v5.16
+- Worktree: /home/rpmessner/dev/utils/fm-watch-catchup
+- Branch: fix/fm-0v5.16-watch-catchup
+- Base SHA: 1556ac50115c54e186af5ce1361bac446a1c6f7f
+- Coordinator: t4dz
+- Harness: pi
+- Model: openai-codex/gpt-6.2-sol
+- Brief: /home/rpmessner/dev/utils/foreman/builds/fm-0v5.16/brief.md
+- Report: /home/rpmessner/dev/utils/foreman/builds/fm-0v5.16/report.md
+- Fix rounds: 0
+- Model policy: default
+- Stage log: {"at": "2026-12-21T02:31:10Z", "kind": "stage", "from": "start", "to": "select", "graph": "allowed", "reason": "Go ticket selected; worktree, branch and loop record prepared", "evidence": "launch.py go --name fm-watch-catchup --branch fix/fm-0v5.16-watch-catchup", "foreman": "t4dz"}
+- Stage log: {"at": "2026-12-21T02:31:11Z", "kind": "stage", "from": "select", "to": "prepare", "graph": "allowed", "reason": "Go ticket selected; worktree, branch and loop record prepared", "evidence": "launch.py go --name fm-watch-catchup --branch fix/fm-0v5.16-watch-catchup", "foreman": "t4dz"}
+- Switch coordinator: t5c7
+- Recovery: Coordinator t4dz ended (killed) before launch; initiative coordinator t5c7 took over the prepared build
+- Switch coordinator: t5cj
+- Recovery: Coordinator t4dz ended (killed) and initiative coordinator t5c7 finished; repo coordinator t5cj took over after matching worktree, branch and ticket label
+- Design: None: nothing a user sees changes.
+- Launch: attempted
+- Terminal: t5g0
+- Fallback: anthropic/claude-haiku-5-5 -> openai-codex/gpt-6.2-sol: requested model is limited
+- Startup: state=live status=None turn=0
+- Startup: state=live status=working turn=0
+- Stage log: {"at": "2026-12-21T16:37:07Z", "kind": "event", "event": "fallback", "stage": "prepare", "foreman": "t5cj", "reason": "requested model is limited", "evidence": "t5g0 anthropic/claude-haiku-5-5 -> openai-codex/gpt-6.2-sol: requested model is limited"}
+- Stage log: {"at": "2026-12-21T16:37:08Z", "kind": "stage", "from": "prepare", "to": "build", "graph": "allowed", "reason": "pi build started on openai-codex/gpt-6.2-sol", "evidence": "terminal t5g0", "foreman": "t5cj"}
+- Stage log: {"at": "2026-12-21T16:45:01Z", "kind": "check", "check": "gate", "head": "8398098b0c7eae2f311f32d4a500e83e7076d39b", "result": "pass", "stage": "build", "foreman": "t5h1", "evidence": "builds/fm-0v5.16/gates.json"}
+- Stage log: {"at": "2026-12-21T16:45:43Z", "kind": "stage", "from": "build", "to": "review", "graph": "allowed", "reason": "coordinator started review", "evidence": "branch HEAD 8398098b0c7eae2f311f32d4a500e83e7076d39b", "foreman": "t5cj", "head": "8398098b0c7eae2f311f32d4a500e83e7076d39b"}
+- Reviewed: /home/rpmessner/dev/utils/foreman/builds/fm-0v5.16/report.md at 2026-12-21T16:46:09Z
+- Stage log: {"at": "2026-12-21T16:51:48Z", "kind": "check", "check": "gate", "head": "8b1936fa11de5ae2175aa92811e283cd1d8a6fc3", "result": "pass", "stage": "review", "foreman": "t5cj", "evidence": "builds/fm-0v5.16/gates.json"}
+- Stage log: {"at": "2026-12-21T16:51:48Z", "kind": "check", "check": "review", "head": "8b1936fa11de5ae2175aa92811e283cd1d8a6fc3", "result": "pass", "stage": "review", "foreman": "t5cj", "evidence": "builds/fm-0v5.16/pr.md"}
+- Stage log: {"at": "2026-12-21T16:51:48Z", "kind": "stage", "from": "review", "to": "publish", "graph": "allowed", "reason": "review passed and the gates pass; publishing", "evidence": "head 8b1936fa11de5ae2175aa92811e283cd1d8a6fc3", "foreman": "t5cj", "head": "8b1936fa11de5ae2175aa92811e283cd1d8a6fc3"}
+- Stage log: {"at": "2026-12-21T16:51:53Z", "kind": "stage", "from": "publish", "to": "merge-approval", "graph": "allowed", "reason": "pull request open for the owner's Approve", "evidence": "https://github.com/rpmessner/foreman/pull/14 at 8b1936fa11de5ae2175aa92811e283cd1d8a6fc3", "foreman": "t5cj"}
+- Stage log: {"at": "2026-12-21T16:53:11Z", "kind": "stage", "from": "merge-approval", "to": "integrate", "graph": "allowed", "reason": "owner approved this head", "evidence": "https://github.com/rpmessner/foreman/pull/14 at 8b1936fa11de5ae2175aa92811e283cd1d8a6fc3", "foreman": "t5cj"}
+- Stage log: {"at": "2026-12-21T16:54:15Z", "kind": "stage", "from": "integrate", "to": "close-out", "graph": "allowed", "reason": "merge verified on the base branch", "evidence": "https://github.com/rpmessner/foreman/pull/14", "foreman": "t5cj"}
+- Stage log: {"at": "2026-12-21T16:54:19Z", "kind": "stage", "from": "close-out", "to": "end", "graph": "allowed", "reason": "build retired", "evidence": "retire --close PR 14 merged as 7b5be09 at approved head 8b1936f; mix precommit passed on the merged tree; the sk-xr6.33 stage log replays as an inferred agreement. Not verified on the live watcher: it uses the change after its release is rebuilt and restarted.", "foreman": "t5cj"}
+- Scores: {"first_pass_clean": true, "fix_rounds": 0, "minutes_to_publish": 14.666666666666666, "model_switches": 0}

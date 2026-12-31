@@ -1,0 +1,24 @@
+# Loop: fm-0v5.11
+
+- Build name: fm-0v5.11-skills-drive
+- Tickets: fm-0v5.11
+- Worktree: ~/dev/utils/foreman-worktrees/fm-0v5.11-skills-drive
+- Branch: feat/fm-0v5.11-skills-drive
+- Base SHA: 7fc42804b6cbd0067b4d688b8ccb02aa6541d8e1
+- Coordinator: t807
+- Author: coordinator
+- Design: None: nothing a user sees changes.
+- Stage log: {"at": "2026-12-25T04:13:46Z", "kind": "stage", "from": "start", "to": "select", "graph": "allowed", "reason": "Go ticket selected; worktree, branch and loop record prepared", "evidence": "launch.py go --name fm-0v5.11-skills-drive --branch feat/fm-0v5.11-skills-drive", "foreman": "t807"}
+- Stage log: {"at": "2026-12-25T04:13:46Z", "kind": "stage", "from": "select", "to": "prepare", "graph": "allowed", "reason": "Go ticket selected; worktree, branch and loop record prepared", "evidence": "launch.py go --name fm-0v5.11-skills-drive --branch feat/fm-0v5.11-skills-drive", "foreman": "t807"}
+- Stage log: {"at": "2026-12-25T04:13:46Z", "kind": "stage", "from": "prepare", "to": "build", "graph": "allowed", "reason": "the coordinator builds its own change", "evidence": "--self worktree fm-0v5.11-skills-drive", "foreman": "t807"}
+- Stage log: {"at": "2026-12-25T04:29:38Z", "kind": "stage", "from": "build", "to": "review", "graph": "allowed", "reason": "coordinator started review", "evidence": "branch HEAD 67786466ac40c55904c4d09ad28dd5370e9d6bc7", "foreman": "t807", "head": "67786466ac40c55904c4d09ad28dd5370e9d6bc7"}
+- Stage log: {"at": "2026-12-25T04:51:42Z", "kind": "check", "check": "gate", "head": "94c56d8865a08bf7c82ca3b79afc6a4c79acb0d8", "result": "pass", "stage": "review", "foreman": "t807", "evidence": "builds/fm-0v5.11/gates.json"}
+- Stage log: {"at": "2026-12-25T04:51:42Z", "kind": "check", "check": "review", "head": "94c56d8865a08bf7c82ca3b79afc6a4c79acb0d8", "result": "pass", "stage": "review", "foreman": "t807", "evidence": "builds/fm-0v5.11/pr.md"}
+- Stage log: {"at": "2026-12-25T04:51:42Z", "kind": "stage", "from": "review", "to": "publish", "graph": "allowed", "reason": "review passed and the gates pass; publishing", "evidence": "head 94c56d8865a08bf7c82ca3b79afc6a4c79acb0d8", "foreman": "t807", "head": "94c56d8865a08bf7c82ca3b79afc6a4c79acb0d8"}
+- Stage log: {"at": "2026-12-25T04:51:47Z", "kind": "stage", "from": "publish", "to": "merge-approval", "graph": "allowed", "reason": "pull request open for the owner's Approve", "evidence": "https://github.com/rpmessner/foreman/pull/37 at 94c56d8865a08bf7c82ca3b79afc6a4c79acb0d8", "foreman": "t807", "pull_pin": {"pull": "https://github.com/rpmessner/foreman/pull/37", "head": "94c56d8865a08bf7c82ca3b79afc6a4c79acb0d8", "target": "main", "base": "7fc42804b6cbd0067b4d688b8ccb02aa6541d8e1"}}
+- Approval attempt: {"pull": "https://github.com/rpmessner/foreman/pull/37", "head": "94c56d8865a08bf7c82ca3b79afc6a4c79acb0d8", "status": "started"}
+- Stage log: {"at": "2026-12-25T04:58:31Z", "kind": "stage", "from": "merge-approval", "to": "integrate", "graph": "allowed", "reason": "owner approved this head", "evidence": "https://github.com/rpmessner/foreman/pull/37 at 94c56d8865a08bf7c82ca3b79afc6a4c79acb0d8", "foreman": "t807"}
+- Stage log: {"at": "2026-12-25T04:59:46Z", "kind": "stage", "from": "integrate", "to": "close-out", "graph": "allowed", "reason": "merge verified on the base branch", "evidence": "https://github.com/rpmessner/foreman/pull/37", "foreman": "t807"}
+- Stage log: {"at": "2026-12-25T04:59:47Z", "kind": "event", "event": "hold", "stage": "close-out", "foreman": "t807", "cause": "owner", "fact": "fm-0v5.11 waits on sk-xr6.104: Part 1 merged in PR 37 (the runner hands house.yaml notes to agents). The rest waits on skills setting x-house.runner: drive (sk-xr6.104) and then five runner-driven skills builds.", "state": "close-out", "evidence": "closeout.py retire --keep --waits-on"}
+- Stage log: {"at": "2026-12-25T04:59:50Z", "kind": "stage", "from": "close-out", "to": "end", "graph": "allowed", "reason": "build retired", "evidence": "retire --keep Part 1 merged in PR 37 (the runner hands house.yaml notes to agents). The rest waits on skills setting x-house.runner: drive (sk-xr6.104) and then five runner-driven skills builds.", "foreman": "t807"}
+- Scores: {"first_pass_clean": true, "fix_rounds": null, "minutes_to_publish": 37.93333333333333, "model_switches": 0}

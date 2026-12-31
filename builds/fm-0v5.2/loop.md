@@ -1,0 +1,41 @@
+# Loop: fm-0v5.2
+
+- Build name: fm-generated-machine
+- Tickets: fm-0v5.2
+- Worktree: /home/rpmessner/dev/utils/fm-generated-machine
+- Branch: feat/fm-0v5.2-generated-machine
+- Base SHA: c6ebdb99d706882426200a3963bffc191af71d78
+- Harness: pi
+- Model: openai-codex/gpt-6.2-sol
+- Model policy: default
+- Stage log: {"at": "2026-12-20T03:29:35Z", "kind": "stage", "from": "start", "to": "select", "graph": "allowed", "reason": "Go ticket selected; worktree, branch and loop record prepared", "evidence": "launch.py go --name fm-generated-machine --branch feat/fm-0v5.2-generated-machine", "foreman": "t31k"}
+- Stage log: {"at": "2026-12-20T03:29:35Z", "kind": "stage", "from": "select", "to": "prepare", "graph": "allowed", "reason": "Go ticket selected; worktree, branch and loop record prepared", "evidence": "launch.py go --name fm-generated-machine --branch feat/fm-0v5.2-generated-machine", "foreman": "t31k"}
+- Design: None: nothing a user sees changes
+- Startup: state=live status=None turn=0
+- Startup: state=live status=idle turn=0
+- Startup: state=live status=working turn=0
+- Stage log: {"at": "2026-12-20T03:29:39Z", "kind": "stage", "from": "prepare", "to": "build", "graph": "allowed", "reason": "pi build started on openai-codex/gpt-6.2-sol", "evidence": "terminal t3n9", "foreman": "t31k"}
+- Stage log: {"at": "2026-12-20T03:32:00Z", "kind": "event", "event": "needs-coordinator", "stage": "build", "foreman": "t31k", "reason": "Build stopped before implementation: pinned runner rows use destinations chosen from data, guard lists and row notes that Foreman.Fsm cannot express, and the brief put the Fsm off limits", "evidence": "builds/fm-0v5.2/report.md; compiler.ex destination and coverage checks read by coordinator"}
+- Coordinator: t31k
+- Brief: /home/rpmessner/dev/utils/foreman/builds/fm-0v5.2/brief-r2.md
+- Report: /home/rpmessner/dev/utils/foreman/builds/fm-0v5.2/report-r2.md
+- Fix rounds: 1
+- Round HEAD: c6ebdb99d706882426200a3963bffc191af71d78
+- Previous terminal: t3n9
+- Launch: attempted
+- Terminal: t3n9
+- Startup: state=live status=working turn=1
+- Stage log: {"at": "2026-12-20T03:47:50Z", "kind": "stage", "from": "build", "to": "review", "graph": "allowed", "reason": "review findings sent as a fix round", "evidence": "/home/rpmessner/dev/utils/foreman/builds/fm-0v5.2/brief-r2.md", "foreman": "t31k", "head": "c6ebdb99d706882426200a3963bffc191af71d78"}
+- Stage log: {"at": "2026-12-20T03:47:50Z", "kind": "check", "check": "review", "head": "c6ebdb99d706882426200a3963bffc191af71d78", "result": "findings", "stage": "review", "foreman": "t31k", "evidence": "/home/rpmessner/dev/utils/foreman/builds/fm-0v5.2/brief-r2.md"}
+- Stage log: {"at": "2026-12-20T03:47:50Z", "kind": "stage", "from": "review", "to": "correct", "graph": "allowed", "reason": "review findings sent as a fix round", "evidence": "/home/rpmessner/dev/utils/foreman/builds/fm-0v5.2/brief-r2.md", "foreman": "t31k"}
+- Stage log: {"at": "2026-12-20T03:59:20Z", "kind": "check", "check": "gate", "head": "cd15d0662f5494e135d722eb82775980a8dc28f0", "result": "pass", "stage": "correct", "foreman": "t3n9", "evidence": "builds/fm-0v5.2/gates.json"}
+- Stage log: {"at": "2026-12-20T04:00:37Z", "kind": "stage", "from": "correct", "to": "review", "graph": "allowed", "reason": "coordinator started review", "evidence": "branch HEAD cd15d0662f5494e135d722eb82775980a8dc28f0", "foreman": "t31k"}
+- Reviewed: /home/rpmessner/dev/utils/foreman/builds/fm-0v5.2/report-r2.md at 2026-12-20T04:01:26Z
+- Stage log: {"at": "2026-12-20T04:01:27Z", "kind": "check", "check": "gate", "head": "c3d697e41a9a0b7e3ec3834ea5d37dd6d5a9283e", "result": "pass", "stage": "review", "foreman": "t31k", "evidence": "builds/fm-0v5.2/gates.json", "tested": "cd15d0662f5494e135d722eb82775980a8dc28f0"}
+- Stage log: {"at": "2026-12-20T04:01:27Z", "kind": "check", "check": "review", "head": "c3d697e41a9a0b7e3ec3834ea5d37dd6d5a9283e", "result": "pass", "stage": "review", "foreman": "t31k", "evidence": "builds/fm-0v5.2/pr.md"}
+- Stage log: {"at": "2026-12-20T04:01:27Z", "kind": "stage", "from": "review", "to": "publish", "graph": "allowed", "reason": "review passed and the gates pass; publishing", "evidence": "head c3d697e41a9a0b7e3ec3834ea5d37dd6d5a9283e", "foreman": "t31k", "head": "c3d697e41a9a0b7e3ec3834ea5d37dd6d5a9283e"}
+- Stage log: {"at": "2026-12-20T04:01:32Z", "kind": "stage", "from": "publish", "to": "merge-approval", "graph": "allowed", "reason": "pull request open for the owner's Approve", "evidence": "https://github.com/rpmessner/foreman/pull/7 at c3d697e41a9a0b7e3ec3834ea5d37dd6d5a9283e", "foreman": "t31k"}
+- Stage log: {"at": "2026-12-20T16:02:48Z", "kind": "stage", "from": "merge-approval", "to": "integrate", "graph": "allowed", "reason": "owner approved this head", "evidence": "https://github.com/rpmessner/foreman/pull/7 at c3d697e41a9a0b7e3ec3834ea5d37dd6d5a9283e", "foreman": "t31k"}
+- Stage log: {"at": "2026-12-20T16:03:23Z", "kind": "stage", "from": "integrate", "to": "close-out", "graph": "allowed", "reason": "merge verified on the base branch", "evidence": "https://github.com/rpmessner/foreman/pull/7", "foreman": "t31k"}
+- Stage log: {"at": "2026-12-20T16:03:27Z", "kind": "stage", "from": "close-out", "to": "end", "graph": "allowed", "reason": "build retired", "evidence": "retire --close Merged in PR 7 (merge 7836fb9). mix precommit on main after merge: factory check 0 errors, generated table and docs match the pin, 68 tests, 0 failures. Digest equals the pinned blueprint; pinned checker names removed edge, cross-stage row and unstaged state; removing a row fails Fsm coverage.", "foreman": "t31k"}
+- Scores: {"first_pass_clean": false, "fix_rounds": 1, "minutes_to_publish": 31.8, "model_switches": 0}

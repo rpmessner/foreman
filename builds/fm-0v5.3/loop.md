@@ -1,0 +1,50 @@
+# Loop: fm-0v5.3
+
+- Build name: fm-model-check
+- Tickets: fm-0v5.3
+- Worktree: /home/rpmessner/dev/utils/fm-model-check
+- Branch: feat/fm-0v5.3-model-check
+- Base SHA: 7836fb9c3bfbbe3bb065ba155a5bc51a8454f858
+- Harness: pi
+- Model: openai-codex/gpt-6.2-sol
+- Model policy: default
+- Stage log: {"at": "2026-12-20T16:05:23Z", "kind": "stage", "from": "start", "to": "select", "graph": "allowed", "reason": "Go ticket selected; worktree, branch and loop record prepared", "evidence": "launch.py go --name fm-model-check --branch feat/fm-0v5.3-model-check", "foreman": "t31k"}
+- Stage log: {"at": "2026-12-20T16:05:23Z", "kind": "stage", "from": "select", "to": "prepare", "graph": "allowed", "reason": "Go ticket selected; worktree, branch and loop record prepared", "evidence": "launch.py go --name fm-model-check --branch feat/fm-0v5.3-model-check", "foreman": "t31k"}
+- Design: None: nothing a user sees changes
+- Fallback: anthropic/claude-haiku-5-5 -> openai-codex/gpt-6.2-sol: requested model is limited
+- Startup: state=live status=None turn=0
+- Startup: state=live status=working turn=0
+- Stage log: {"at": "2026-12-20T16:53:24Z", "kind": "event", "event": "fallback", "stage": "prepare", "foreman": "t31k", "reason": "requested model is limited", "evidence": "t4b8 anthropic/claude-haiku-5-5 -> openai-codex/gpt-6.2-sol: requested model is limited"}
+- Stage log: {"at": "2026-12-20T16:53:24Z", "kind": "stage", "from": "prepare", "to": "build", "graph": "allowed", "reason": "pi build started on openai-codex/gpt-6.2-sol", "evidence": "terminal t4b8", "foreman": "t31k"}
+- Stage log: {"at": "2026-12-20T16:58:58Z", "kind": "event", "event": "needs-coordinator", "stage": "build", "foreman": "t31k", "reason": "Build stopped at the first TLC violation: the unchanged generated table breaks VisibleDesignFirst through recovery (row 37), a blueprint policy question for the owner", "evidence": "builds/fm-0v5.3/report.md"}
+- Startup: state=live status=working turn=1
+- Stage log: {"at": "2026-12-20T17:06:45Z", "kind": "stage", "from": "build", "to": "review", "graph": "allowed", "reason": "review findings sent as a fix round", "evidence": "/home/rpmessner/dev/utils/foreman/builds/fm-0v5.3/brief-r2.md", "foreman": "t31k", "head": "1b705d2f581abd85a0c6f94eb47282f2fb4cbea2"}
+- Stage log: {"at": "2026-12-20T17:06:46Z", "kind": "check", "check": "review", "head": "1b705d2f581abd85a0c6f94eb47282f2fb4cbea2", "result": "findings", "stage": "review", "foreman": "t31k", "evidence": "/home/rpmessner/dev/utils/foreman/builds/fm-0v5.3/brief-r2.md"}
+- Stage log: {"at": "2026-12-20T17:06:46Z", "kind": "stage", "from": "review", "to": "correct", "graph": "allowed", "reason": "review findings sent as a fix round", "evidence": "/home/rpmessner/dev/utils/foreman/builds/fm-0v5.3/brief-r2.md", "foreman": "t31k"}
+- Stage log: {"at": "2026-12-20T17:08:56Z", "kind": "event", "event": "needs-coordinator", "stage": "correct", "foreman": "t31k", "reason": "Round 2 stopped: the owner-picked recovery rule, read stage-wide, still breaks VisibleDesignFirst in 6 steps; needs a second owner decision", "evidence": "builds/fm-0v5.3/report-r2.md"}
+- Switch coordinator: t4dz
+- Recovery: Coordinator terminal closed for a machine reboot on 2026-12-20; session resumed as t4dz. Build terminal t4b8 is live and idle, worktree clean at 54aee86, both reports read; round 3 not yet sent.
+- Stage log: {"at": "2026-12-20T17:22:56Z", "kind": "event", "event": "recovery", "stage": "correct", "foreman": "t4dz", "reason": "Coordinator resumed in a new terminal after a machine reboot; build terminal matched by address, ticket label, worktree and branch", "evidence": "hc get t4b8: live, idle, cwd fm-model-check; git status clean at 54aee86"}
+- Coordinator: t4dz
+- Brief: /home/rpmessner/dev/utils/foreman/builds/fm-0v5.3/brief-r3.md
+- Report: /home/rpmessner/dev/utils/foreman/builds/fm-0v5.3/report-r3.md
+- Fix rounds: 2
+- Round HEAD: 54aee86f4c4a77133eb9f59e4613b56492f2d6da
+- Previous terminal: t4b8
+- Launch: attempted
+- Terminal: t4b8
+- Startup: state=live status=working turn=3
+- Stage log: {"at": "2026-12-20T19:55:28Z", "kind": "stage", "from": "correct", "to": "review", "graph": "allowed", "reason": "review findings sent as a fix round", "evidence": "/home/rpmessner/dev/utils/foreman/builds/fm-0v5.3/brief-r3.md", "foreman": "t4dz"}
+- Stage log: {"at": "2026-12-20T19:55:29Z", "kind": "check", "check": "review", "head": "54aee86f4c4a77133eb9f59e4613b56492f2d6da", "result": "findings", "stage": "review", "foreman": "t4dz", "evidence": "/home/rpmessner/dev/utils/foreman/builds/fm-0v5.3/brief-r3.md"}
+- Stage log: {"at": "2026-12-20T19:55:29Z", "kind": "stage", "from": "review", "to": "correct", "graph": "allowed", "reason": "review findings sent as a fix round", "evidence": "/home/rpmessner/dev/utils/foreman/builds/fm-0v5.3/brief-r3.md", "foreman": "t4dz"}
+- Stage log: {"at": "2026-12-20T20:05:49Z", "kind": "check", "check": "gate", "head": "aec7a0906231ae3f85f3727c94e50bca7c94ddca", "result": "pass", "stage": "correct", "foreman": "t4mb", "evidence": "builds/fm-0v5.3/gates.json"}
+- Stage log: {"at": "2026-12-20T20:07:03Z", "kind": "stage", "from": "correct", "to": "review", "graph": "allowed", "reason": "coordinator started review", "evidence": "branch HEAD aec7a0906231ae3f85f3727c94e50bca7c94ddca", "foreman": "t4dz"}
+- Reviewed: /home/rpmessner/dev/utils/foreman/builds/fm-0v5.3/report-r3.md at 2026-12-20T20:07:36Z
+- Stage log: {"at": "2026-12-20T20:08:36Z", "kind": "check", "check": "gate", "head": "f8a9d3cd04e4c15b86f8b30b668b9aef367ad210", "result": "pass", "stage": "review", "foreman": "t4dz", "evidence": "builds/fm-0v5.3/gates.json"}
+- Stage log: {"at": "2026-12-20T20:08:36Z", "kind": "check", "check": "review", "head": "f8a9d3cd04e4c15b86f8b30b668b9aef367ad210", "result": "pass", "stage": "review", "foreman": "t4dz", "evidence": "builds/fm-0v5.3/pr.md"}
+- Stage log: {"at": "2026-12-20T20:08:36Z", "kind": "stage", "from": "review", "to": "publish", "graph": "allowed", "reason": "review passed and the gates pass; publishing", "evidence": "head f8a9d3cd04e4c15b86f8b30b668b9aef367ad210", "foreman": "t4dz", "head": "f8a9d3cd04e4c15b86f8b30b668b9aef367ad210"}
+- Stage log: {"at": "2026-12-20T20:08:42Z", "kind": "stage", "from": "publish", "to": "merge-approval", "graph": "allowed", "reason": "pull request open for the owner's Approve", "evidence": "https://github.com/rpmessner/foreman/pull/10 at f8a9d3cd04e4c15b86f8b30b668b9aef367ad210", "foreman": "t4dz"}
+- Stage log: {"at": "2026-12-20T20:10:05Z", "kind": "stage", "from": "merge-approval", "to": "integrate", "graph": "allowed", "reason": "owner approved this head", "evidence": "https://github.com/rpmessner/foreman/pull/10 at f8a9d3cd04e4c15b86f8b30b668b9aef367ad210", "foreman": "t4dz"}
+- Stage log: {"at": "2026-12-20T20:11:49Z", "kind": "stage", "from": "integrate", "to": "close-out", "graph": "allowed", "reason": "merge verified on the base branch", "evidence": "https://github.com/rpmessner/foreman/pull/10", "foreman": "t4dz"}
+- Stage log: {"at": "2026-12-20T20:11:51Z", "kind": "stage", "from": "close-out", "to": "end", "graph": "allowed", "reason": "build retired", "evidence": "retire --close Merged in PR 10 (e2bac0e). mix precommit on main: TLC holds all six rules, 97 tests, 0 failures. Eight mutants caught. The runner merge step is checked against skills merge approval in fm-0v5.7.", "foreman": "t4dz"}
+- Scores: {"first_pass_clean": false, "fix_rounds": 2, "minutes_to_publish": 195.2, "model_switches": 0}

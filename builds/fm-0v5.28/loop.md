@@ -1,0 +1,23 @@
+# Loop: fm-0v5.28
+
+- Build name: fm-0v5.28-typed-relay
+- Tickets: fm-0v5.28
+- Worktree: /home/rpmessner/dev/utils/foreman-worktrees/fm-0v5.28-typed-relay
+- Branch: feat/fm-0v5.28-typed-relay
+- Base SHA: 0b4ca61f541146d53f858884a235c3ace38ec79f
+- Coordinator: t5cj
+- Author: coordinator
+- Design: None: nothing a user sees changes.
+- Stage log: {"at": "2026-12-23T19:52:21Z", "kind": "stage", "from": "start", "to": "select", "graph": "allowed", "reason": "Go ticket selected; worktree, branch and loop record prepared", "evidence": "launch.py go --name fm-0v5.28-typed-relay --branch feat/fm-0v5.28-typed-relay", "foreman": "t5cj"}
+- Stage log: {"at": "2026-12-23T19:52:21Z", "kind": "stage", "from": "select", "to": "prepare", "graph": "allowed", "reason": "Go ticket selected; worktree, branch and loop record prepared", "evidence": "launch.py go --name fm-0v5.28-typed-relay --branch feat/fm-0v5.28-typed-relay", "foreman": "t5cj"}
+- Stage log: {"at": "2026-12-23T19:52:21Z", "kind": "stage", "from": "prepare", "to": "build", "graph": "allowed", "reason": "the coordinator builds its own change", "evidence": "--self worktree fm-0v5.28-typed-relay", "foreman": "t5cj"}
+- Stage log: {"at": "2026-12-23T20:02:21Z", "kind": "stage", "from": "build", "to": "review", "graph": "allowed", "reason": "coordinator started review", "evidence": "branch HEAD f7e0227ced439e899d9c58696abb42781053bf0f", "foreman": "t5cj", "head": "f7e0227ced439e899d9c58696abb42781053bf0f"}
+- Stage log: {"at": "2026-12-23T20:21:01Z", "kind": "check", "check": "gate", "head": "cd93854cbe06ea60f3d04ec38f215eabfc036357", "result": "pass", "stage": "review", "foreman": "t5cj", "evidence": "builds/fm-0v5.28/gates.json"}
+- Stage log: {"at": "2026-12-23T20:21:01Z", "kind": "check", "check": "review", "head": "cd93854cbe06ea60f3d04ec38f215eabfc036357", "result": "pass", "stage": "review", "foreman": "t5cj", "evidence": "builds/fm-0v5.28/pr.md"}
+- Stage log: {"at": "2026-12-23T20:21:01Z", "kind": "stage", "from": "review", "to": "publish", "graph": "allowed", "reason": "review passed and the gates pass; publishing", "evidence": "head cd93854cbe06ea60f3d04ec38f215eabfc036357", "foreman": "t5cj", "head": "cd93854cbe06ea60f3d04ec38f215eabfc036357"}
+- Stage log: {"at": "2026-12-23T20:21:07Z", "kind": "stage", "from": "publish", "to": "merge-approval", "graph": "allowed", "reason": "pull request open for the owner's Approve", "evidence": "https://github.com/rpmessner/foreman/pull/32 at cd93854cbe06ea60f3d04ec38f215eabfc036357", "foreman": "t5cj", "pull_pin": {"pull": "https://github.com/rpmessner/foreman/pull/32", "head": "cd93854cbe06ea60f3d04ec38f215eabfc036357", "target": "main", "base": "0b4ca61f541146d53f858884a235c3ace38ec79f"}}
+- Approval attempt: {"pull": "https://github.com/rpmessner/foreman/pull/32", "head": "cd93854cbe06ea60f3d04ec38f215eabfc036357", "status": "started"}
+- Stage log: {"at": "2026-12-23T20:28:02Z", "kind": "stage", "from": "merge-approval", "to": "integrate", "graph": "allowed", "reason": "owner approved this head", "evidence": "https://github.com/rpmessner/foreman/pull/32 at cd93854cbe06ea60f3d04ec38f215eabfc036357", "foreman": "t5cj"}
+- Stage log: {"at": "2026-12-23T20:28:18Z", "kind": "stage", "from": "integrate", "to": "close-out", "graph": "allowed", "reason": "merge verified on the base branch", "evidence": "https://github.com/rpmessner/foreman/pull/32", "foreman": "t5cj"}
+- Stage log: {"at": "2026-12-23T20:28:29Z", "kind": "stage", "from": "close-out", "to": "end", "graph": "allowed", "reason": "build retired", "evidence": "retire --close Merged PR 32 at cd93854: answerer receipt uses typed digest and question_id; answerer packet is JSON with relay_target read through validate_result.py answerer-packet. 43 relay tests and 7 bad-packet cases pass; mix precommit passed at publish; real loop_record.py accepted the receipt. Serial suite not run.", "foreman": "t5cj"}
+- Scores: {"first_pass_clean": true, "fix_rounds": null, "minutes_to_publish": 28.666666666666668, "model_switches": 0}

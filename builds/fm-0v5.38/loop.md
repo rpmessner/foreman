@@ -1,0 +1,28 @@
+# Loop: fm-0v5.38
+
+- Build name: fm-0v5.38-settings-guards
+- Tickets: fm-0v5.38
+- Worktree: ~/dev/utils/foreman-worktrees/fm-0v5.38-settings-guards
+- Branch: feat/fm-0v5.38-settings-guards
+- Base SHA: be58be2bc0e06248394d495b6846870f79db2f7b
+- Coordinator: t807
+- Harness: pi
+- Model: openai-codex/gpt-6.2-sol
+- Brief: ~/dev/utils/foreman/builds/fm-0v5.38/brief.md
+- Report: ~/dev/utils/foreman/builds/fm-0v5.38/report.md
+- Fix rounds: 0
+- Model policy: default
+- Rule copy: unavailable: docket settings rule-copy exited 2
+- Stage log: {"at": "2026-12-28T01:42:06Z", "kind": "stage", "from": "start", "to": "select", "graph": "allowed", "reason": "Go ticket selected; worktree, branch and loop record prepared", "evidence": "launch.py go --name fm-0v5.38-settings-guards --branch feat/fm-0v5.38-settings-guards", "foreman": "t807"}
+- Stage log: {"at": "2026-12-28T01:42:06Z", "kind": "stage", "from": "select", "to": "prepare", "graph": "allowed", "reason": "Go ticket selected; worktree, branch and loop record prepared", "evidence": "launch.py go --name fm-0v5.38-settings-guards --branch feat/fm-0v5.38-settings-guards", "foreman": "t807"}
+- Design: None: nothing a user sees changes.
+- Launch: attempted
+- Terminal: t1041
+- Startup: state=live status=None turn=0
+- Startup: state=live status=working turn=0
+- Stage log: {"at": "2026-12-28T01:42:44Z", "kind": "stage", "from": "prepare", "to": "build", "graph": "allowed", "reason": "pi build started on openai-codex/gpt-6.2-sol", "evidence": "terminal t1041", "foreman": "t807"}
+- Stage log: {"at": "2026-12-28T02:11:33Z", "kind": "event", "event": "check-start", "stage": "build", "foreman": "t104b", "check": "gate", "head": "b7b6f5067d5f70d1c2e9817901ee23d2e5555451", "evidence": "gates started for feat/fm-0v5.38-settings-guards by t104b"}
+- Stage log: {"at": "2026-12-28T02:57:22Z", "kind": "check", "check": "gate", "head": "b7b6f5067d5f70d1c2e9817901ee23d2e5555451", "result": "fail", "stage": "build", "foreman": "t104b", "evidence": "builds/fm-0v5.38/gate-fail-1.log"}
+- Stage log: {"at": "2026-12-28T02:58:09Z", "kind": "event", "event": "check-start", "stage": "build", "foreman": "t1050", "check": "gate", "head": "8a89e12135cc89fcf7c4a687fcf4ffa51c742d3d", "evidence": "gates started for feat/fm-0v5.38-settings-guards by t1050"}
+- Stage log: {"at": "2026-12-28T03:49:01Z", "kind": "check", "check": "gate", "head": "8a89e12135cc89fcf7c4a687fcf4ffa51c742d3d", "result": "fail", "stage": "build", "foreman": "t1050", "evidence": "builds/fm-0v5.38/gate-fail-2.log"}
+- Stage log: {"at": "2026-12-28T03:49:13Z", "kind": "event", "event": "check-start", "stage": "build", "foreman": "t105s", "check": "gate", "head": "8a89e12135cc89fcf7c4a687fcf4ffa51c742d3d", "evidence": "gates started for feat/fm-0v5.38-settings-guards by t105s"}

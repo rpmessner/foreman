@@ -1,0 +1,33 @@
+# Loop: fm-0v5.14
+
+- Build name: fm-pin-bump
+- Tickets: fm-0v5.14
+- Worktree: /home/rpmessner/dev/utils/fm-pin-bump
+- Branch: chore/fm-0v5.14-pin-bump
+- Base SHA: 75905fc7a14b8b25b6a8370908a893f929991f61
+- Coordinator: t4dz
+- Harness: pi
+- Model: openai-codex/gpt-6.2-sol
+- Brief: /home/rpmessner/dev/utils/foreman/builds/fm-0v5.14/brief.md
+- Report: /home/rpmessner/dev/utils/foreman/builds/fm-0v5.14/report.md
+- Fix rounds: 0
+- Stage log: {"at": "2026-12-21T00:08:03Z", "kind": "stage", "from": "start", "to": "select", "graph": "allowed", "reason": "Go ticket selected; worktree, branch and loop record prepared", "evidence": "launch.py go --name fm-pin-bump --branch chore/fm-0v5.14-pin-bump", "foreman": "t4dz"}
+- Stage log: {"at": "2026-12-21T00:08:03Z", "kind": "stage", "from": "select", "to": "prepare", "graph": "allowed", "reason": "Go ticket selected; worktree, branch and loop record prepared", "evidence": "launch.py go --name fm-pin-bump --branch chore/fm-0v5.14-pin-bump", "foreman": "t4dz"}
+- Design: None: nothing a user sees changes
+- Launch: attempted
+- Terminal: t56p
+- Startup: state=live status=None turn=0
+- Startup: state=live status=idle turn=0
+- Startup: state=live status=working turn=0
+- Stage log: {"at": "2026-12-21T01:18:14Z", "kind": "stage", "from": "prepare", "to": "build", "graph": "allowed", "reason": "pi build started on openai-codex/gpt-6.2-sol", "evidence": "terminal t56p", "foreman": "t4dz"}
+- Stage log: {"at": "2026-12-21T01:26:45Z", "kind": "check", "check": "gate", "head": "90ea8f5775c1e7537ef71c57d5d4d746434da2cb", "result": "pass", "stage": "build", "foreman": "t56x", "evidence": "builds/fm-0v5.14/gates.json"}
+- Stage log: {"at": "2026-12-21T01:27:31Z", "kind": "stage", "from": "build", "to": "review", "graph": "allowed", "reason": "coordinator started review", "evidence": "branch HEAD 90ea8f5775c1e7537ef71c57d5d4d746434da2cb", "foreman": "t4dz", "head": "90ea8f5775c1e7537ef71c57d5d4d746434da2cb"}
+- Reviewed: /home/rpmessner/dev/utils/foreman/builds/fm-0v5.14/report.md at 2026-12-21T01:27:49Z
+- Stage log: {"at": "2026-12-21T01:27:50Z", "kind": "check", "check": "gate", "head": "0e2ed049bc86bb8744d1b4f77532a3a95bc9a2dd", "result": "pass", "stage": "review", "foreman": "t4dz", "evidence": "builds/fm-0v5.14/gates.json", "tested": "90ea8f5775c1e7537ef71c57d5d4d746434da2cb"}
+- Stage log: {"at": "2026-12-21T01:27:50Z", "kind": "check", "check": "review", "head": "0e2ed049bc86bb8744d1b4f77532a3a95bc9a2dd", "result": "pass", "stage": "review", "foreman": "t4dz", "evidence": "builds/fm-0v5.14/pr.md"}
+- Stage log: {"at": "2026-12-21T01:27:50Z", "kind": "stage", "from": "review", "to": "publish", "graph": "allowed", "reason": "review passed and the gates pass; publishing", "evidence": "head 0e2ed049bc86bb8744d1b4f77532a3a95bc9a2dd", "foreman": "t4dz", "head": "0e2ed049bc86bb8744d1b4f77532a3a95bc9a2dd"}
+- Stage log: {"at": "2026-12-21T01:27:55Z", "kind": "stage", "from": "publish", "to": "merge-approval", "graph": "allowed", "reason": "pull request open for the owner's Approve", "evidence": "https://github.com/rpmessner/foreman/pull/12 at 0e2ed049bc86bb8744d1b4f77532a3a95bc9a2dd", "foreman": "t4dz"}
+- Stage log: {"at": "2026-12-21T01:28:59Z", "kind": "stage", "from": "merge-approval", "to": "integrate", "graph": "allowed", "reason": "owner approved this head", "evidence": "https://github.com/rpmessner/foreman/pull/12 at 0e2ed049bc86bb8744d1b4f77532a3a95bc9a2dd", "foreman": "t4dz"}
+- Stage log: {"at": "2026-12-21T01:30:46Z", "kind": "stage", "from": "integrate", "to": "close-out", "graph": "allowed", "reason": "merge verified on the base branch", "evidence": "https://github.com/rpmessner/foreman/pull/12", "foreman": "t4dz"}
+- Stage log: {"at": "2026-12-21T01:30:49Z", "kind": "stage", "from": "close-out", "to": "end", "graph": "allowed", "reason": "build retired", "evidence": "retire --close PR 12 merged as 1556ac5 at approved head 0e2ed04. mix precommit on main: 112 tests, 0 failures, model check holds. Pin is skills e747149, digest 0b340d3d; only row 37 changed.", "foreman": "t4dz"}
+- Scores: {"first_pass_clean": true, "fix_rounds": 0, "minutes_to_publish": 9.6, "model_switches": 0}

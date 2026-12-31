@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "records": [
+    {
+      "pull": "https://github.com/rpmessner/foreman/pull/70",
+      "head": "28b337772b0eed381dba6bafc8c7bc0d5550720c",
+      "result": "pass",
+      "commands": [
+        "env -i HOME=\"$HOME\" LANG=\"${LANG:-C.UTF-8}\" PATH=\"$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin\" mise exec -- mix precommit"
+      ],
+      "at": "2026-12-31T01:49:09.684638602Z"
+    }
+  ]
+}

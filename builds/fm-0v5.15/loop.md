@@ -1,0 +1,36 @@
+# Loop: fm-0v5.15
+
+- Build name: fm-tally-source
+- Tickets: fm-0v5.15
+- Worktree: /home/rpmessner/dev/utils/fm-tally-source
+- Branch: chore/fm-0v5.15-tally-source
+- Base SHA: 75905fc7a14b8b25b6a8370908a893f929991f61
+- Coordinator: t4dz
+- Harness: pi
+- Model: openai-codex/gpt-6.2-sol
+- Brief: /home/rpmessner/dev/utils/foreman/builds/fm-0v5.15/brief.md
+- Report: /home/rpmessner/dev/utils/foreman/builds/fm-0v5.15/report.md
+- Fix rounds: 0
+- Stage log: {"at": "2026-12-21T00:08:20Z", "kind": "stage", "from": "start", "to": "select", "graph": "allowed", "reason": "Go ticket selected; worktree, branch and loop record prepared", "evidence": "launch.py go --name fm-tally-source --branch chore/fm-0v5.15-tally-source", "foreman": "t4dz"}
+- Stage log: {"at": "2026-12-21T00:08:20Z", "kind": "stage", "from": "select", "to": "prepare", "graph": "allowed", "reason": "Go ticket selected; worktree, branch and loop record prepared", "evidence": "launch.py go --name fm-tally-source --branch chore/fm-0v5.15-tally-source", "foreman": "t4dz"}
+- Switch coordinator: t5c7
+- Recovery: Coordinator t4dz ended (killed) before launch; initiative coordinator t5c7 took over the prepared build
+- Switch coordinator: t5cj
+- Recovery: Coordinator t4dz ended (killed) and initiative coordinator t5c7 finished; repo coordinator t5cj took over after matching worktree, branch and ticket label
+- Design: None: nothing a user sees changes
+- Launch: attempted
+- Terminal: t5sh
+- Startup: state=live status=None turn=0
+- Startup: state=live status=working turn=0
+- Stage log: {"at": "2026-12-21T18:57:46Z", "kind": "stage", "from": "prepare", "to": "build", "graph": "allowed", "reason": "pi build started on openai-codex/gpt-6.2-sol", "evidence": "terminal t5sh", "foreman": "t5cj"}
+- Stage log: {"at": "2026-12-21T19:06:35Z", "kind": "check", "check": "gate", "head": "fc227990b96dc5e58d57943ce82596ada25ccf7f", "result": "pass", "stage": "build", "foreman": "t5sr", "evidence": "builds/fm-0v5.15/gates.json"}
+- Stage log: {"at": "2026-12-21T19:10:44Z", "kind": "stage", "from": "build", "to": "review", "graph": "allowed", "reason": "coordinator started review", "evidence": "branch HEAD fc227990b96dc5e58d57943ce82596ada25ccf7f", "foreman": "t5cj", "head": "fc227990b96dc5e58d57943ce82596ada25ccf7f"}
+- Reviewed: /home/rpmessner/dev/utils/foreman/builds/fm-0v5.15/report.md at 2026-12-21T19:11:43Z
+- Stage log: {"at": "2026-12-21T19:23:24Z", "kind": "check", "check": "gate", "head": "4187f1cc443774c2d6b56154aa257dd4c6251c70", "result": "pass", "stage": "review", "foreman": "t5cj", "evidence": "builds/fm-0v5.15/gates.json"}
+- Stage log: {"at": "2026-12-21T19:23:25Z", "kind": "check", "check": "review", "head": "4187f1cc443774c2d6b56154aa257dd4c6251c70", "result": "pass", "stage": "review", "foreman": "t5cj", "evidence": "builds/fm-0v5.15/pr.md"}
+- Stage log: {"at": "2026-12-21T19:23:25Z", "kind": "stage", "from": "review", "to": "publish", "graph": "allowed", "reason": "review passed and the gates pass; publishing", "evidence": "head 4187f1cc443774c2d6b56154aa257dd4c6251c70", "foreman": "t5cj", "head": "4187f1cc443774c2d6b56154aa257dd4c6251c70"}
+- Stage log: {"at": "2026-12-21T19:23:31Z", "kind": "stage", "from": "publish", "to": "merge-approval", "graph": "allowed", "reason": "pull request open for the owner's Approve", "evidence": "https://github.com/rpmessner/foreman/pull/18 at 4187f1cc443774c2d6b56154aa257dd4c6251c70", "foreman": "t5cj"}
+- Stage log: {"at": "2026-12-21T19:45:18Z", "kind": "stage", "from": "merge-approval", "to": "integrate", "graph": "allowed", "reason": "owner approved this head", "evidence": "https://github.com/rpmessner/foreman/pull/18 at 4187f1cc443774c2d6b56154aa257dd4c6251c70", "foreman": "t5cj"}
+- Stage log: {"at": "2026-12-21T19:45:34Z", "kind": "stage", "from": "integrate", "to": "close-out", "graph": "allowed", "reason": "merge verified on the base branch", "evidence": "https://github.com/rpmessner/foreman/pull/18", "foreman": "t5cj"}
+- Stage log: {"at": "2026-12-21T19:45:39Z", "kind": "stage", "from": "close-out", "to": "end", "graph": "allowed", "reason": "build retired", "evidence": "retire --close PR 18 merged; mix precommit passed on the merged tree before publish; release output byte-identical to the fm-0v5.6 report against the real skills script", "foreman": "t5cj"}
+- Scores: {"first_pass_clean": true, "fix_rounds": 0, "minutes_to_publish": 25.65, "model_switches": 0}

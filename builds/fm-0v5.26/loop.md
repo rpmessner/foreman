@@ -1,0 +1,40 @@
+# Loop: fm-0v5.26
+
+- Build name: fm-0v5.26-bug-dedupe
+- Tickets: fm-0v5.26
+- Worktree: /home/rpmessner/dev/utils/foreman-worktrees/fm-0v5.26-bug-dedupe
+- Branch: fix/fm-0v5.26-bug-dedupe
+- Base SHA: 55a2c3612c206c074df34b39e7cf68032bf28de2
+- Coordinator: t5cj
+- Harness: pi
+- Model: openai-codex/gpt-6.2-sol
+- Brief: /home/rpmessner/dev/utils/foreman/builds/fm-0v5.26/brief.md
+- Report: /home/rpmessner/dev/utils/foreman/builds/fm-0v5.26/report.md
+- Fix rounds: 0
+- Model policy: default
+- Stage log: {"at": "2026-12-23T18:46:28Z", "kind": "stage", "from": "start", "to": "select", "graph": "allowed", "reason": "Go ticket selected; worktree, branch and loop record prepared", "evidence": "launch.py go --name fm-0v5.26-bug-dedupe --branch fix/fm-0v5.26-bug-dedupe", "foreman": "t5cj"}
+- Stage log: {"at": "2026-12-23T18:46:28Z", "kind": "stage", "from": "select", "to": "prepare", "graph": "allowed", "reason": "Go ticket selected; worktree, branch and loop record prepared", "evidence": "launch.py go --name fm-0v5.26-bug-dedupe --branch fix/fm-0v5.26-bug-dedupe", "foreman": "t5cj"}
+- Design: None: nothing a user sees changes.
+- Launch: attempted
+- Terminal: t7q0
+- Fallback: anthropic/claude-haiku-5-5 -> openai-codex/gpt-6.2-sol: requested model is limited
+- Startup: state=live status=None turn=0
+- Startup: state=live status=working turn=0
+- Stage log: {"at": "2026-12-23T18:46:57Z", "kind": "event", "event": "fallback", "stage": "prepare", "foreman": "t5cj", "reason": "requested model is limited", "evidence": "t7q0 anthropic/claude-haiku-5-5 -> openai-codex/gpt-6.2-sol: requested model is limited"}
+- Stage log: {"at": "2026-12-23T18:46:58Z", "kind": "stage", "from": "prepare", "to": "build", "graph": "allowed", "reason": "pi build started on openai-codex/gpt-6.2-sol", "evidence": "terminal t7q0", "foreman": "t5cj"}
+- Usage limit: fm-0v5.26 t7q0 openai-codex/gpt-6.2-sol: Error: Codex error: The usage limit has been reached
+- Fallback attempt: t7q0 turn 1
+- Stage log: {"at": "2026-12-23T19:13:32Z", "kind": "check", "check": "gate", "head": "4178f1897826e70a4d44eb380ce3424e789c06b6", "result": "pass", "stage": "build", "foreman": "t7q3", "evidence": "builds/fm-0v5.26/gates.json"}
+- Stage log: {"at": "2026-12-23T19:13:35Z", "kind": "event", "event": "recovery", "stage": "build", "foreman": "t5cj", "outcome": "resume", "resume_at": "build", "reason": "build stopped on provider usage limit (openai-codex/gpt-6.2-sol) with its fix committed; owner answered fm-q-955ffa7211dda6d6: use Claude Code for builds; coordinator takes over the remaining gate, review and close-out", "evidence": "hc kill t7q0"}
+- Taken over: 2026-12-23T19:13:41.639428616Z by coordinator t5cj
+- Stage log: {"at": "2026-12-23T19:14:41Z", "kind": "stage", "from": "build", "to": "review", "graph": "allowed", "reason": "coordinator started review", "evidence": "branch HEAD 4178f1897826e70a4d44eb380ce3424e789c06b6", "foreman": "t5cj", "head": "4178f1897826e70a4d44eb380ce3424e789c06b6"}
+- Reviewed: /home/rpmessner/dev/utils/foreman/builds/fm-0v5.26/report.md at 2026-12-23T19:15:20Z
+- Stage log: {"at": "2026-12-23T19:15:20Z", "kind": "check", "check": "gate", "head": "cf18eb8432a20ec5a52fa3a9760fb8ef04c775c9", "result": "pass", "stage": "review", "foreman": "t5cj", "evidence": "builds/fm-0v5.26/gates.json", "tested": "4178f1897826e70a4d44eb380ce3424e789c06b6"}
+- Stage log: {"at": "2026-12-23T19:15:20Z", "kind": "check", "check": "review", "head": "cf18eb8432a20ec5a52fa3a9760fb8ef04c775c9", "result": "pass", "stage": "review", "foreman": "t5cj", "evidence": "builds/fm-0v5.26/pr.md"}
+- Stage log: {"at": "2026-12-23T19:15:20Z", "kind": "stage", "from": "review", "to": "publish", "graph": "allowed", "reason": "review passed and the gates pass; publishing", "evidence": "head cf18eb8432a20ec5a52fa3a9760fb8ef04c775c9", "foreman": "t5cj", "head": "cf18eb8432a20ec5a52fa3a9760fb8ef04c775c9"}
+- Stage log: {"at": "2026-12-23T19:15:25Z", "kind": "stage", "from": "publish", "to": "merge-approval", "graph": "allowed", "reason": "pull request open for the owner's Approve", "evidence": "https://github.com/rpmessner/foreman/pull/30 at cf18eb8432a20ec5a52fa3a9760fb8ef04c775c9", "foreman": "t5cj", "pull_pin": {"pull": "https://github.com/rpmessner/foreman/pull/30", "head": "cf18eb8432a20ec5a52fa3a9760fb8ef04c775c9", "target": "main", "base": "55a2c3612c206c074df34b39e7cf68032bf28de2"}}
+- Approval attempt: {"pull": "https://github.com/rpmessner/foreman/pull/30", "head": "cf18eb8432a20ec5a52fa3a9760fb8ef04c775c9", "status": "started"}
+- Stage log: {"at": "2026-12-23T19:15:47Z", "kind": "stage", "from": "merge-approval", "to": "integrate", "graph": "allowed", "reason": "owner approved this head", "evidence": "https://github.com/rpmessner/foreman/pull/30 at cf18eb8432a20ec5a52fa3a9760fb8ef04c775c9", "foreman": "t5cj"}
+- Stage log: {"at": "2026-12-23T19:16:06Z", "kind": "stage", "from": "integrate", "to": "close-out", "graph": "allowed", "reason": "merge verified on the base branch", "evidence": "https://github.com/rpmessner/foreman/pull/30", "foreman": "t5cj"}
+- Stage log: {"at": "2026-12-23T19:16:11Z", "kind": "stage", "from": "close-out", "to": "end", "graph": "allowed", "reason": "build retired", "evidence": "retire --close PR 30 merged: the watcher recognises a bug it filed by a marker line in the body, so a retitle or close no longer refiles; mix precommit ok. Serial suite not run; finished by the coordinator after the pi build stopped on a usage limit.", "foreman": "t5cj"}
+- Scores: {"first_pass_clean": true, "fix_rounds": 0, "minutes_to_publish": 28.366666666666667, "model_switches": 0}
