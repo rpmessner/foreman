@@ -1,6 +1,8 @@
 defmodule Foreman.ConnectRunnerTest do
   use ExUnit.Case, async: true
 
+  import ExUnit.CaptureIO, only: [capture_io: 1]
+
   alias Foreman.{FactorySpec, Runs}
   alias Foreman.Connect.Session
 
@@ -609,6 +611,125 @@ defmodule Foreman.ConnectRunnerTest do
   end
 
   @tag :tmp_dir
+  test "Docket sees which final check is running before it passes", %{tmp_dir: dir} do
+    timer = fn
+      30_000, pid, {:final_check_tick, _} = message -> :erlang.start_timer(1_000, pid, message)
+      ms, pid, message -> :erlang.start_timer(ms, pid, message)
+    end
+
+    output =
+      capture_io(fn ->
+        {session, peer, path, branch, pin} =
+          real_merge(dir,
+            hold_shell_result: true,
+            handler: {Foreman.RunConsole, nil},
+            timer: timer
+          )
+
+        assert {:ok, _} = agent(session, "t123", ["done", "Ready", "test -f ready"])
+        list_pull(path, branch, [pull(branch, pin)])
+        assert_receive {:shell_result, worker, {:ok, _}}, 1_000
+
+        assert_receive {:frame, ^peer,
+                        %{
+                          "type" => "progress",
+                          "run" => "run-1",
+                          "stage" => ["handoff", "running final checks"],
+                          "note" => "Running final checks: test -f ready (0s elapsed)."
+                        }},
+                       1_000
+
+        assert_receive {:frame, ^peer,
+                        %{
+                          "type" => "progress",
+                          "run" => "run-1",
+                          "stage" => ["handoff", "running final checks"],
+                          "note" => note
+                        }},
+                       2_000
+
+        assert note =~ ~r/Running final checks: test -f ready \([1-9]\d*s elapsed\)\./
+        assert saved(dir)["stage"] == ["handoff"]
+        send(worker, :release_shell_result)
+        assert_receive {:frame, ^peer, %{"type" => "progress", "stage" => ["handoff"]}}, 1_000
+        merge_ask(peer, pin)
+        GenServer.stop(session)
+      end)
+
+    assert output =~ "test-1: Running final checks: test -f ready (0s elapsed)."
+    assert output =~ ~r/test-1: Final check passed: test -f ready \([1-9]\d*s\)\./
+  end
+
+  @tag :tmp_dir
+  test "a failed final check is logged and clears the running stage without asking", %{
+    tmp_dir: dir
+  } do
+    output =
+      capture_io(fn ->
+        {session, peer, path, branch, pin} = real_merge(dir, handler: {Foreman.RunConsole, nil})
+        assert {:ok, _} = agent(session, "t123", ["done", "Ready", "false"])
+        list_pull(path, branch, [pull(branch, pin)])
+
+        assert_receive {:frame, ^peer,
+                        %{"type" => "progress", "stage" => ["handoff", "running final checks"]}},
+                       1_000
+
+        assert_receive {:frame, ^peer, %{"type" => "progress", "stage" => ["handoff"]}}, 1_000
+        assert deliver(dir, "t123", "false") =~ "failed (1)"
+        refute_received {:frame, ^peer, %{"type" => "ask"}}
+        GenServer.stop(session)
+      end)
+
+    assert output =~ "test-1: Running final checks: false (0s elapsed)."
+    assert output =~ ~r/test-1: Final check failed: false \(\d+s\)\./
+  end
+
+  @tag :tmp_dir
+  test "restart during a final check reports the new attempt and restores the blueprint stage", %{
+    tmp_dir: dir
+  } do
+    opts = [hold_shell_result: true, real_git: true]
+    {session, peer, path, branch, pin} = real_merge(dir, opts)
+    assert {:ok, _} = agent(session, "t123", ["done", "Ready", "true"])
+    list_pull(path, branch, [pull(branch, pin)])
+    assert_receive {:shell_result, interrupted, {:ok, _}}, 1_000
+
+    assert_receive {:frame, ^peer,
+                    %{
+                      "type" => "progress",
+                      "stage" => ["handoff", "running final checks"],
+                      "id" => id
+                    }},
+                   1_000
+
+    incoming(session, peer, %{"type" => "ack", "id" => id})
+    await(fn -> saved(dir)["outbox"] == [] end)
+    crash(session)
+    send(interrupted, :release_shell_result)
+
+    {_session, peer} = start_runner(dir, opts)
+    list_pull(path, branch, [pull(branch, pin)])
+    assert_receive {:shell_result, resumed, {:ok, _}}, 1_000
+
+    assert_receive {:frame, ^peer,
+                    %{
+                      "type" => "progress",
+                      "stage" => ["handoff", "running final checks"],
+                      "note" => "Running final checks: true (0s elapsed)."
+                    }},
+                   1_000
+
+    refute_received {:frame, ^peer, %{"type" => "ask"}}
+    send(resumed, :release_shell_result)
+
+    assert_receive {:frame, ^peer, %{"type" => "progress", "stage" => ["handoff"], "note" => ""}},
+                   1_000
+
+    merge_ask(peer, pin)
+    assert saved(dir)["stage"] == ["handoff"]
+  end
+
+  @tag :tmp_dir
   test "only checks that pass at the current pull head can appear on its ask", %{tmp_dir: dir} do
     {session, peer, path, branch, pin} = real_merge(dir)
     evidence = Path.join(dir, "checked")
@@ -618,7 +739,10 @@ defmodule Foreman.ConnectRunnerTest do
     list_pull(path, branch, [pull(branch, pin)])
     merge_ask(peer, pin)
     assert File.read!(evidence) == pin <> "\n"
-    assert [check, "true"] = hd(saved(dir)["outbox"])["content"]["checks"]
+
+    assert [%{"content" => %{"checks" => [^check, "true"]}}] =
+             Enum.filter(saved(dir)["outbox"], &(&1["type"] == "ask"))
+
     ask = saved(dir)["merge"]["ask"]
 
     git!(path, ["rm", "ready"])
@@ -3028,6 +3152,7 @@ defmodule Foreman.ConnectRunnerTest do
         agent_check_interval: Keyword.get(opts, :agent_check_interval, 5_000),
         agent_quiet_after: Keyword.get(opts, :agent_quiet_after, 30_000),
         handler: Keyword.get(opts, :handler),
+        timer: Keyword.get(opts, :timer, &:erlang.start_timer/3),
         runner: [
           commands: {Commands, if(opts[:real_git], do: {self(), dir, opts}, else: self())},
           agent_args: Keyword.get(opts, :agent_args, %{})

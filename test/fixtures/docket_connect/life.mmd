@@ -2,6 +2,7 @@ stateDiagram-v2
     [*] --> unseen
     unseen --> finished: start [declined?] / decline()
     unseen --> offered: start / accept()
+    working --> working: progress [check_progress?] / report_checks()
     moving --> working: progress [allowed_stage?] / record_stage()
     working --> waiting: ask [allowed_ask?] / open_ask()
     working --> working: ask / blocked_ask()

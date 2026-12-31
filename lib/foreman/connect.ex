@@ -163,6 +163,9 @@ defmodule Foreman.Connect do
 
   defp send_event(state, record, event, payload) do
     case transition(record, event, payload) do
+      {next, [report_checks: nil]} ->
+        send_record(state, record, next, payload.frame)
+
       {next, [record_stage: nil]} ->
         record = %{agent_progress(record, payload) | "stage" => payload.frame["stage"]}
 

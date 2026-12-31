@@ -20,6 +20,7 @@ defmodule Foreman.Connect.RunLife do
 
   guard(:declined?)
   guard(:allowed_stage?)
+  guard(:check_progress?)
   guard(:allowed_ask?)
   guard(:agent_only_done?)
   guard(:agent_stops?)
@@ -35,6 +36,7 @@ defmodule Foreman.Connect.RunLife do
     :accept,
     :record_stage,
     :name_allowed_stages,
+    :report_checks,
     :open_ask,
     :blocked_ask,
     :deliver_answer,
@@ -55,6 +57,13 @@ defmodule Foreman.Connect.RunLife do
   invalid(:start, from: :any)
 
   group(:moving, [:offered, :working])
+
+  transition(:progress,
+    from: :working,
+    to: :stay,
+    guard: :check_progress?,
+    do: [report_checks: nil]
+  )
 
   transition(:progress,
     from: :moving,
@@ -218,6 +227,17 @@ defmodule Foreman.Connect.RunLife do
   end
 
   def can_finish?(_data, _payload), do: true
+
+  def final_check_stage(stage), do: stage ++ ["running final checks"]
+
+  def check_progress?(%{"merge" => %{}, "stage" => stage}, %{
+        origin: :foreman,
+        context: %{final_checks?: true},
+        frame: %{"stage" => display}
+      }),
+      do: display in [stage, final_check_stage(stage)]
+
+  def check_progress?(_record, _payload), do: false
 
   def allowed_stage?(%{"status" => "offered", "launch" => _}, %{
         origin: :foreman,

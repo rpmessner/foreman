@@ -14,6 +14,7 @@ defmodule Foreman.Connect.RunJobs do
     Records,
     RecordsCheckout,
     RecordsGate,
+    RunLife,
     Runner,
     Session
   }
@@ -21,6 +22,7 @@ defmodule Foreman.Connect.RunJobs do
   require Logger
 
   @unknown_correction "Foreman was interrupted while it ran, so the result is unknown."
+  @final_check_interval 30_000
 
   def schedule_agent_check(%{runner: nil}), do: :ok
 
@@ -274,10 +276,100 @@ defmodule Foreman.Connect.RunJobs do
     end
   end
 
+  def final_check(state, run, pid, command, status, at) do
+    case state.jobs[run] do
+      {^pid, _, :merge_gate} when status == :started ->
+        state
+        |> report_running_check(run, command, 0)
+        |> schedule_final_check_tick(run, command, at)
+
+      {^pid, _, :merge_gate} ->
+        finish_final_check(state, run, status, at)
+
+      _ ->
+        state
+    end
+  end
+
+  def final_check_tick(state, run, timer) do
+    with %{timer: ^timer, command: command, started: started} <- state.final_checks[run],
+         %{"status" => "working"} <- record(state, run) do
+      state
+      |> report_running_check(run, command, elapsed(started, System.monotonic_time(:millisecond)))
+      |> schedule_final_check_tick(run, command, started)
+    else
+      _ -> state
+    end
+  end
+
+  defp schedule_final_check_tick(state, run, command, started) do
+    timer = state.timer.(@final_check_interval, self(), {:final_check_tick, run})
+    put_in(state.final_checks[run], %{command: command, started: started, timer: timer})
+  end
+
+  defp finish_final_check(state, run, status, at) do
+    case Map.pop(state.final_checks, run) do
+      {%{command: command, started: started, timer: timer}, checks} ->
+        :erlang.cancel_timer(timer)
+        seconds = elapsed(started, at)
+
+        Session.observe(
+          state,
+          {:final_check, "Final check #{status}: #{command} (#{seconds}s)."},
+          run
+        )
+
+        %{state | final_checks: checks}
+
+      {nil, _} ->
+        state
+    end
+  end
+
+  defp elapsed(started, at), do: div(at - started, 1_000)
+
+  defp report_running_check(state, run, command, seconds) do
+    note = "Running final checks: #{command} (#{seconds}s elapsed)."
+    Session.observe(state, {:final_check, note}, run)
+    check_progress(state, run, &RunLife.final_check_stage/1, note)
+  end
+
+  defp check_progress(state, run, display_stage, note) do
+    case record(state, run) do
+      %{"status" => "working", "stage" => stage} ->
+        frame = %{
+          "type" => "progress",
+          "run" => run,
+          "stage" => display_stage.(stage),
+          "note" => note
+        }
+
+        {state, _} = Session.workspace_request(state, frame, %{final_checks?: true})
+        state
+
+      _ ->
+        state
+    end
+  end
+
+  defp restore_check_stage(state, run, :merge_gate) do
+    # Clear even a previous session's running note. Keep the job registered
+    # until this write commits so reconciliation cannot start it again.
+    record = record(state, run)
+
+    if match?([_ | _], record["merge"]["checks"]) and
+         MergeGate.effect(record) in [:discover_pull, :check_answer],
+       do: check_progress(state, run, &Function.identity/1, ""),
+       else: state
+  end
+
+  defp restore_check_stage(state, _run, _kind), do: state
+
   def result(state, run, pid, result) do
     case state.jobs[run] do
       {^pid, ref, kind} ->
         Process.demonitor(ref, [:flush])
+        state = restore_check_stage(state, run, kind)
         settle(drop(state, run), run, kind, result)
 
       _ ->
@@ -288,7 +380,12 @@ defmodule Foreman.Connect.RunJobs do
   def down(state, ref, reason) do
     case Enum.find(state.jobs, fn {_, job} -> match?({_, ^ref, _}, job) end) do
       {run, {_, _, kind}} ->
-        state = drop(state, run)
+        state =
+          state
+          |> finish_final_check(run, :failed, System.monotonic_time(:millisecond))
+          |> restore_check_stage(run, kind)
+          |> drop(run)
+
         message = "Workspace job exited: #{inspect(reason)}"
 
         if kind == :merge_gate and MergeGate.effect(record(state, run)) == :verify_dispatch,
@@ -905,7 +1002,14 @@ defmodule Foreman.Connect.RunJobs do
           checks = record["merge"]["checks"] || []
           check = &Runner.shell(state.runner, workspace["worktree"], &1, 15 * 60_000)
 
-          with :ok <- PullRequest.run_checks(cmd, workspace, pin, checks, check) do
+          report = fn command, status ->
+            send(
+              session,
+              {:final_check, run, self(), command, status, System.monotonic_time(:millisecond)}
+            )
+          end
+
+          with :ok <- PullRequest.run_checks(cmd, workspace, pin, checks, check, report) do
             {:ask, target, checks}
           end
 

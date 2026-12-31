@@ -88,6 +88,7 @@ defmodule Foreman.Connect.Session do
       handler: Keyword.get(opts, :handler),
       runner: Keyword.get(opts, :runner),
       jobs: %{},
+      final_checks: %{},
       initial_delay: delay,
       delay: delay,
       ceiling: ceiling,
@@ -288,6 +289,12 @@ defmodule Foreman.Connect.Session do
 
   def handle_info({:EXIT, child, _reason}, %{child: child} = state) when not is_nil(child),
     do: {:noreply, transition(state, :lost)}
+
+  def handle_info({:final_check, run, pid, command, status, at}, state),
+    do: {:noreply, state |> RunJobs.final_check(run, pid, command, status, at) |> track_retries()}
+
+  def handle_info({:timeout, timer, {:final_check_tick, run}}, state),
+    do: {:noreply, state |> RunJobs.final_check_tick(run, timer) |> track_retries()}
 
   def handle_info({:run_job, run, pid, result}, state),
     do: {:noreply, state |> RunJobs.result(run, pid, result) |> track_retries()}

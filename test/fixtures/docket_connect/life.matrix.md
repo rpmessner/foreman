@@ -19,6 +19,7 @@
 | offered | finish | invalid |  |
 | offered | recover_workspace | stay | interrupt_start() |
 | working | start | invalid |  |
+| working | progress [check_progress?] | stay | report_checks() |
 | working | progress [allowed_stage?] | -> working | record_stage() |
 | working | progress | stay | name_allowed_stages() |
 | working | ask [allowed_ask?] | -> waiting | open_ask() |

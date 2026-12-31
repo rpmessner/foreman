@@ -241,9 +241,9 @@ defmodule Foreman.Connect.PullRequest do
     end
   end
 
-  def run_checks(_run, _workspace, _pin, [], _check), do: :ok
+  def run_checks(_run, _workspace, _pin, [], _check, _report), do: :ok
 
-  def run_checks(run, %{"branch" => branch}, pin, checks, check) do
+  def run_checks(run, %{"branch" => branch}, pin, checks, check, report) do
     clean_pin = fn ->
       with {:ok, ""} <-
              run.("git", [
@@ -262,11 +262,10 @@ defmodule Foreman.Connect.PullRequest do
 
     Enum.reduce_while(checks, clean_pin.(), fn
       command, :ok ->
-        with :ok <- check.(command), :ok <- clean_pin.() do
-          {:cont, :ok}
-        else
-          error -> {:halt, error}
-        end
+        report.(command, :started)
+        result = with :ok <- check.(command), do: clean_pin.()
+        report.(command, if(result == :ok, do: :passed, else: :failed))
+        if result == :ok, do: {:cont, :ok}, else: {:halt, result}
 
       _command, error ->
         {:halt, error}

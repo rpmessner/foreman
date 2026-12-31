@@ -77,6 +77,8 @@ defmodule Foreman.RunConsole do
   def handle({:records_problem, reason}, _, ticket),
     do: line("Records round: #{reason_text(reason)}", ticket)
 
+  def handle({:final_check, note}, _, ticket), do: line(note, ticket)
+
   def handle({:merge_problem, reason}, _, ticket),
     do: line("Could not finish the run: #{reason_text(reason)}", ticket)
 
