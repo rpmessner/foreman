@@ -648,6 +648,9 @@ defmodule Foreman.Connect.RunJobs do
           {:verify_later, reason} ->
             retry_later(state, run, nil, reason)
 
+          {:conflict, reason} ->
+            update_execution(state, run, &MergeGate.conflict(&1, state.factory, reason))
+
           {:error, reason} ->
             merge_problem(state, run, reason)
         end

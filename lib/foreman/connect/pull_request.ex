@@ -85,7 +85,7 @@ defmodule Foreman.Connect.PullRequest do
   def check_records(run, branch, target, delay, permit) do
     case view(run, branch, target) do
       {:ok, ^target, "OPEN"} ->
-        with :ok <- permit.(), do: merge(run, branch, target, delay)
+        dispatch_merge(run, branch, target, delay, permit)
 
       {:ok, ^target, {:merged, oid}} ->
         {:merged, target["commit"], oid}
@@ -208,8 +208,16 @@ defmodule Foreman.Connect.PullRequest do
         ready(run, branch, current)
 
       outcome == "approved" ->
-        with {:ask, ^target} <- ready(run, branch, target), :ok <- permit.() do
-          merge(run, branch, target, delay)
+        with {:ask, ^target} <- ready(run, branch, target) do
+          case dispatch_merge(run, branch, target, delay, permit) do
+            {:error, reason} ->
+              if String.ends_with?(reason, "gh: Pull Request is not mergeable (HTTP 405)"),
+                do: {:conflict, reason},
+                else: {:error, reason}
+
+            result ->
+              result
+          end
         end
 
       true ->
@@ -219,6 +227,20 @@ defmodule Foreman.Connect.PullRequest do
 
   defp check_head(_run, _branch, _target, _current, _state, _outcome, _delay, _permit),
     do: {:error, "GitHub did not confirm an open pull request or a merge of the approved head."}
+
+  defp dispatch_merge(run, branch, target, delay, permit) do
+    # Work and records pulls both write the same remote repository. Take the
+    # lock before persisting dispatch so a waiting run is still safe to resume.
+    key = {__MODULE__, String.downcase(target["repo"])}
+
+    :global.trans(
+      {key, self()},
+      fn ->
+        with :ok <- permit.(), do: merge(run, branch, target, delay)
+      end,
+      [node()]
+    )
+  end
 
   defp merge(run, branch, target, delay) do
     # `gh pr merge` can enqueue even without --auto: in cli/cli's

@@ -65,9 +65,35 @@ defmodule Foreman.Connect.MergeGate do
 
   def answered(record, _frame, _factory), do: record
 
+  def conflict(%{"merge" => gate} = record, factory, reason) do
+    case step(gate, :conflict) do
+      {_, [return_to_build: nil]} ->
+        reason = String.replace(reason, ~r/[[:cntrl:]]+/, " ")
+
+        return_to_build(
+          record,
+          factory,
+          gate,
+          "GitHub could not merge this pull request. #{reason}"
+        )
+
+      {:error, _} ->
+        record
+    end
+  end
+
   defp send_back(record, factory, gate, text) do
     details = if text, do: " Details: #{JSON.encode!(text)}", else: ""
-    message = "The pull request was sent back. No merge was attempted.#{details}"
+
+    return_to_build(
+      record,
+      factory,
+      gate,
+      "The pull request was sent back. No merge was attempted.#{details}"
+    )
+  end
+
+  defp return_to_build(record, factory, gate, message) do
     notice_id = "merge/#{gate["ask"]}"
 
     record =

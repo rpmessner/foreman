@@ -382,7 +382,7 @@ defmodule Foreman.Connect do
 
   defp receive_frame(state, %{"type" => "refusal"} = frame, _context) do
     case frame["id"] do
-      nil -> {state, [], [{:grant_diagnostic, frame}]}
+      nil -> {state, [], [{:docket_diagnostic, frame}]}
       id -> refuse_outgoing(state, id, frame)
     end
   end

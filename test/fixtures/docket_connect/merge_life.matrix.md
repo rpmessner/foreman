@@ -4,6 +4,7 @@
 | discovering | ask | -> waiting |  |
 | discovering | answer | invalid |  |
 | discovering | dispatch | invalid |  |
+| discovering | conflict | invalid |  |
 | discovering | verified | -> verified |  |
 | discovering | install | invalid |  |
 | discovering | close | invalid |  |
@@ -20,6 +21,7 @@
 | waiting | answer [sent_back?] | stay | return_to_build() |
 | waiting | answer | -> checking |  |
 | waiting | dispatch | invalid |  |
+| waiting | conflict | invalid |  |
 | waiting | verified | invalid |  |
 | waiting | install | invalid |  |
 | waiting | close | invalid |  |
@@ -35,6 +37,7 @@
 | checking | ask | -> waiting |  |
 | checking | answer | invalid |  |
 | checking | dispatch | -> dispatched |  |
+| checking | conflict | invalid |  |
 | checking | verified | -> verified |  |
 | checking | install | invalid |  |
 | checking | close | invalid |  |
@@ -51,6 +54,7 @@
 | dispatched | ask | invalid |  |
 | dispatched | answer | invalid |  |
 | dispatched | dispatch | invalid |  |
+| dispatched | conflict | stay | return_to_build() |
 | dispatched | verified | -> verified |  |
 | dispatched | install | invalid |  |
 | dispatched | close | invalid |  |
@@ -66,6 +70,7 @@
 | verified | ask | invalid |  |
 | verified | answer | invalid |  |
 | verified | dispatch | invalid |  |
+| verified | conflict | invalid |  |
 | verified | verified | invalid |  |
 | verified | install | -> installing |  |
 | verified | close | -> closing |  |
@@ -81,6 +86,7 @@
 | installing | ask | invalid |  |
 | installing | answer | invalid |  |
 | installing | dispatch | invalid |  |
+| installing | conflict | invalid |  |
 | installing | verified | invalid |  |
 | installing | install | invalid |  |
 | installing | close | -> closing |  |
@@ -96,6 +102,7 @@
 | closing | ask | invalid |  |
 | closing | answer | invalid |  |
 | closing | dispatch | invalid |  |
+| closing | conflict | invalid |  |
 | closing | verified | invalid |  |
 | closing | install | invalid |  |
 | closing | close | invalid |  |
@@ -111,6 +118,7 @@
 | correcting | ask | invalid |  |
 | correcting | answer | invalid |  |
 | correcting | dispatch | invalid |  |
+| correcting | conflict | invalid |  |
 | correcting | verified | invalid |  |
 | correcting | install | invalid |  |
 | correcting | close | -> closing |  |
@@ -126,6 +134,7 @@
 | running_correction | ask | invalid |  |
 | running_correction | answer | invalid |  |
 | running_correction | dispatch | invalid |  |
+| running_correction | conflict | invalid |  |
 | running_correction | verified | invalid |  |
 | running_correction | install | invalid |  |
 | running_correction | close | invalid |  |
@@ -141,6 +150,7 @@
 | reporting | ask | invalid |  |
 | reporting | answer | invalid |  |
 | reporting | dispatch | invalid |  |
+| reporting | conflict | invalid |  |
 | reporting | verified | invalid |  |
 | reporting | install | invalid |  |
 | reporting | close | invalid |  |
@@ -156,6 +166,7 @@
 | report_waiting | ask | invalid |  |
 | report_waiting | answer | invalid |  |
 | report_waiting | dispatch | invalid |  |
+| report_waiting | conflict | invalid |  |
 | report_waiting | verified | invalid |  |
 | report_waiting | install | invalid |  |
 | report_waiting | close | invalid |  |
@@ -171,6 +182,7 @@
 | blocked | ask | invalid |  |
 | blocked | answer | invalid |  |
 | blocked | dispatch | invalid |  |
+| blocked | conflict | invalid |  |
 | blocked | verified | invalid |  |
 | blocked | install | invalid |  |
 | blocked | close | invalid |  |

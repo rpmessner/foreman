@@ -20,6 +20,7 @@ defmodule Foreman.Connect.MergeLife do
   event(:ask)
   event(:answer)
   event(:dispatch)
+  event(:conflict)
   event(:verified)
   event(:install)
   event(:close)
@@ -78,6 +79,8 @@ defmodule Foreman.Connect.MergeLife do
   invalid(:answer, from: :any)
   transition(:dispatch, from: :checking, to: :dispatched)
   invalid(:dispatch, from: :any)
+  transition(:conflict, from: :dispatched, to: :stay, do: [return_to_build: nil])
+  invalid(:conflict, from: :any)
 
   transition(:verified, from: [:discovering, :checking, :dispatched], to: :verified)
   invalid(:verified, from: :any)
