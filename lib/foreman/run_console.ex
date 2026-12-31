@@ -50,7 +50,7 @@ defmodule Foreman.RunConsole do
     line("#{message}#{detail}", ticket)
   end
 
-  def handle({:grant_diagnostic, frame}, _, _),
+  def handle({:docket_diagnostic, frame}, _, _),
     do: line(sentence("Docket: #{frame["message"] || frame["code"]}"))
 
   def handle({:refusal, frame, _}, _, ticket),

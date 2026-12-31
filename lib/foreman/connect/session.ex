@@ -391,7 +391,7 @@ defmodule Foreman.Connect.Session do
 
   defp connection_effect(:read_greeting, state, line) do
     case step(state, line, %{}) do
-      {:ok, {_, _, [{kind, _} | _]} = result} when kind in [:problem, :grant_diagnostic] ->
+      {:ok, {_, _, [{kind, _} | _]} = result} when kind in [:problem, :docket_diagnostic] ->
         state |> commit(result, line) |> elem(0)
 
       {:ok, {_, _, []} = result} ->

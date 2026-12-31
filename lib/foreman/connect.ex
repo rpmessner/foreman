@@ -380,18 +380,9 @@ defmodule Foreman.Connect do
     acknowledge_outgoing(state, id, [])
   end
 
-  # Older Docket versions emit an uncorrelated denial for legacy slot resumes.
-  # The runner no longer acts on slot decisions; keep reporting setup errors.
-  defp receive_frame(
-         state,
-         %{"type" => "refusal", "id" => nil, "code" => "not_allowed"},
-         _context
-       ),
-       do: {state, [], []}
-
   defp receive_frame(state, %{"type" => "refusal"} = frame, _context) do
     case frame["id"] do
-      nil -> {state, [], [{:grant_diagnostic, frame}]}
+      nil -> {state, [], [{:docket_diagnostic, frame}]}
       id -> refuse_outgoing(state, id, frame)
     end
   end
